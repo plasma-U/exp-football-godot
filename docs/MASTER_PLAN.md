@@ -4,7 +4,9 @@
 Deliver high-precision, simulation-grade solo football player and ball controls in Godot 4.x before adding teammates, opponents, or match rules. The target feel is a **hybrid** combining weighty simulation feel (authentic acceleration, momentum, turn inertia, and body angle consequences) with crisp, responsive arcade-sim input handling (short command buffering and clean recovery). Control uses a **Keyboard + Mouse hybrid** under a **Classic Side Broadcast** camera on a **compact 40m x 25m test pitch** for maximum visual clarity during primitive prototyping. The ball is a fully independent loose physics object interacted with through **contextual rhythmic touch impulses**, realistic first-touch cushioning, **semi-assisted aiming** toward static targets and the goal, and staged flight physics culminating in aerodynamic drag and **Magnus spin (curl, dip, backspin)**.
 
 ## Active Feature Focus
-**Stage 001 (Milestone 1):** Compact 40m x 25m test pitch, reference boundary markers, and static side broadcast camera.
+**Stage 007 (Phase B Start):** Pitch-plane mouse aim reticle projected accurately onto the field for upcoming passing, shooting, and orientation steps.
+
+> Phase A (Stages 01–06) is summarized in `docs/PHASE_A_SUMMARY.md`. Individual step plans `001`–`006` were archived/removed after verification.
 
 ## Progression Gate
 Every minor stage MUST be implemented, tested, and verified against its acceptance criteria before the next `docs/steps/NNN_<slug>.md` file is executed or expanded.
@@ -37,12 +39,12 @@ Every minor stage MUST be implemented, tested, and verified against its acceptan
 ## Milestone Roadmap (Minor Verified Stages)
 
 ### Phase A: Pitch, Camera & Locomotion
-- [ ] **01. Compact Test Pitch & Side Broadcast Camera** — Flat 40m x 25m green pitch, white reference lines, neutral lighting, and fixed high-angle side camera framing the pitch clearly.
-- [ ] **02. Player Capsule & Facing Marker** — Blue capsule at pitch center with a yellow nose/visor marker so forward orientation is unmistakable.
-- [ ] **03. Static Goal Zone & Rebound Wall** — Red goal frame/zone on one end and an orange rebound wall plus target blocks along the opposite/side perimeter.
-- [ ] **04. Hybrid Inertia Jog Movement** — `WASD` ground locomotion with smooth acceleration, deceleration, and velocity-based turn radius.
-- [ ] **05. Sprint & Close-Control Speed Bands** — `Shift` sprint (higher top speed, wider turn radius) and `Ctrl` close-control (lower speed, tighter turns, faster deceleration).
-- [ ] **06. Smooth Camera Follow** — Side broadcast camera smoothly tracks the player within safe pitch bounds while preserving readable framing.
+- [x] **01. Compact Test Pitch & Side Broadcast Camera** — Flat 40m x 25m green pitch, white reference lines, neutral lighting, and fixed high-angle side camera framing the pitch clearly.
+- [x] **02. Player Capsule & Facing Marker** — Blue capsule at pitch center with a yellow nose/visor marker so forward orientation is unmistakable.
+- [x] **03. Static Goal Zone & Rebound Wall** — Red goal frame/zone on one end and an orange rebound wall plus target blocks along the opposite/side perimeter.
+- [x] **04. Hybrid Inertia Jog Movement** — `WASD` ground locomotion with smooth acceleration, deceleration, and velocity-based turn radius.
+- [x] **05. Sprint & Close-Control Speed Bands** — `Shift` sprint (higher top speed, wider turn radius) and `Ctrl` close-control (lower speed, tighter turns, faster deceleration).
+- [x] **06. Smooth Camera Follow** — Side broadcast camera smoothly tracks the player within safe pitch bounds while preserving readable framing.
 
 ### Phase B: Mouse Aiming & Loose Ball Core
 - [ ] **07. Pitch-Plane Mouse Aim Reticle** — Project mouse cursor onto the pitch plane with a flat yellow marker and verify accurate tracking across the field.

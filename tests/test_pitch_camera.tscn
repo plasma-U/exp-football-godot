@@ -1,0 +1,268 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/player/player_controller.gd" id="1_player_controller"]
+[ext_resource type="Script" path="res://src/camera/broadcast_camera.gd" id="2_broadcast_camera"]
+
+[sub_resource type="Environment" id="Environment_sky"]
+background_mode = 1
+background_color = Color(0.55, 0.62, 0.7, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.85, 0.88, 0.92, 1)
+ambient_light_energy = 0.45
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pitch"]
+albedo_color = Color(0.18, 0.48, 0.22, 1)
+roughness = 1.0
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_pitch"]
+material = SubResource("StandardMaterial3D_pitch")
+size = Vector2(40, 25)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_pitch_floor"]
+size = Vector3(40, 0.2, 25)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_line"]
+albedo_color = Color(0.95, 0.95, 0.95, 1)
+roughness = 1.0
+
+[sub_resource type="BoxMesh" id="BoxMesh_touchline"]
+material = SubResource("StandardMaterial3D_line")
+size = Vector3(40, 0.01, 0.16)
+
+[sub_resource type="BoxMesh" id="BoxMesh_vertical_line"]
+material = SubResource("StandardMaterial3D_line")
+size = Vector3(0.16, 0.01, 24.68)
+
+[sub_resource type="BoxMesh" id="BoxMesh_center_marker"]
+material = SubResource("StandardMaterial3D_line")
+size = Vector3(0.6, 0.01, 0.6)
+
+[sub_resource type="BoxMesh" id="BoxMesh_penalty_horizontal"]
+material = SubResource("StandardMaterial3D_line")
+size = Vector3(6.84, 0.01, 0.16)
+
+[sub_resource type="BoxMesh" id="BoxMesh_penalty_front"]
+material = SubResource("StandardMaterial3D_line")
+size = Vector3(0.16, 0.01, 13.68)
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_player"]
+radius = 0.35
+height = 1.8
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_player_body"]
+albedo_color = Color(0.12, 0.38, 0.85, 1)
+roughness = 0.8
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_player_body"]
+material = SubResource("StandardMaterial3D_player_body")
+radius = 0.35
+height = 1.8
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_player_marker"]
+albedo_color = Color(0.98, 0.86, 0.1, 1)
+roughness = 0.6
+
+[sub_resource type="BoxMesh" id="BoxMesh_player_marker"]
+material = SubResource("StandardMaterial3D_player_marker")
+size = Vector3(0.42, 0.22, 0.46)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_goal_post"]
+albedo_color = Color(0.88, 0.16, 0.16, 1)
+roughness = 0.7
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_goal_post"]
+size = Vector3(0.18, 2.44, 0.18)
+
+[sub_resource type="BoxMesh" id="BoxMesh_goal_post"]
+material = SubResource("StandardMaterial3D_goal_post")
+size = Vector3(0.18, 2.44, 0.18)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_goal_crossbar"]
+size = Vector3(0.18, 0.18, 7.5)
+
+[sub_resource type="BoxMesh" id="BoxMesh_goal_crossbar"]
+material = SubResource("StandardMaterial3D_goal_post")
+size = Vector3(0.18, 0.18, 7.5)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_goal_zone"]
+transparency = 1
+albedo_color = Color(0.95, 0.15, 0.15, 0.28)
+roughness = 1.0
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_goal_zone"]
+size = Vector3(1.5, 2.44, 7.32)
+
+[sub_resource type="BoxMesh" id="BoxMesh_goal_zone"]
+material = SubResource("StandardMaterial3D_goal_zone")
+size = Vector3(1.5, 2.44, 7.32)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_orange"]
+albedo_color = Color(0.92, 0.48, 0.12, 1)
+roughness = 0.8
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_rebound_wall"]
+size = Vector3(0.5, 2.2, 12)
+
+[sub_resource type="BoxMesh" id="BoxMesh_rebound_wall"]
+material = SubResource("StandardMaterial3D_orange")
+size = Vector3(0.5, 2.2, 12)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_target_block"]
+size = Vector3(1.2, 1.2, 0.8)
+
+[sub_resource type="BoxMesh" id="BoxMesh_target_block"]
+material = SubResource("StandardMaterial3D_orange")
+size = Vector3(1.2, 1.2, 0.8)
+
+[node name="TestPitchCamera" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_sky")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.906308, -0.346189, 0.242404, 0, 0.573576, 0.819152, -0.422618, -0.742404, 0.519837, 0, 20, 0)
+shadow_enabled = false
+
+[node name="Camera3D" type="Camera3D" parent="." node_paths=PackedStringArray("target")]
+transform = Transform3D(1, 0, 0, 0, 0.8253, 0.56469, 0, -0.56469, 0.8253, 0, 26, 38)
+current = true
+fov = 42.0
+script = ExtResource("2_broadcast_camera")
+target = NodePath("../Player")
+
+[node name="Pitch" type="Node3D" parent="."]
+
+[node name="PitchSurface" type="MeshInstance3D" parent="Pitch"]
+mesh = SubResource("PlaneMesh_pitch")
+
+[node name="PitchFloor" type="StaticBody3D" parent="Pitch"]
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Pitch/PitchFloor"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.1, 0)
+shape = SubResource("BoxShape3D_pitch_floor")
+
+[node name="Markings" type="Node3D" parent="Pitch"]
+
+[node name="TouchlineNorth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.015, -12.42)
+mesh = SubResource("BoxMesh_touchline")
+
+[node name="TouchlineSouth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.015, 12.42)
+mesh = SubResource("BoxMesh_touchline")
+
+[node name="GoalLineWest" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19.92, 0.015, 0)
+mesh = SubResource("BoxMesh_vertical_line")
+
+[node name="GoalLineEast" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19.92, 0.015, 0)
+mesh = SubResource("BoxMesh_vertical_line")
+
+[node name="HalfwayLine" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.015, 0)
+mesh = SubResource("BoxMesh_vertical_line")
+
+[node name="CenterMarker" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.025, 0)
+mesh = SubResource("BoxMesh_center_marker")
+
+[node name="PenaltyBoxNorth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.42, 0.015, -6.92)
+mesh = SubResource("BoxMesh_penalty_horizontal")
+
+[node name="PenaltyBoxSouth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.42, 0.015, 6.92)
+mesh = SubResource("BoxMesh_penalty_horizontal")
+
+[node name="PenaltyBoxFront" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 13.08, 0.015, 0)
+mesh = SubResource("BoxMesh_penalty_front")
+
+[node name="Player" type="CharacterBody3D" parent="."]
+script = ExtResource("1_player_controller")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+shape = SubResource("CapsuleShape3D_player")
+
+[node name="BodyMesh" type="MeshInstance3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+mesh = SubResource("CapsuleMesh_player_body")
+
+[node name="FacingMarker" type="MeshInstance3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.36, 1.36, 0)
+mesh = SubResource("BoxMesh_player_marker")
+
+[node name="Goal" type="Node3D" parent="."]
+
+[node name="GoalFrame" type="StaticBody3D" parent="Goal"]
+
+[node name="GoalPostNorthShape" type="CollisionShape3D" parent="Goal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 1.22, -3.66)
+shape = SubResource("BoxShape3D_goal_post")
+
+[node name="GoalPostNorthMesh" type="MeshInstance3D" parent="Goal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 1.22, -3.66)
+mesh = SubResource("BoxMesh_goal_post")
+
+[node name="GoalPostSouthShape" type="CollisionShape3D" parent="Goal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 1.22, 3.66)
+shape = SubResource("BoxShape3D_goal_post")
+
+[node name="GoalPostSouthMesh" type="MeshInstance3D" parent="Goal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 1.22, 3.66)
+mesh = SubResource("BoxMesh_goal_post")
+
+[node name="CrossbarShape" type="CollisionShape3D" parent="Goal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 2.53, 0)
+shape = SubResource("BoxShape3D_goal_crossbar")
+
+[node name="CrossbarMesh" type="MeshInstance3D" parent="Goal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 2.53, 0)
+mesh = SubResource("BoxMesh_goal_crossbar")
+
+[node name="GoalZone" type="Area3D" parent="Goal"]
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Goal/GoalZone"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20.75, 1.22, 0)
+shape = SubResource("BoxShape3D_goal_zone")
+
+[node name="GoalVolumeMesh" type="MeshInstance3D" parent="Goal/GoalZone"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20.75, 1.22, 0)
+mesh = SubResource("BoxMesh_goal_zone")
+
+[node name="ReboundWall" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -20, 0, 0)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="ReboundWall"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.1, 0)
+shape = SubResource("BoxShape3D_rebound_wall")
+
+[node name="WallMesh" type="MeshInstance3D" parent="ReboundWall"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.1, 0)
+mesh = SubResource("BoxMesh_rebound_wall")
+
+[node name="TargetBlocks" type="Node3D" parent="."]
+
+[node name="TargetBlockLeft" type="StaticBody3D" parent="TargetBlocks"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7, 0, -9.5)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="TargetBlocks/TargetBlockLeft"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.6, 0)
+shape = SubResource("BoxShape3D_target_block")
+
+[node name="BlockMesh" type="MeshInstance3D" parent="TargetBlocks/TargetBlockLeft"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.6, 0)
+mesh = SubResource("BoxMesh_target_block")
+
+[node name="TargetBlockRight" type="StaticBody3D" parent="TargetBlocks"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0, -9.5)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="TargetBlocks/TargetBlockRight"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.6, 0)
+shape = SubResource("BoxShape3D_target_block")
+
+[node name="BlockMesh" type="MeshInstance3D" parent="TargetBlocks/TargetBlockRight"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.6, 0)
+mesh = SubResource("BoxMesh_target_block")
