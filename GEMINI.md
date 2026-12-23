@@ -43,3 +43,6 @@ This workspace uses two strictly separated workflows:
 When a milestone phase (e.g., Phase A, Phase B, Phase C) is fully implemented and verified:
 - **Summarize & prune step docs:** Write a concise English baseline summary at `docs/PHASE_<X>_SUMMARY.md` covering the active files, verified geometry/tuning, and public APIs, then delete that phase's individual `docs/steps/NNN_*.md` files so `docs/steps/` stays lightweight.
 - **Rotate coding subagent:** Terminate the current phase's `minimal-coder` subagent once the phase completes, and spawn a fresh `minimal-coder` subagent when starting the next phase so it begins with a minimal, clean context window.
+
+## 8. Git Workflow
+- Whenever committing changes, always push directly to `origin main` right after committing (`git push origin main`). Do not leave commits sitting only in the local repository.
