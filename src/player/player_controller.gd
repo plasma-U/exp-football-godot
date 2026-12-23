@@ -18,6 +18,8 @@ extends CharacterBody3D
 @export var turn_brake_factor: float = 0.55
 @export var turn_rate_low_speed: float = 16.0
 @export var facing_turn_speed: float = 14.0
+@export var close_control_facing_min_dist: float = 0.05
+@export var aim_reticle_path: NodePath
 @export var pitch_half_extents: Vector2 = Vector2(20.0, 12.5)
 @export var body_radius: float = 0.35
 
@@ -27,9 +29,14 @@ extends CharacterBody3D
 
 var _body_mat: StandardMaterial3D
 var _coast_decel: float = 16.0
+var _aim_reticle: Node3D
 
 func _ready() -> void:
 	_coast_decel = jog_decel
+	if not aim_reticle_path.is_empty():
+		_aim_reticle = get_node_or_null(aim_reticle_path) as Node3D
+	elif get_parent() != null:
+		_aim_reticle = get_parent().get_node_or_null("AimReticle") as Node3D
 	var body_mesh: MeshInstance3D = get_node_or_null("BodyMesh") as MeshInstance3D
 	if body_mesh != null:
 		var source_mat: Material = body_mesh.get_active_material(0)
@@ -115,8 +122,20 @@ func _physics_process(delta: float) -> void:
 		velocity.z = 0.0
 	position = Vector3(clamped_x, 0.0, clamped_z)
 
-	var face_dir: Vector3 = desired_dir if desired_dir.length_squared() >= 0.0001 else Vector3(velocity.x, 0.0, velocity.z)
-	if face_dir.length_squared() > 0.001:
+	var has_face_dir: bool = false
+	var face_dir: Vector3 = Vector3.ZERO
+	if is_close and _aim_reticle != null:
+		var reticle_world_var: Variant = _aim_reticle.get("aim_world_position")
+		var reticle_pos: Vector3 = reticle_world_var as Vector3 if reticle_world_var is Vector3 else _aim_reticle.global_position
+		var to_reticle := Vector3(reticle_pos.x - global_position.x, 0.0, reticle_pos.z - global_position.z)
+		if to_reticle.length() >= close_control_facing_min_dist:
+			face_dir = to_reticle
+			has_face_dir = true
+	else:
+		face_dir = desired_dir if desired_dir.length_squared() >= 0.0001 else Vector3(velocity.x, 0.0, velocity.z)
+		has_face_dir = face_dir.length_squared() > 0.001
+
+	if has_face_dir:
 		# Visual facing marker protrudes along local +X.
 		var target_yaw: float = atan2(-face_dir.z, face_dir.x)
 		var yaw_weight: float = 1.0 - exp(-facing_turn_speed * delta)
@@ -129,3 +148,4 @@ func reset_to_start() -> void:
 	_coast_decel = jog_decel
 	if _body_mat != null:
 		_body_mat.albedo_color = color_jog
+	reset_physics_interpolation()

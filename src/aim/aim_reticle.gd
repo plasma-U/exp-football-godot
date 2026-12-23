@@ -14,6 +14,9 @@ const MIN_LINE_LENGTH: float = 0.01
 var aim_world_position: Vector3 = Vector3.ZERO
 
 func _ready() -> void:
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	if aim_line != null:
+		aim_line.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	update_aim(get_viewport().get_mouse_position())
 
 func _process(_delta: float) -> void:
@@ -23,8 +26,9 @@ func update_aim(screen_position: Vector2) -> void:
 	if camera == null:
 		return
 
-	var ray_origin: Vector3 = camera.project_ray_origin(screen_position)
-	var ray_dir: Vector3 = camera.project_ray_normal(screen_position)
+	var cam_xform: Transform3D = camera.get_global_transform_interpolated()
+	var ray_origin: Vector3 = cam_xform.origin
+	var ray_dir: Vector3 = (cam_xform.basis * camera.project_local_ray_normal(screen_position)).normalized()
 	var hit: Variant = PITCH_PLANE.intersects_ray(ray_origin, ray_dir)
 	if hit == null:
 		return
@@ -42,7 +46,8 @@ func _update_aim_line() -> void:
 	if aim_line == null or player == null:
 		return
 
-	var start: Vector3 = Vector3(player.global_position.x, line_y, player.global_position.z)
+	var player_pos: Vector3 = player.get_global_transform_interpolated().origin
+	var start: Vector3 = Vector3(player_pos.x, line_y, player_pos.z)
 	var target: Vector3 = Vector3(aim_world_position.x, line_y, aim_world_position.z)
 	var delta_vec: Vector3 = target - start
 	var length: float = delta_vec.length()
