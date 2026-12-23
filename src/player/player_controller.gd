@@ -121,3 +121,11 @@ func _physics_process(delta: float) -> void:
 		var target_yaw: float = atan2(-face_dir.z, face_dir.x)
 		var yaw_weight: float = 1.0 - exp(-facing_turn_speed * delta)
 		rotation.y = lerp_angle(rotation.y, target_yaw, yaw_weight)
+
+func reset_to_start() -> void:
+	position = Vector3.ZERO
+	velocity = Vector3.ZERO
+	rotation = Vector3.ZERO
+	_coast_decel = jog_decel
+	if _body_mat != null:
+		_body_mat.albedo_color = color_jog

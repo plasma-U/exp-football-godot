@@ -2,6 +2,8 @@
 
 [ext_resource type="Script" path="res://src/player/player_controller.gd" id="1_player_controller"]
 [ext_resource type="Script" path="res://src/camera/broadcast_camera.gd" id="2_broadcast_camera"]
+[ext_resource type="Script" path="res://src/aim/aim_reticle.gd" id="3_aim_reticle"]
+[ext_resource type="Script" path="res://src/ball/ball_controller.gd" id="4_ball_controller"]
 
 [sub_resource type="Environment" id="Environment_sky"]
 background_mode = 1
@@ -113,6 +115,50 @@ size = Vector3(1.2, 1.2, 0.8)
 [sub_resource type="BoxMesh" id="BoxMesh_target_block"]
 material = SubResource("StandardMaterial3D_orange")
 size = Vector3(1.2, 1.2, 0.8)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_aim"]
+albedo_color = Color(1, 0.9, 0.08, 1)
+roughness = 0.6
+
+[sub_resource type="BoxMesh" id="BoxMesh_aim_reticle"]
+material = SubResource("StandardMaterial3D_aim")
+size = Vector3(0.7, 0.03, 0.7)
+
+[sub_resource type="BoxMesh" id="BoxMesh_aim_line"]
+material = SubResource("StandardMaterial3D_aim")
+size = Vector3(0.1, 0.025, 1)
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_ball"]
+friction = 0.5
+bounce = 0.6
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_ball"]
+radius = 0.2
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ball"]
+albedo_color = Color(0.96, 0.96, 0.96, 1)
+roughness = 0.55
+
+[sub_resource type="SphereMesh" id="SphereMesh_ball"]
+material = SubResource("StandardMaterial3D_ball")
+radius = 0.2
+height = 0.4
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ball_stripe"]
+albedo_color = Color(0.1, 0.12, 0.16, 1)
+roughness = 0.7
+
+[sub_resource type="BoxMesh" id="BoxMesh_ball_stripe_primary"]
+material = SubResource("StandardMaterial3D_ball_stripe")
+size = Vector3(0.432, 0.055, 0.055)
+
+[sub_resource type="BoxMesh" id="BoxMesh_ball_stripe_secondary"]
+material = SubResource("StandardMaterial3D_ball_stripe")
+size = Vector3(0.048, 0.048, 0.428)
+
+[sub_resource type="BoxMesh" id="BoxMesh_ball_stripe_pole"]
+material = SubResource("StandardMaterial3D_ball_stripe")
+size = Vector3(0.06, 0.424, 0.06)
 
 [node name="TestPitchCamera" type="Node3D"]
 
@@ -266,3 +312,40 @@ shape = SubResource("BoxShape3D_target_block")
 [node name="BlockMesh" type="MeshInstance3D" parent="TargetBlocks/TargetBlockRight"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.6, 0)
 mesh = SubResource("BoxMesh_target_block")
+
+[node name="AimLine" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.035, 0)
+visible = false
+mesh = SubResource("BoxMesh_aim_line")
+
+[node name="AimReticle" type="MeshInstance3D" parent="." node_paths=PackedStringArray("camera", "player", "aim_line")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.04, 0)
+mesh = SubResource("BoxMesh_aim_reticle")
+script = ExtResource("3_aim_reticle")
+camera = NodePath("../Camera3D")
+player = NodePath("../Player")
+aim_line = NodePath("../AimLine")
+
+[node name="Ball" type="RigidBody3D" parent="." node_paths=PackedStringArray("player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0.2, 0)
+physics_material_override = SubResource("PhysicsMaterial_ball")
+can_sleep = false
+linear_damp_mode = 1
+angular_damp_mode = 1
+script = ExtResource("4_ball_controller")
+player = NodePath("../Player")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Ball"]
+shape = SubResource("SphereShape3D_ball")
+
+[node name="BallMesh" type="MeshInstance3D" parent="Ball"]
+mesh = SubResource("SphereMesh_ball")
+
+[node name="SpinStripePrimary" type="MeshInstance3D" parent="Ball"]
+mesh = SubResource("BoxMesh_ball_stripe_primary")
+
+[node name="SpinStripeSecondary" type="MeshInstance3D" parent="Ball"]
+mesh = SubResource("BoxMesh_ball_stripe_secondary")
+
+[node name="SpinStripePole" type="MeshInstance3D" parent="Ball"]
+mesh = SubResource("BoxMesh_ball_stripe_pole")

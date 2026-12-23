@@ -4,9 +4,9 @@
 Deliver high-precision, simulation-grade solo football player and ball controls in Godot 4.x before adding teammates, opponents, or match rules. The target feel is a **hybrid** combining weighty simulation feel (authentic acceleration, momentum, turn inertia, and body angle consequences) with crisp, responsive arcade-sim input handling (short command buffering and clean recovery). Control uses a **Keyboard + Mouse hybrid** under a **Classic Side Broadcast** camera on a **compact 40m x 25m test pitch** for maximum visual clarity during primitive prototyping. The ball is a fully independent loose physics object interacted with through **contextual rhythmic touch impulses**, realistic first-touch cushioning, **semi-assisted aiming** toward static targets and the goal, and staged flight physics culminating in aerodynamic drag and **Magnus spin (curl, dip, backspin)**.
 
 ## Active Feature Focus
-**Stage 007 (Phase B Start):** Pitch-plane mouse aim reticle projected accurately onto the field for upcoming passing, shooting, and orientation steps.
+**Stage 010 (Phase C Start):** Walking/jogging into the ball triggers a controlled forward push impulse instead of dead blocking or magnetic sticking.
 
-> Phase A (Stages 01–06) is summarized in `docs/PHASE_A_SUMMARY.md`. Individual step plans `001`–`006` were archived/removed after verification.
+> Phase A (Stages 01–06) is summarized in `docs/PHASE_A_SUMMARY.md`, and Phase B (Stages 07–09) is summarized in `docs/PHASE_B_SUMMARY.md`. Individual step plans `001`–`009` were archived/removed after verification.
 
 ## Progression Gate
 Every minor stage MUST be implemented, tested, and verified against its acceptance criteria before the next `docs/steps/NNN_<slug>.md` file is executed or expanded.
@@ -47,9 +47,9 @@ Every minor stage MUST be implemented, tested, and verified against its acceptan
 - [x] **06. Smooth Camera Follow** — Side broadcast camera smoothly tracks the player within safe pitch bounds while preserving readable framing.
 
 ### Phase B: Mouse Aiming & Loose Ball Core
-- [ ] **07. Pitch-Plane Mouse Aim Reticle** — Project mouse cursor onto the pitch plane with a flat yellow marker and verify accurate tracking across the field.
-- [ ] **08. Independent Ball Physics (Ground & Bounce)** — Loose white sphere with gravity, grass rolling friction, bounce restitution, boundary containment, and `R` quick reset.
-- [ ] **09. Readable Ball Spin Stripe** — Thin dark visual band on the ball sphere so physical roll and later spin rotation are immediately observable.
+- [x] **07. Pitch-Plane Mouse Aim Reticle** — Project mouse cursor onto the pitch plane with a flat yellow marker and verify accurate tracking across the field.
+- [x] **08. Independent Ball Physics (Ground & Bounce)** — Loose white sphere with gravity, grass rolling friction, bounce restitution, boundary containment, and `R` quick reset.
+- [x] **09. Readable Ball Spin Stripe** — Thin dark visual band on the ball sphere so physical roll and later spin rotation are immediately observable.
 
 ### Phase C: Dribbling, Orientation & First Touch
 - [ ] **10. Basic Proximity Touch Impulse** — Walking/jogging into the ball triggers a controlled forward push impulse instead of dead blocking or magnetic sticking.

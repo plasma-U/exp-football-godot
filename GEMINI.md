@@ -38,3 +38,8 @@ This workspace uses two strictly separated workflows:
 
 ## 6. Verified Step Progression
 - Every added feature or micro-step MUST be tested and verified before planning or implementing the next step.
+
+## 7. Phase Wrap-Up & Context Hygiene
+When a milestone phase (e.g., Phase A, Phase B, Phase C) is fully implemented and verified:
+- **Summarize & prune step docs:** Write a concise English baseline summary at `docs/PHASE_<X>_SUMMARY.md` covering the active files, verified geometry/tuning, and public APIs, then delete that phase's individual `docs/steps/NNN_*.md` files so `docs/steps/` stays lightweight.
+- **Rotate coding subagent:** Terminate the current phase's `minimal-coder` subagent once the phase completes, and spawn a fresh `minimal-coder` subagent when starting the next phase so it begins with a minimal, clean context window.
