@@ -1,0 +1,31 @@
+# Godot 4.x
+.godot/
+.nomedia
+*.translation
+
+# Godot exports and build outputs
+/build/
+/exports/
+/android/
+export.cfg
+export_presets.cfg
+
+# Mono / C# (if ever used)
+.mono/
+data_*/
+mono_crash.*.json
+
+# Temporary and log files
+*.tmp
+*.bak
+*.swp
+*.log
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# IDE / Editor settings
+.vscode/
+.idea/

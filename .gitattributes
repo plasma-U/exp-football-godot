@@ -1,0 +1,27 @@
+# Normalize text files to LF for cross-platform Godot compatibility
+* text=auto eol=lf
+
+# Code, scenes, resources, and docs
+*.gd text eol=lf
+*.tscn text eol=lf
+*.tres text eol=lf
+*.godot text eol=lf
+*.cfg text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.wav binary
+*.ogg binary
+*.mp3 binary
+*.glb binary
+*.gltf binary
+*.bin binary
+*.ico binary
+*.icns binary
