@@ -8,7 +8,7 @@ These rules apply at all times to this Godot 4.x + GDScript project.
 
 ## 2. Core Gameplay Focus & Dual-Track Visuals
 - **Gameplay Track (primitive-first):** Focus strictly on core gameplay mechanics using simple Godot primitives (`CapsuleMesh`, `BoxMesh`, `SphereMesh`, `PlaneMesh`, and flat-colored `StandardMaterial3D` materials). Do not mix menus, audio, VFX, or polish into gameplay steps.
-- **Visual/3D Design Track:** Author Blender-built 3D characters, texture-ready UV/material slots, skeletal rigs, core football animations, and procedural Foot IK exclusively under the separate `docs/VISUAL_DESIGN_PLAN.md` roadmap via `design-step-planner` and `minimal-designer`.
+- **Visual/3D Design Track:** Author Blender-built **modular** 3D characters (separable, swappable mesh parts on one shared canonical skeleton), texture-ready UV/material slots, **separate animation-only files** (loaded as independent `AnimationLibrary` resources in Godot, never baked into the character rig `.glb`), and procedural Foot IK exclusively under the separate `docs/VISUAL_DESIGN_PLAN.md` roadmap via `design-step-planner` and `minimal-designer`.
 - Keep unrequested polish (menus, audio, VFX, crowds, stadium scenery, cloth simulation) out of scope on both tracks.
 - Build features in very small, isolated, testable increments (micro-steps).
 
@@ -29,7 +29,8 @@ This workspace uses two strictly separated modes across two parallel tracks (**G
 
 ### B. Implementation Side (Minimal Context, Minimal Edits, Test Cleanup)
 - **`minimal-coder`** *(Gameplay Track)*: Implements `docs/steps/NNN_<slug>.md`. Preserves existing `PlayerVisual` / `BallVisual` mounts and read-only visual signals; does not modify `assets_src/`, `assets/`, or `src/visual/` unless explicitly requested.
-- **`minimal-designer`** *(Visual Design Track)*: Implements `docs/design_steps/NNN_<slug>.md` across `assets_src/`, `assets/`, and `src/visual/` using Blender 5.3 CLI and Godot 4.x. Under the **Controlled Bridge** rule, may add read-only signals/getters to core scripts (`src/player/`, `src/ball/`) and attach visual sub-scenes, but MUST NEVER alter gameplay physics or controls.
+- **`minimal-designer`** *(Visual Design Track)*: Implements `docs/design_steps/NNN_<slug>.md` across `assets_src/`, `assets/`, and `src/visual/` using Blender 5.3 CLI and Godot 4.x. Keeps player meshes modular (never fused into one monolithic mesh) and exports animations in **separate animation-only files** under `assets/characters/player/animations/` (`player_rig.glb` exported with zero animations). Under the **Controlled Bridge** rule, may add read-only signals/getters to core scripts (`src/player/`, `src/ball/`) and attach visual sub-scenes, but MUST NEVER alter gameplay physics or controls.
+- **Hard Rule (Mandatory Subagent Execution):** Visual/3D design planning (`design-step-planner`) and visual/3D implementation (`minimal-designer`) — as well as gameplay implementation (`minimal-coder`) — MUST ALWAYS be executed through dedicated subagents. NEVER perform design planning or visual/3D implementation directly in the main coordinator context without spawning a dedicated subagent.
 - **Hard Rules (both implementation skills):**
   1. Read the fewest files possible (the target step file + only the 1–3 files directly needed). Never scan the whole repository or read unrelated docs/history.
   2. Make the smallest possible change to satisfy the step's acceptance criteria.

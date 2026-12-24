@@ -21,20 +21,26 @@ reporting back.
 
 ## Core Rules
 
-1. **Read the fewest files possible:**
+1. **Mandatory subagent execution:**
+   - `minimal-designer` MUST ALWAYS be invoked via a dedicated subagent. NEVER
+     perform visual/3D design work directly in the main coordinator context
+     without spawning a dedicated `minimal-designer` subagent.
+   - Terminate/rotate the `minimal-designer` subagent after each visual phase
+     completes so the next phase begins with a clean context.
+2. **Read the fewest files possible:**
    - Read ONLY the target `docs/design_steps/NNN_<slug>.md` file first.
    - Do NOT read `docs/VISUAL_DESIGN_PLAN.md`, `docs/MASTER_PLAN.md`, or older
      step files unless explicitly referenced by the target step.
    - Do NOT recursively scan the repository. Inspect only the 1–3 directly
      relevant files under `assets_src/blender/`, `src/visual/`, or the exact
      scene/controller referenced by the step.
-2. **Make the smallest clean change possible:**
+3. **Make the smallest clean change possible:**
    - Implement ONLY what is listed in the step's Micro-Goal and Acceptance
      Criteria. Strictly obey all Non-Goals.
    - All scripts, comments, node names, bone names, material names, clip names,
      and identifiers MUST be in **English** with zero copyrighted or trademarked
      references.
-3. **Hybrid Blender 5.3 + Godot `.glb` pipeline:**
+4. **Hybrid Blender 5.3 + Godot `.glb` pipeline (modular meshes + separate animation files):**
    - Local Blender executable:
      `"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe"`
      (invoked headless via `--background --python <script.py>`).
@@ -42,8 +48,18 @@ reporting back.
      human-editable `.blend` source files under `assets_src/blender/`
      (protected by `assets_src/.gdignore` so Godot ignores `.blend` and `.py`
      files).
-   - Export clean `.glb` files into `assets/characters/player/` or
-     `assets/props/ball/` for Godot import.
+   - **Modular player meshes:** Keep `Mesh_Body`, `Mesh_Hair`, `Mesh_Jersey`,
+     `Mesh_Shorts`, `Mesh_Socks`, and `Mesh_Boots` as **separate skinned mesh
+     objects** bound to one canonical `Armature` / `Skeleton3D` (never fused
+     into one monolithic mesh), independently toggleable/swappable in
+     `src/visual/player_visual.tscn`.
+   - **Separate animation files:** Export
+     `assets/characters/player/player_rig.glb` with **zero animations**
+     (`export_animations=False`). Author animation sources separately under
+     `assets_src/blender/animations/` and export **separate animation-only
+     `.glb` files** (armature/keyframe tracks only, no duplicated meshes) into
+     `assets/characters/player/animations/`, loaded as independent Godot
+     `AnimationLibrary` resources on `AnimationPlayer` / `AnimationTree`.
    - Enforce texture-ready standards: clean non-overlapping UV islands,
      consistent texel density, and exact named material slots:
      - Player: `Mat_Jersey`, `Mat_Shorts`, `Mat_Socks`, `Mat_Boots`, `Mat_Skin`,
@@ -52,7 +68,7 @@ reporting back.
    - Enforce spatial standards: `1.80 m` standing height, soles resting at
      `Y = 0.0`, and character forward aligned cleanly with `Player` local `+X`
      inside `src/visual/player_visual.tscn`.
-4. **Controlled Physics Bridge (NEVER alter gameplay physics):**
+5. **Controlled Physics Bridge (NEVER alter gameplay physics):**
    - Core gameplay behavior in `src/player/player_controller.gd` and
      `src/ball/ball_controller.gd` MUST remain identical; existing gameplay
      validation checks must continue passing.
@@ -60,7 +76,7 @@ reporting back.
      read-only signals/getters (e.g., `dribble_touched`, `ball_received`,
      `kick_executed`, speed-band or charge accessors) and cleanly
      mounting/swapping `PlayerVisual` / `BallVisual`.
-5. **Sequential full-phase execution & obsolete test cleanup:**
+6. **Sequential full-phase execution & obsolete test cleanup:**
    - When implementing a visual phase (multiple queued
      `docs/design_steps/NNN_<slug>.md` files), execute **every** sub-step in
      strict numeric order without pausing for confirmation between sub-steps

@@ -1,0 +1,87 @@
+[gd_scene load_steps=11 format=3]
+
+[ext_resource type="PackedScene" path="res://assets/characters/player/player_modular_mesh.glb" id="1_player"]
+[ext_resource type="PackedScene" path="res://assets/props/ball/football.glb" id="2_ball"]
+
+[sub_resource type="Environment" id="Environment_daylight"]
+background_mode = 1
+background_color = Color(0.58, 0.72, 0.86, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.92, 0.95, 1, 1)
+ambient_light_energy = 0.65
+
+[sub_resource type="StandardMaterial3D" id="Mat_Turf"]
+albedo_color = Color(0.16, 0.39, 0.17, 1)
+roughness = 0.92
+
+[sub_resource type="PlaneMesh" id="Mesh_Pitch"]
+material = SubResource("Mat_Turf")
+size = Vector2(120, 80)
+
+[sub_resource type="StandardMaterial3D" id="Mat_Line"]
+albedo_color = Color(0.92, 0.94, 0.92, 1)
+roughness = 0.85
+
+[sub_resource type="BoxMesh" id="Mesh_HalfwayLine"]
+material = SubResource("Mat_Line")
+size = Vector3(0.12, 0.004, 60)
+
+[sub_resource type="StandardMaterial3D" id="Mat_RefCapsule"]
+transparency = 1
+albedo_color = Color(0.35, 0.85, 0.95, 0.38)
+roughness = 0.4
+
+[sub_resource type="CapsuleMesh" id="Mesh_RefCapsule"]
+material = SubResource("Mat_RefCapsule")
+radius = 0.35
+height = 1.8
+
+[sub_resource type="StandardMaterial3D" id="Mat_Pad"]
+albedo_color = Color(0.12, 0.3, 0.13, 1)
+roughness = 0.95
+
+[sub_resource type="BoxMesh" id="Mesh_BaseLine"]
+material = SubResource("Mat_Pad")
+size = Vector3(8, 0.002, 0.06)
+
+[node name="TestVisualV1" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_daylight")
+
+[node name="SunLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.819152, 0.371572, -0.436954, 0, 0.761538, 0.64812, 0.573576, -0.530909, 0.623816, 0, 18, 12)
+light_energy = 1.35
+shadow_enabled = true
+
+[node name="PitchFloor" type="MeshInstance3D" parent="."]
+mesh = SubResource("Mesh_Pitch")
+
+[node name="HalfwayLine" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.002, 0)
+mesh = SubResource("Mesh_HalfwayLine")
+
+[node name="ScaleBaseline" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.001, 0)
+mesh = SubResource("Mesh_BaseLine")
+
+[node name="ReferenceCapsule" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2, 0.9, 0)
+mesh = SubResource("Mesh_RefCapsule")
+
+[node name="PlayerModularMesh" parent="." instance=ExtResource("1_player")]
+
+[node name="Football" parent="." instance=ExtResource("2_ball")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.2, 0.2, 0)
+
+[node name="FootballRotated" parent="." instance=ExtResource("2_ball")]
+transform = Transform3D(0.40844, 0.659491, 0.631069, -0.435197, 0.742989, -0.508499, -0.804227, -0.106651, 0.584676, 2.4, 0.2, 0)
+
+[node name="BroadcastCamera" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.8253021, 0.5646915, 0, -0.5646915, 0.8253021, 0, 26, 38)
+current = true
+fov = 42.0
+
+[node name="CloseUpCamera" type="Camera3D" parent="."]
+transform = Transform3D(0.928477, -0.044281, 0.368741, 0, 0.992877, 0.119145, -0.371391, -0.110623, 0.921863, 1.6, 1.35, 3.8)
+fov = 40.0
