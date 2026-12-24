@@ -1,16 +1,19 @@
 ---
 name: minimal-coder
 description: >-
-  Use this skill when the user wants to implement a micro-step plan from
+  Use this skill when the user wants to implement micro-step plans from
   docs/steps/NNN_<slug>.md in Godot 4.x GDScript with minimal file reads,
-  minimal code changes, primitive test shapes, and cleanup of old tests.
+  minimal code changes, sequential phase execution, primitive test shapes, and
+  cleanup of old tests.
 ---
 
 # Minimal Coder
 
-Implement one micro-step in Godot 4.x (GDScript) with the absolute minimum
-context reading, minimum code diff, primitive test visuals, and proactive
-deletion of obsolete tests.
+Implement micro-steps from `docs/steps/NNN_<slug>.md` in Godot 4.x (GDScript)
+with minimal context reading, minimal code diffs, primitive test visuals, and
+proactive deletion of obsolete tests. When assigned a phase/section from the
+master plan, execute **all** of its sub-steps sequentially from start to finish
+in one run before reporting back with complete testing instructions.
 
 ## Core Rules
 
@@ -38,19 +41,35 @@ deletion of obsolete tests.
      scripts) whose behavior has been replaced by the new step.
    - Never leave dead or duplicate test files behind.
 
+5. **Sequential full-phase execution:**
+   - When implementing a phase/section (multiple `docs/steps/NNN_<slug>.md`
+     files queued for that phase), work through **every** sub-step in strict
+     numeric order until all mini-steps of the phase are implemented and
+     verified. Do NOT pause for user confirmation between sub-steps of the same
+     phase unless genuinely blocked.
+   - Verify each sub-step as you finish it before moving directly to the next
+     sub-step.
+   - If the user explicitly assigns only a single step file, stop after that
+     step.
+
 ## Workflow
 
-1. **Read target step:** Open the requested `docs/steps/NNN_<slug>.md` (or the
-   highest-numbered step file if the user did not specify one).
-2. **Locate minimal targets:** Identify only the exact `.gd`/`.tscn` files to
-   create or edit, plus any old files in `tests/` to delete.
-3. **Implement minimally:** Apply the smallest clean GDScript/scene changes
-   needed to satisfy all Acceptance Criteria.
-4. **Clean up old tests:** Delete obsolete temporary test scenes/scripts and
-   superseded automated tests.
-5. **Verify & report:**
-   - Run automated tests if configured, or verify scene/script syntax cleanly.
-   - Report back in the user's prompt language with:
-     - Created/modified files
-     - Deleted old test files
-     - Exact 1–2 line instructions to test the primitive scene in Godot 4.x.
+1. **Read target step(s):** Open the queued `docs/steps/NNN_<slug>.md` files
+   for the active phase (in numeric order), or the single requested step file.
+2. **Loop through each sub-step sequentially:**
+   a. Read only the exact 1–3 `.gd`/`.tscn`/`project.godot` files needed for
+      the current sub-step.
+   b. Apply the smallest clean GDScript/scene changes needed to satisfy all
+      Acceptance Criteria and obey all Non-Goals.
+   c. Delete any obsolete temporary test scenes/scripts and superseded automated
+      tests inside the repository.
+   d. Verify the sub-step cleanly (headless check / automated validation
+      script) before moving immediately to the next sub-step.
+3. **Final report & user testing guide:**
+   Once all sub-steps in the phase are complete and verified, report back in
+   the user's prompt language with:
+   - Concise summary of completed sub-steps and verification results
+   - Created/modified files and deleted old test files
+   - Clear, step-by-step **how to test** instructions covering every mechanic
+     added in the phase (controls, exact scenarios to try, and expected
+     behavior in Godot 4.x).

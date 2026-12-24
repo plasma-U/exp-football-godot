@@ -4,6 +4,7 @@
 [ext_resource type="Script" uid="uid://bifde6kqgeksr" path="res://src/camera/broadcast_camera.gd" id="2_broadcast_camera"]
 [ext_resource type="Script" uid="uid://dekvys5xvrrtd" path="res://src/aim/aim_reticle.gd" id="3_aim_reticle"]
 [ext_resource type="Script" uid="uid://cfelv24516qi1" path="res://src/ball/ball_controller.gd" id="4_ball_controller"]
+[ext_resource type="Script" path="res://src/goal/goal_zone.gd" id="5_goal_zone"]
 
 [sub_resource type="Environment" id="Environment_sky"]
 background_mode = 1
@@ -65,6 +66,14 @@ roughness = 0.6
 [sub_resource type="BoxMesh" id="BoxMesh_player_marker"]
 material = SubResource("StandardMaterial3D_player_marker")
 size = Vector3(0.42, 0.22, 0.46)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_charge_bar"]
+albedo_color = Color(1, 0.92, 0.12, 1)
+roughness = 0.5
+
+[sub_resource type="BoxMesh" id="BoxMesh_charge_bar"]
+material = SubResource("StandardMaterial3D_charge_bar")
+size = Vector3(0.18, 1, 0.18)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_goal_post"]
 size = Vector3(0.18, 2.44, 0.18)
@@ -237,6 +246,11 @@ mesh = SubResource("CapsuleMesh_player_body")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.36, 1.36, 0)
 mesh = SubResource("BoxMesh_player_marker")
 
+[node name="ChargeBar" type="MeshInstance3D" parent="Player" unique_id=1842679012]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.55, 0)
+visible = false
+mesh = SubResource("BoxMesh_charge_bar")
+
 [node name="Goal" type="Node3D" parent="." unique_id=306641425]
 
 [node name="GoalFrame" type="StaticBody3D" parent="Goal" unique_id=106192217]
@@ -266,6 +280,9 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 2.53, 0)
 mesh = SubResource("BoxMesh_goal_crossbar")
 
 [node name="GoalZone" type="Area3D" parent="Goal" unique_id=1013619924]
+collision_layer = 0
+collision_mask = 4
+script = ExtResource("5_goal_zone")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Goal/GoalZone" unique_id=1866359238]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20.75, 1.22, 0)

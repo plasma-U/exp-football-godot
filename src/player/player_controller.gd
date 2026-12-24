@@ -20,8 +20,54 @@ extends CharacterBody3D
 @export var facing_turn_speed: float = 14.0
 @export var close_control_facing_min_dist: float = 0.05
 @export var aim_reticle_path: NodePath
+@export var ball_path: NodePath
+@export var pass_target_paths: Array[NodePath] = []
 @export var pitch_half_extents: Vector2 = Vector2(20.0, 12.5)
 @export var body_radius: float = 0.35
+
+@export var kick_charge_duration: float = 0.85
+@export var kick_reach: float = 1.15
+@export var kick_max_height: float = 0.95
+@export var post_kick_cooldown: float = 0.28
+@export var kick_buffer_duration: float = 0.28
+@export var kick_min_aim_dist: float = 0.05
+
+@export var charge_bar_base_y: float = 2.05
+@export var charge_bar_max_height: float = 1.0
+@export var charge_color_low: Color = Color(1.0, 0.92, 0.12, 1.0)
+@export var charge_color_mid: Color = Color(1.0, 0.52, 0.08, 1.0)
+@export var charge_color_high: Color = Color(0.95, 0.14, 0.12, 1.0)
+
+@export var pass_min_speed: float = 7.0
+@export var pass_max_speed: float = 17.5
+@export var pass_assist_cone_deg: float = 14.0
+@export var pass_assist_blend: float = 0.5
+
+@export var shot_min_speed: float = 12.0
+@export var shot_max_speed: float = 25.0
+@export var shot_min_vy: float = 0.6
+@export var shot_max_vy: float = 7.4
+@export var shot_assist_cone_deg: float = 14.0
+@export var shot_assist_blend: float = 0.5
+@export var goal_mouth_x: float = 20.0
+@export var goal_assist_half_z: float = 2.9
+
+@export var lob_min_speed: float = 6.0
+@export var lob_max_speed: float = 11.5
+@export var lob_min_vy: float = 7.2
+@export var lob_max_vy: float = 10.6
+
+@export var shot_curl_spin_min: float = 16.0
+@export var shot_curl_spin_max: float = 26.0
+@export var lob_curl_spin_min: float = 8.0
+@export var lob_curl_spin_max: float = 13.0
+@export var pass_curl_spin_min: float = 12.0
+@export var pass_curl_spin_max: float = 18.0
+
+@export var shot_topspin_min: float = 6.0
+@export var shot_topspin_max: float = 22.0
+@export var lob_backspin_min: float = 14.0
+@export var lob_backspin_max: float = 26.0
 
 @export var color_jog: Color = Color(0.12, 0.38, 0.85, 1.0)
 @export var color_sprint: Color = Color(0.18, 0.78, 0.96, 1.0)
@@ -30,6 +76,17 @@ extends CharacterBody3D
 var _body_mat: StandardMaterial3D
 var _coast_decel: float = 16.0
 var _aim_reticle: Node3D
+var _ball: RigidBody3D
+var _charge_bar: MeshInstance3D
+var _charge_bar_mat: StandardMaterial3D
+var _pass_targets: Array[Node3D] = []
+
+var _active_kick_action: StringName = &""
+var _kick_charge: float = 0.0
+var _buffered_kick_type: StringName = &""
+var _buffered_kick_charge: float = 0.0
+var _buffered_kick_spin: float = 0.0
+var _buffered_kick_timer: float = 0.0
 
 func _ready() -> void:
 	_coast_decel = jog_decel
@@ -37,6 +94,11 @@ func _ready() -> void:
 		_aim_reticle = get_node_or_null(aim_reticle_path) as Node3D
 	elif get_parent() != null:
 		_aim_reticle = get_parent().get_node_or_null("AimReticle") as Node3D
+	if not ball_path.is_empty():
+		_ball = get_node_or_null(ball_path) as RigidBody3D
+	elif get_parent() != null:
+		_ball = get_parent().get_node_or_null("Ball") as RigidBody3D
+	_resolve_pass_targets()
 	var body_mesh: MeshInstance3D = get_node_or_null("BodyMesh") as MeshInstance3D
 	if body_mesh != null:
 		var source_mat: Material = body_mesh.get_active_material(0)
@@ -44,6 +106,13 @@ func _ready() -> void:
 			_body_mat = (source_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
 			body_mesh.material_override = _body_mat
 			_body_mat.albedo_color = color_jog
+	_charge_bar = get_node_or_null("ChargeBar") as MeshInstance3D
+	if _charge_bar != null:
+		var bar_source: Material = _charge_bar.get_active_material(0)
+		if bar_source is StandardMaterial3D:
+			_charge_bar_mat = (bar_source as StandardMaterial3D).duplicate() as StandardMaterial3D
+			_charge_bar.material_override = _charge_bar_mat
+		_charge_bar.visible = false
 
 func _physics_process(delta: float) -> void:
 	var is_close: bool = Input.is_action_pressed("close_control")
@@ -141,11 +210,237 @@ func _physics_process(delta: float) -> void:
 		var yaw_weight: float = 1.0 - exp(-facing_turn_speed * delta)
 		rotation.y = lerp_angle(rotation.y, target_yaw, yaw_weight)
 
+	_update_kick_input(delta)
+
+func get_kick_charge() -> float:
+	return _kick_charge
+
+func is_charging_kick() -> bool:
+	return _active_kick_action != &""
+
+func get_active_kick_type() -> StringName:
+	return _action_to_kick_type(_active_kick_action)
+
+func has_buffered_kick() -> bool:
+	return _buffered_kick_type != &""
+
+func get_buffered_kick_type() -> StringName:
+	return _buffered_kick_type
+
+func is_ball_in_kick_reach() -> bool:
+	if _ball == null:
+		return false
+	var ball_pos: Vector3 = _ball.global_position
+	var rel_y: float = ball_pos.y - global_position.y
+	if rel_y < 0.0 or rel_y > kick_max_height:
+		return false
+	var to_ball_horiz := Vector2(ball_pos.x - global_position.x, ball_pos.z - global_position.z)
+	return to_ball_horiz.length() <= kick_reach
+
 func reset_to_start() -> void:
 	position = Vector3.ZERO
 	velocity = Vector3.ZERO
 	rotation = Vector3.ZERO
 	_coast_decel = jog_decel
+	_active_kick_action = &""
+	_kick_charge = 0.0
+	_clear_kick_buffer()
+	_update_charge_bar()
 	if _body_mat != null:
 		_body_mat.albedo_color = color_jog
 	reset_physics_interpolation()
+
+func _resolve_pass_targets() -> void:
+	_pass_targets.clear()
+	if not pass_target_paths.is_empty():
+		for path: NodePath in pass_target_paths:
+			var target: Node3D = get_node_or_null(path) as Node3D
+			if target != null:
+				_pass_targets.append(target)
+		return
+	if get_parent() == null:
+		return
+	for rel_path: String in ["TargetBlocks/TargetBlockLeft", "TargetBlocks/TargetBlockRight", "ReboundWall"]:
+		var node: Node3D = get_parent().get_node_or_null(rel_path) as Node3D
+		if node != null:
+			_pass_targets.append(node)
+
+func _update_kick_input(delta: float) -> void:
+	if _active_kick_action != &"":
+		if Input.is_action_pressed(_active_kick_action):
+			_kick_charge = clampf(_kick_charge + delta / maxf(0.01, kick_charge_duration), 0.0, 1.0)
+			_update_charge_bar()
+		else:
+			var released_type: StringName = _action_to_kick_type(_active_kick_action)
+			var released_charge: float = _kick_charge
+			var released_spin: float = _get_spin_dir()
+			_active_kick_action = &""
+			_kick_charge = 0.0
+			_update_charge_bar()
+			if is_ball_in_kick_reach():
+				_clear_kick_buffer()
+				_execute_kick(released_type, released_charge, released_spin)
+			else:
+				_buffered_kick_type = released_type
+				_buffered_kick_charge = released_charge
+				_buffered_kick_spin = released_spin
+				_buffered_kick_timer = kick_buffer_duration
+
+	if _active_kick_action == &"":
+		var next_action: StringName = _pick_pressed_kick_action()
+		if next_action != &"":
+			_active_kick_action = next_action
+			_kick_charge = 0.0
+			_update_charge_bar()
+
+	if _buffered_kick_type != &"":
+		if is_ball_in_kick_reach():
+			var buffered_type: StringName = _buffered_kick_type
+			var buffered_charge: float = _buffered_kick_charge
+			var buffered_spin: float = _buffered_kick_spin
+			_clear_kick_buffer()
+			_execute_kick(buffered_type, buffered_charge, buffered_spin)
+		else:
+			_buffered_kick_timer -= delta
+			if _buffered_kick_timer <= 0.0:
+				_clear_kick_buffer()
+
+func _pick_pressed_kick_action() -> StringName:
+	for action_name: StringName in [&"kick_shot", &"kick_pass", &"kick_lob"]:
+		if Input.is_action_just_pressed(action_name):
+			return action_name
+	for action_name: StringName in [&"kick_shot", &"kick_pass", &"kick_lob"]:
+		if Input.is_action_pressed(action_name):
+			return action_name
+	return &""
+
+func _action_to_kick_type(action_name: StringName) -> StringName:
+	match action_name:
+		&"kick_pass":
+			return &"pass"
+		&"kick_shot":
+			return &"shot"
+		&"kick_lob":
+			return &"lob"
+	return &""
+
+func _clear_kick_buffer() -> void:
+	_buffered_kick_type = &""
+	_buffered_kick_charge = 0.0
+	_buffered_kick_spin = 0.0
+	_buffered_kick_timer = 0.0
+
+func _get_spin_dir() -> float:
+	var left: float = 1.0 if Input.is_action_pressed("spin_left") else 0.0
+	var right: float = 1.0 if Input.is_action_pressed("spin_right") else 0.0
+	return left - right
+
+func _update_charge_bar() -> void:
+	if _charge_bar == null:
+		return
+	if _active_kick_action == &"":
+		_charge_bar.visible = false
+		return
+	_charge_bar.visible = true
+	var bar_height: float = maxf(0.06, _kick_charge * charge_bar_max_height)
+	_charge_bar.scale = Vector3(1.0, bar_height, 1.0)
+	_charge_bar.position = Vector3(0.0, charge_bar_base_y + bar_height * 0.5, 0.0)
+	if _charge_bar_mat != null:
+		var tint: Color = charge_color_low.lerp(charge_color_mid, _kick_charge * 2.0) if _kick_charge <= 0.5 else charge_color_mid.lerp(charge_color_high, (_kick_charge - 0.5) * 2.0)
+		_charge_bar_mat.albedo_color = tint
+
+func _get_aim_origin() -> Vector3:
+	return _ball.global_position if _ball != null else global_position
+
+func _get_manual_kick_dir(origin: Vector3) -> Vector3:
+	var fallback_fwd: Vector3 = global_transform.basis.x
+	fallback_fwd.y = 0.0
+	fallback_fwd = fallback_fwd.normalized() if fallback_fwd.length_squared() > 0.0001 else Vector3.RIGHT
+	if _aim_reticle == null:
+		return fallback_fwd
+	var reticle_world_var: Variant = _aim_reticle.get("aim_world_position")
+	var reticle_pos: Vector3 = reticle_world_var as Vector3 if reticle_world_var is Vector3 else _aim_reticle.global_position
+	var to_reticle := Vector3(reticle_pos.x - origin.x, 0.0, reticle_pos.z - origin.z)
+	if to_reticle.length() >= kick_min_aim_dist:
+		return to_reticle.normalized()
+	var from_player := Vector3(reticle_pos.x - global_position.x, 0.0, reticle_pos.z - global_position.z)
+	if from_player.length() >= kick_min_aim_dist:
+		return from_player.normalized()
+	return fallback_fwd
+
+func _apply_pass_assist(manual_dir: Vector3, origin: Vector3) -> Vector3:
+	var cone_rad: float = deg_to_rad(pass_assist_cone_deg)
+	var best_angle: float = cone_rad + 0.0001
+	var best_dir: Vector3 = Vector3.ZERO
+	var found_target: bool = false
+	for target: Node3D in _pass_targets:
+		if target == null:
+			continue
+		var to_target := Vector3(target.global_position.x - origin.x, 0.0, target.global_position.z - origin.z)
+		if to_target.length() < kick_min_aim_dist:
+			continue
+		var target_dir: Vector3 = to_target.normalized()
+		var angle: float = manual_dir.angle_to(target_dir)
+		if angle <= cone_rad and angle < best_angle:
+			best_angle = angle
+			best_dir = target_dir
+			found_target = true
+	if not found_target or best_angle < 0.0001:
+		return manual_dir
+	var turn_sign: float = 1.0 if manual_dir.cross(best_dir).y >= 0.0 else -1.0
+	return manual_dir.rotated(Vector3.UP, turn_sign * best_angle * pass_assist_blend).normalized()
+
+func _apply_shot_assist(manual_dir: Vector3, origin: Vector3) -> Vector3:
+	if manual_dir.x <= 0.05 or origin.x >= goal_mouth_x - 0.1:
+		return manual_dir
+	var t_goal: float = (goal_mouth_x - origin.x) / manual_dir.x
+	var aim_z: float = origin.z + manual_dir.z * t_goal
+	var target_z: float = clampf(aim_z, -goal_assist_half_z, goal_assist_half_z)
+	var to_goal := Vector3(goal_mouth_x - origin.x, 0.0, target_z - origin.z)
+	if to_goal.length() < kick_min_aim_dist:
+		return manual_dir
+	var goal_dir: Vector3 = to_goal.normalized()
+	var angle: float = manual_dir.angle_to(goal_dir)
+	var cone_rad: float = deg_to_rad(shot_assist_cone_deg)
+	if angle > cone_rad or angle < 0.0001:
+		return manual_dir
+	var turn_sign: float = 1.0 if manual_dir.cross(goal_dir).y >= 0.0 else -1.0
+	return manual_dir.rotated(Vector3.UP, turn_sign * angle * shot_assist_blend).normalized()
+
+func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0) -> void:
+	if _ball == null or not _ball.has_method("request_kick"):
+		return
+	var c: float = clampf(charge, 0.0, 1.0)
+	var origin: Vector3 = _get_aim_origin()
+	var dir: Vector3 = _get_manual_kick_dir(origin)
+	var horiz_speed: float = 0.0
+	var vertical_vel: float = 0.0
+	var is_lob: bool = false
+	var initial_ang_vel: Vector3 = Vector3.ZERO
+	var right_axis: Vector3 = dir.cross(Vector3.UP).normalized()
+	match kick_type:
+		&"pass":
+			dir = _apply_pass_assist(dir, origin)
+			right_axis = dir.cross(Vector3.UP).normalized()
+			horiz_speed = lerpf(pass_min_speed, pass_max_speed, c)
+			vertical_vel = 0.0
+			if spin_dir != 0.0:
+				initial_ang_vel += Vector3.UP * (spin_dir * lerpf(pass_curl_spin_min, pass_curl_spin_max, c))
+		&"shot":
+			dir = _apply_shot_assist(dir, origin)
+			right_axis = dir.cross(Vector3.UP).normalized()
+			horiz_speed = lerpf(shot_min_speed, shot_max_speed, c)
+			vertical_vel = lerpf(shot_min_vy, shot_max_vy, c)
+			initial_ang_vel += -right_axis * lerpf(shot_topspin_min, shot_topspin_max, c)
+			if spin_dir != 0.0:
+				initial_ang_vel += Vector3.UP * (spin_dir * lerpf(shot_curl_spin_min, shot_curl_spin_max, c))
+		&"lob":
+			horiz_speed = lerpf(lob_min_speed, lob_max_speed, c)
+			vertical_vel = lerpf(lob_min_vy, lob_max_vy, c)
+			is_lob = true
+			initial_ang_vel += right_axis * lerpf(lob_backspin_min, lob_backspin_max, c)
+			if spin_dir != 0.0:
+				initial_ang_vel += Vector3.UP * (spin_dir * lerpf(lob_curl_spin_min, lob_curl_spin_max, c))
+		_:
+			return
+	_ball.call("request_kick", dir, horiz_speed, vertical_vel, is_lob, post_kick_cooldown, initial_ang_vel)

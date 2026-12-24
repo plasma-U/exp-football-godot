@@ -1,27 +1,37 @@
 ---
 name: step-planner
 description: >-
-  Use this skill when the user wants to plan the next tiny, incremental
-  development step (docs/steps/NNN_<slug>.md) based on docs/MASTER_PLAN.md.
-  Operates strictly without reading any source code or Godot project files.
+  Use this skill when the user wants to plan the micro-steps
+  (docs/steps/NNN_<slug>.md) for the active phase/section in
+  docs/MASTER_PLAN.md. Operates strictly without reading any source code or
+  Godot project files.
 ---
 
 # Step Planner
 
-Produce a single, ultra-small, actionable micro-step plan in
-`docs/steps/NNN_<slug>.md` without ever looking at the codebase.
+Produce tiny, single-purpose, actionable micro-step plans in
+`docs/steps/NNN_<slug>.md` without ever looking at the codebase. When asked to
+work on a phase/section from `docs/MASTER_PLAN.md`, plan all remaining
+sub-steps of that phase sequentially in one run (one micro-step per file) until
+every mini-step of the phase is covered.
 
 ## Strict Boundaries
 
 1. **NEVER read or search code:** Do not read, search, or inspect `.gd`,
    `.tscn`, `.tres`, `project.godot`, or any code/test folder.
-2. **Minimal doc reading:** Read only `docs/MASTER_PLAN.md` and (if present) the
-   most recent file in `docs/steps/`.
-3. **One micro-step only:** Each plan MUST target the smallest meaningful
-   increment (a single mechanic, interaction, or tweak — never a multi-feature
-   bundle).
-4. **English only for docs:** Write the step file in English. Reply to the user
-   in the language of their prompt.
+2. **Minimal doc reading:** Read only `docs/MASTER_PLAN.md`, the relevant
+   `docs/PHASE_<X>_SUMMARY.md` file(s) if present, and (if present) the most
+   recent file(s) in `docs/steps/`.
+3. **One micro-step per file:** Each `docs/steps/NNN_<slug>.md` file MUST
+   target the smallest meaningful increment (a single mechanic, interaction, or
+   tweak — never bundle multiple features into a single file).
+4. **Full-phase sequential batching:** When advancing a phase/section, generate
+   every remaining micro-step file for that phase in sequential numeric order
+   (e.g., `015_*.md` through `021_*.md`) so the coder can execute the entire
+   phase step-by-step in one go. (If the user explicitly requests only a single
+   step, generate just that one file.)
+5. **English only for docs:** Write all step files in English. Reply to the
+   user in the language of their prompt.
 
 ## Naming Convention
 
@@ -59,11 +69,14 @@ obsolete temporary/automated tests from earlier steps and remove them").
 
 ## Workflow
 
-1. Read `docs/MASTER_PLAN.md`.
+1. Read `docs/MASTER_PLAN.md` (and latest `docs/PHASE_<X>_SUMMARY.md` if
+   present).
 2. List `docs/steps/` (if it exists) and read only the latest step file to know
    the next sequence number and what was just planned.
-3. Draft the smallest logical next step that advances the Active Feature Focus.
-4. Write `docs/steps/NNN_<slug>.md`.
-5. Optionally update checklist progress in `docs/MASTER_PLAN.md` only if a
-   milestone was completed.
-6. Present a brief summary to the user in their prompt language.
+3. Identify all remaining uncompleted sub-steps in the active phase/section
+   from `docs/MASTER_PLAN.md` (or just the single requested step if explicitly
+   scoped to one).
+4. Draft each sub-step in sequential order as its own compact, single-purpose
+   `docs/steps/NNN_<slug>.md` file.
+5. Present a brief ordered summary of the planned phase steps to the user in
+   their prompt language, ready for sequential execution by `minimal-coder`.

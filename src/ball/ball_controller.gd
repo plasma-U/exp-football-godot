@@ -50,10 +50,25 @@ extends RigidBody3D
 @export var player_capsule_radius: float = 0.35
 @export var player_capsule_height: float = 1.8
 @export var body_bounce: float = 0.20
+@export var lob_landing_bounce_scale: float = 0.45
+@export var lob_backspin_horiz_check: float = 0.60
+@export var air_drag_coeff: float = 0.016
+@export var magnus_coeff: float = 0.012
+@export var air_spin_decay: float = 0.75
+@export var ground_side_spin_decel: float = 6.0
 
 var _reset_pending: bool = false
 var _grounded: bool = false
 var _touch_cooldown_timer: float = 0.0
+var _kick_grace_timer: float = 0.0
+var _pending_kick: bool = false
+var _pending_kick_vel: Vector3 = Vector3.ZERO
+var _pending_kick_ang_vel: Vector3 = Vector3.ZERO
+var _pending_kick_is_lob: bool = false
+var _pending_kick_cooldown: float = 0.28
+var _lob_soft_bounce_armed: bool = false
+var _lob_has_left_ground: bool = false
+var _prev_vel_y: float = 0.0
 var _prev_ball_pos: Vector3 = Vector3.ZERO
 var _has_prev_ball_pos: bool = false
 
@@ -77,10 +92,41 @@ func _physics_process(_delta: float) -> void:
 func request_reset() -> void:
 	_reset_pending = true
 	_touch_cooldown_timer = 0.0
+	_kick_grace_timer = 0.0
+	_pending_kick = false
+	_pending_kick_vel = Vector3.ZERO
+	_pending_kick_ang_vel = Vector3.ZERO
+	_pending_kick_is_lob = false
+	_lob_soft_bounce_armed = false
+	_lob_has_left_ground = false
+	_prev_vel_y = 0.0
 	_has_prev_ball_pos = false
 	sleeping = false
 	if player != null and player.has_method("reset_to_start"):
 		player.call("reset_to_start")
+	if get_parent() != null:
+		var goal_zone: Node = get_parent().get_node_or_null("Goal/GoalZone")
+		if goal_zone != null and goal_zone.has_method("reset_flash"):
+			goal_zone.call("reset_flash", true)
+
+func request_kick(dir: Vector3, horiz_speed: float, vertical_vel: float, is_lob: bool = false, cooldown: float = 0.28, initial_ang_vel: Vector3 = Vector3.ZERO) -> void:
+	var flat_dir := Vector3(dir.x, 0.0, dir.z)
+	if flat_dir.length_squared() < 0.0001:
+		flat_dir = Vector3.RIGHT
+	else:
+		flat_dir = flat_dir.normalized()
+	_pending_kick = true
+	_pending_kick_vel = Vector3(flat_dir.x * horiz_speed, vertical_vel, flat_dir.z * horiz_speed)
+	_pending_kick_ang_vel = initial_ang_vel
+	_pending_kick_is_lob = is_lob
+	_pending_kick_cooldown = maxf(0.0, cooldown)
+	sleeping = false
+
+func is_lob_bounce_armed() -> bool:
+	return _lob_soft_bounce_armed
+
+func get_kick_grace_timer() -> float:
+	return _kick_grace_timer
 
 func is_grounded() -> bool:
 	return _grounded
@@ -89,6 +135,14 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	if _reset_pending:
 		_reset_pending = false
 		_touch_cooldown_timer = 0.0
+		_kick_grace_timer = 0.0
+		_pending_kick = false
+		_pending_kick_vel = Vector3.ZERO
+		_pending_kick_ang_vel = Vector3.ZERO
+		_pending_kick_is_lob = false
+		_lob_soft_bounce_armed = false
+		_lob_has_left_ground = false
+		_prev_vel_y = 0.0
 		_prev_ball_pos = spawn_position
 		_has_prev_ball_pos = false
 		state.transform = Transform3D(Basis.IDENTITY, spawn_position)
@@ -125,7 +179,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 				vel.z = -vel.z * restitution
 
 	if pos.x > max_x:
-		if in_goal_mouth or pos.x > pitch_half_x:
+		var already_in_goal: bool = _has_prev_ball_pos and _prev_ball_pos.x > pitch_half_x
+		if in_goal_mouth or already_in_goal:
 			var max_goal_x: float = goal_back_x - ball_radius
 			var max_goal_z: float = goal_mouth_half_z - ball_radius
 			var max_goal_y: float = goal_mouth_height - ball_radius
@@ -159,7 +214,19 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			if vel.x > 0.0:
 				vel.x = -vel.x * restitution
 
-	# Apply rolling resistance only when grounded; no artificial air drag in flight.
+	# Soften only the first ground contact bounce after a lob kick.
+	if _lob_soft_bounce_armed:
+		if pos.y > ball_radius + 0.25:
+			_lob_has_left_ground = true
+		elif _lob_has_left_ground and pos.y <= ball_radius + 0.18 and _prev_vel_y < -0.5 and vel.y >= 0.0:
+			if vel.y > 0.1:
+				vel.y *= lob_landing_bounce_scale
+			vel.x *= lob_backspin_horiz_check
+			vel.z *= lob_backspin_horiz_check
+			_lob_soft_bounce_armed = false
+			_lob_has_left_ground = false
+
+	# Apply rolling resistance only when grounded; quadratic aerodynamic drag in flight.
 	_grounded = pos.y <= ball_radius + grounded_height_tolerance and absf(vel.y) <= grounded_max_vy
 	if _grounded:
 		var horiz := Vector2(vel.x, vel.z)
@@ -169,7 +236,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			vel.z = 0.0
 			ang_vel.x = 0.0
 			ang_vel.z = 0.0
-			ang_vel.y = move_toward(ang_vel.y, 0.0, 6.0 * dt)
+			ang_vel.y = move_toward(ang_vel.y, 0.0, ground_side_spin_decel * dt)
 		else:
 			var decel: float = ground_rolling_decel + ground_drag_coeff * speed
 			var new_speed: float = maxf(0.0, speed - decel * dt)
@@ -184,8 +251,33 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 				vel.z *= scale
 				ang_vel.x = vel.z / ball_radius
 				ang_vel.z = -vel.x / ball_radius
+			ang_vel.y = move_toward(ang_vel.y, 0.0, ground_side_spin_decel * dt)
+	else:
+		var air_speed: float = vel.length()
+		if air_speed > 0.0001:
+			if air_drag_coeff > 0.0:
+				var drag_decel: float = air_drag_coeff * air_speed * air_speed
+				var new_air_speed: float = maxf(0.0, air_speed - drag_decel * dt)
+				vel *= new_air_speed / air_speed
+			if magnus_coeff > 0.0 and ang_vel.length_squared() > 0.0001:
+				var magnus_accel: Vector3 = magnus_coeff * ang_vel.cross(vel)
+				vel += magnus_accel * dt
+		if air_spin_decay > 0.0 and ang_vel.length_squared() > 0.0001:
+			ang_vel *= exp(-air_spin_decay * dt)
 
 	_touch_cooldown_timer = maxf(0.0, _touch_cooldown_timer - dt)
+	_kick_grace_timer = maxf(0.0, _kick_grace_timer - dt)
+
+	if _pending_kick:
+		_pending_kick = false
+		vel = _pending_kick_vel
+		ang_vel = _pending_kick_ang_vel
+		_lob_soft_bounce_armed = _pending_kick_is_lob
+		_lob_has_left_ground = false
+		_touch_cooldown_timer = _pending_kick_cooldown
+		_kick_grace_timer = _pending_kick_cooldown
+		_grounded = pos.y <= ball_radius + grounded_height_tolerance and absf(vel.y) <= grounded_max_vy
+
 	if _touch_cooldown_timer <= 0.0 and player is CharacterBody3D:
 		var player_body: CharacterBody3D = player as CharacterBody3D
 		var player_pos: Vector3 = player_body.global_position
@@ -277,7 +369,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 						_touch_cooldown_timer = touch_interval
 
 	# Soft capsule-sphere depenetration & body-block resolver (keeps Player/Ball layers separated).
-	if player is CharacterBody3D:
+	if _kick_grace_timer <= 0.0 and player is CharacterBody3D:
 		var player_body: CharacterBody3D = player as CharacterBody3D
 		var player_pos: Vector3 = player_body.global_position
 		var player_vel: Vector3 = player_body.velocity
@@ -361,6 +453,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			if rel_dot < 0.0:
 				vel -= (1.0 + body_bounce) * rel_dot * contact_normal
 
+	_prev_vel_y = vel.y
 	_prev_ball_pos = pos
 	_has_prev_ball_pos = true
 
