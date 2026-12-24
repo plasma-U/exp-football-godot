@@ -29,3 +29,8 @@ Desktop.ini
 # IDE / Editor settings
 .vscode/
 .idea/
+
+# Blender backups
+*.blend1
+*.blend2
+*.blend@

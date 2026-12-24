@@ -51,6 +51,12 @@ in one run before reporting back with complete testing instructions.
      sub-step.
    - If the user explicitly assigns only a single step file, stop after that
      step.
+6. **Visual Track boundary (Gameplay Track ownership):**
+   - `minimal-coder` owns the **Gameplay Track** (`docs/steps/NNN_<slug>.md`).
+   - Preserve any existing `PlayerVisual` / `BallVisual` child mounts and any
+     read-only visual signals/getters used by `src/visual/`.
+   - Do NOT edit files under `assets_src/`, `assets/`, or `src/visual/` unless
+     explicitly tasked by the user or step file.
 
 ## Workflow
 

@@ -13,10 +13,13 @@ completely decoupled from implementation code.
 
 ## Strict Boundaries
 
-1. **NEVER read or search code:** Do not open, list, or grep `.gd`, `.tscn`,
-   `.tres`, `project.godot`, or any source/test directory.
-2. **Allowed files only:** You may only read/write `docs/MASTER_PLAN.md` and, if
-   needed, check filenames (not code) inside `docs/steps/`.
+1. **NEVER read or search code or assets:** Do not open, list, or grep `.gd`,
+   `.tscn`, `.tres`, `.py`, `.blend`, `.glb`, `project.godot`, or any
+   source/asset/test directory.
+2. **Allowed files only:** You may only read/write `docs/MASTER_PLAN.md`, read
+   `docs/VISUAL_DESIGN_PLAN.md` for high-level dual-track alignment, and, if
+   needed, check filenames (not contents) inside `docs/steps/` and
+   `docs/design_steps/`.
 3. **English only for docs:** Write `docs/MASTER_PLAN.md` in English. Reply to
    the user in the language of their prompt.
 
@@ -53,7 +56,11 @@ The single core mechanic currently being prototyped.
 - [ ] Milestone 2: <tiny verifiable mechanic>
 
 ## Strictly Out of Scope
-- 3D character models, animations, audio, VFX, menus, and non-core polish.
+- Menus, audio, VFX, crowds, stadium scenery, and non-core polish.
+- Note: 3D character models, UV/material slots, skeletal rigs, core football
+  animations, and Foot IK are tracked separately on the Visual Design Track
+  (`docs/VISUAL_DESIGN_PLAN.md` via `design-step-planner` and
+  `minimal-designer`). Gameplay prototyping here stays primitive-first.
 ```
 
 ## Workflow
