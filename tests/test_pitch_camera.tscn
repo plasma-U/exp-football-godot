@@ -5,6 +5,8 @@
 [ext_resource type="Script" uid="uid://dekvys5xvrrtd" path="res://src/aim/aim_reticle.gd" id="3_aim_reticle"]
 [ext_resource type="Script" uid="uid://cfelv24516qi1" path="res://src/ball/ball_controller.gd" id="4_ball_controller"]
 [ext_resource type="Script" path="res://src/goal/goal_zone.gd" id="5_goal_zone"]
+[ext_resource type="PackedScene" path="res://src/visual/player_visual.tscn" id="6_player_visual"]
+[ext_resource type="PackedScene" path="res://assets/props/ball/football.glb" id="7_football_glb"]
 
 [sub_resource type="Environment" id="Environment_sky"]
 background_mode = 1
@@ -49,23 +51,6 @@ size = Vector3(0.16, 0.01, 13.68)
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_player"]
 radius = 0.35
 height = 1.8
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_player_body"]
-albedo_color = Color(0.12, 0.38, 0.85, 1)
-roughness = 0.8
-
-[sub_resource type="CapsuleMesh" id="CapsuleMesh_player_body"]
-material = SubResource("StandardMaterial3D_player_body")
-radius = 0.35
-height = 1.8
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_player_marker"]
-albedo_color = Color(0.98, 0.86, 0.1, 1)
-roughness = 0.6
-
-[sub_resource type="BoxMesh" id="BoxMesh_player_marker"]
-material = SubResource("StandardMaterial3D_player_marker")
-size = Vector3(0.42, 0.22, 0.46)
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_charge_bar"]
 albedo_color = Color(1, 0.92, 0.12, 1)
@@ -141,31 +126,6 @@ bounce = 0.6
 [sub_resource type="SphereShape3D" id="SphereShape3D_ball"]
 radius = 0.2
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ball"]
-albedo_color = Color(0.96, 0.96, 0.96, 1)
-roughness = 0.55
-
-[sub_resource type="SphereMesh" id="SphereMesh_ball"]
-material = SubResource("StandardMaterial3D_ball")
-radius = 0.2
-height = 0.4
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ball_stripe"]
-albedo_color = Color(0.1, 0.12, 0.16, 1)
-roughness = 0.7
-
-[sub_resource type="BoxMesh" id="BoxMesh_ball_stripe_primary"]
-material = SubResource("StandardMaterial3D_ball_stripe")
-size = Vector3(0.432, 0.055, 0.055)
-
-[sub_resource type="BoxMesh" id="BoxMesh_ball_stripe_secondary"]
-material = SubResource("StandardMaterial3D_ball_stripe")
-size = Vector3(0.048, 0.048, 0.428)
-
-[sub_resource type="BoxMesh" id="BoxMesh_ball_stripe_pole"]
-material = SubResource("StandardMaterial3D_ball_stripe")
-size = Vector3(0.06, 0.424, 0.06)
-
 [node name="TestPitchCamera" type="Node3D" unique_id=337395478]
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=430488908]
@@ -238,13 +198,7 @@ script = ExtResource("1_player_controller")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
 shape = SubResource("CapsuleShape3D_player")
 
-[node name="BodyMesh" type="MeshInstance3D" parent="Player" unique_id=2082259051]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
-mesh = SubResource("CapsuleMesh_player_body")
-
-[node name="FacingMarker" type="MeshInstance3D" parent="Player" unique_id=2128715767]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.36, 1.36, 0)
-mesh = SubResource("BoxMesh_player_marker")
+[node name="PlayerVisual" parent="Player" instance=ExtResource("6_player_visual")]
 
 [node name="ChargeBar" type="MeshInstance3D" parent="Player" unique_id=1842679012]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.55, 0)
@@ -353,14 +307,4 @@ player = NodePath("../Player")
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Ball" unique_id=131899890]
 shape = SubResource("SphereShape3D_ball")
 
-[node name="BallMesh" type="MeshInstance3D" parent="Ball" unique_id=1533139831]
-mesh = SubResource("SphereMesh_ball")
-
-[node name="SpinStripePrimary" type="MeshInstance3D" parent="Ball" unique_id=799325021]
-mesh = SubResource("BoxMesh_ball_stripe_primary")
-
-[node name="SpinStripeSecondary" type="MeshInstance3D" parent="Ball" unique_id=1592812409]
-mesh = SubResource("BoxMesh_ball_stripe_secondary")
-
-[node name="SpinStripePole" type="MeshInstance3D" parent="Ball" unique_id=325688746]
-mesh = SubResource("BoxMesh_ball_stripe_pole")
+[node name="BallVisual" parent="Ball" instance=ExtResource("7_football_glb")]

@@ -72,6 +72,8 @@ def export_objects_to_glb(
     filepath: str | Path,
     *,
     export_apply: bool = True,
+    export_skins: bool = False,
+    export_def_bones: bool = False,
 ) -> Path:
     """Export an exact list of Blender objects to a GLB file.
 
@@ -108,6 +110,8 @@ def export_objects_to_glb(
         export_yup=True,
         export_animations=False,
         export_apply=export_apply,
+        export_skins=export_skins,
+        export_def_bones=export_def_bones,
         export_texcoords=True,
         export_normals=True,
         export_materials="EXPORT",
@@ -137,15 +141,26 @@ def _parse_cli_args() -> argparse.Namespace:
         help="Run a round-trip smoke test saving a temporary cube .blend and exporting a .glb.",
     )
     parser.add_argument(
+        "--input",
+        type=str,
+        default="",
+        help="Optional input .blend path to open before exporting.",
+    )
+    parser.add_argument(
         "--output",
         type=str,
-        help="Output GLB path when exporting from an already-opened .blend file.",
+        help="Output GLB path when exporting from an opened .blend file.",
     )
     parser.add_argument(
         "--objects",
         type=str,
         default="",
-        help="Comma-separated object names to export (defaults to all MESH objects).",
+        help="Comma-separated object names to export (defaults to all MESH objects, or ARMATURE+MESH with --skins).",
+    )
+    parser.add_argument(
+        "--skins",
+        action="store_true",
+        help="Export skinned rigs (export_skins=True, export_def_bones=False, export_apply=False).",
     )
     return parser.parse_args(argv)
 
@@ -186,6 +201,12 @@ def main() -> None:
         return
 
     if args.output:
+        if args.input.strip():
+            in_path = Path(args.input).resolve()
+            if not in_path.exists():
+                raise FileNotFoundError(f"Input blend not found: {in_path}")
+            bpy.ops.wm.open_mainfile(filepath=str(in_path))
+
         if args.objects.strip():
             names = [n.strip() for n in args.objects.split(",") if n.strip()]
             objs = []
@@ -194,10 +215,23 @@ def main() -> None:
                 if obj is None:
                     raise KeyError(f"Object not found in scene: {name}")
                 objs.append(obj)
+        elif args.skins:
+            objs = [obj for obj in bpy.data.objects if obj.type in ("ARMATURE", "MESH")]
         else:
             objs = [obj for obj in bpy.data.objects if obj.type == "MESH"]
-        exported = export_objects_to_glb(objs, args.output, export_apply=True)
-        print(f"[export_glb] Exported {len(objs)} object(s) to {exported} ({exported.stat().st_size} bytes)")
+
+        export_apply = not args.skins
+        exported = export_objects_to_glb(
+            objs,
+            args.output,
+            export_apply=export_apply,
+            export_skins=args.skins,
+            export_def_bones=False,
+        )
+        print(
+            f"[export_glb] Exported {len(objs)} object(s) (skins={args.skins}, apply={export_apply}) "
+            f"to {exported} ({exported.stat().st_size} bytes)"
+        )
         return
 
     print("[export_glb] No CLI action specified. Use --smoke-test or --output.")

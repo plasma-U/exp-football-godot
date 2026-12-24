@@ -1,0 +1,10 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/visual/player_visual.gd" id="1_player_visual"]
+[ext_resource type="PackedScene" path="res://assets/characters/player/player_rig.glb" id="2_player_rig"]
+
+[node name="PlayerVisual" type="Node3D"]
+script = ExtResource("1_player_visual")
+
+[node name="ModelRoot" parent="." instance=ExtResource("2_player_rig")]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 0, 0, 0)

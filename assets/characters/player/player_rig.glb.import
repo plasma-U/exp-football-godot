@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://bo2wdmaokmry2"
-path="res://.godot/imported/player_modular_mesh.glb-c3f15aa7212aab8b218d77367426edc0.scn"
+uid="uid://bm2a4gmodgd38"
+path="res://.godot/imported/player_rig.glb-22b1f7203bc3810fc4bd738a37fe4116.scn"
 
 [deps]
 
-source_file="res://assets/characters/player/player_modular_mesh.glb"
-dest_files=["res://.godot/imported/player_modular_mesh.glb-c3f15aa7212aab8b218d77367426edc0.scn"]
+source_file="res://assets/characters/player/player_rig.glb"
+dest_files=["res://.godot/imported/player_rig.glb-22b1f7203bc3810fc4bd738a37fe4116.scn"]
 
 [params]
 

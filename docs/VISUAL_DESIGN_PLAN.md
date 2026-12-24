@@ -159,31 +159,31 @@ Existing solo validation checks must stay green across all visual phases.
 ## 7. Phased Milestone Roadmap (Phases V1–V5)
 
 ### Phase V1 — Blender Pipeline, Modular 1.80 m Footballer Meshes, UVs/Materials & 3D Football
-- [ ] Verify headless Blender 5.3 CLI generation and `.blend` -> `.glb` export
+- [x] Verify headless Blender 5.3 CLI generation and `.blend` -> `.glb` export
       harness under `assets_src/blender/`.
-- [ ] Build stylized athletic low-to-mid poly footballer as **separate modular
+- [x] Build stylized athletic low-to-mid poly footballer as **separate modular
       mesh objects** (`Mesh_Body`, `Mesh_Hair`, `Mesh_Jersey`, `Mesh_Shorts`,
       `Mesh_Socks`, `Mesh_Boots`; `1.80 m`, soles at `Y = 0.0`, clean broadcast
       silhouette — never fused into a single mesh).
-- [ ] Unwrap clean non-overlapping UVs and assign the 6 named player material
+- [x] Unwrap clean non-overlapping UVs and assign the 6 named player material
       slots (`Mat_Jersey`, `Mat_Shorts`, `Mat_Socks`, `Mat_Boots`, `Mat_Skin`,
       `Mat_Hair`).
-- [ ] Build UV-ready 3D football mesh (`0.20 m` radius) with `Mat_BallPrimary`
+- [x] Build UV-ready 3D football mesh (`0.20 m` radius) with `Mat_BallPrimary`
       and `Mat_BallSecondary` high-contrast spin pattern.
-- [ ] Verify clean Godot 4.x `.glb` import and broadcast-camera silhouette
+- [x] Verify clean Godot 4.x `.glb` import and broadcast-camera silhouette
       readability for both assets.
 
 ### Phase V2 — Humanoid Armature, Clean Skinning & Modular `PlayerVisual` Mount
-- [ ] Author standard humanoid bone hierarchy (`Root` through `Toe.L/R`) inside
+- [x] Author standard humanoid bone hierarchy (`Root` through `Toe.L/R`) inside
       `assets_src/blender/player_modular.blend`.
-- [ ] Skin every modular mesh object independently to the shared `Armature`
+- [x] Skin every modular mesh object independently to the shared `Armature`
       with clean vertex weights and verify joint deformation on knee, hip,
       ankle, shoulder, and elbow test poses.
-- [ ] Export `assets/characters/player/player_rig.glb` with **zero animations**
+- [x] Export `assets/characters/player/player_rig.glb` with **zero animations**
       (`export_animations=False`) and build modular
       `src/visual/player_visual.tscn` + `src/visual/player_visual.gd` aligned
       to local `+X` with independent part visibility/swapping verified.
-- [ ] Mount `PlayerVisual` on `Player` (replacing primitive `BodyMesh` and
+- [x] Mount `PlayerVisual` on `Player` (replacing primitive `BodyMesh` and
       `FacingMarker`) and swap `BallMesh`/spin stripes cleanly while preserving
       `CollisionShape3D`, `ChargeBar`, and all physics behavior.
 
@@ -229,8 +229,9 @@ Existing solo validation checks must stay green across all visual phases.
       5.3.
 
 ## 8. Active Phase Pointer
-- **Current Next Phase:** **Phase V1** (ready for `design-step-planner` when
-  requested — no `docs/design_steps/` files created yet).
+- **Current Next Phase:** **Phase V3** (`docs/VISUAL_PHASE_V2_SUMMARY.md`
+  completed; ready for `design-step-planner` to author Phase V3 step files
+  under `docs/design_steps/`).
 
 ## 9. Strictly Out of Scope (Current Roadmap)
 - Pitch, goal, rebound wall, target block, or stadium environment art overhaul.
