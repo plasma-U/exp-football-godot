@@ -188,50 +188,50 @@ Existing solo validation checks must stay green across all visual phases.
       `CollisionShape3D`, `ChargeBar`, and all physics behavior.
 
 ### Phase V3 — Core Locomotion Animations (Separate Files) & `AnimationTree` State Machine
-- [ ] Author looping Blender clips in **separate animation source files** under
+- [x] Author looping Blender clips in **separate animation source files** under
       `assets_src/blender/animations/`: `Idle`, `CloseControl` (directional
       strafe / short-step ready stance), `Jog`, and `Sprint`.
-- [ ] Export **separate animation-only `.glb` files** (armature/tracks only, no
+- [x] Export **separate animation-only `.glb` files** (armature/tracks only, no
       duplicated mesh geometry) into `assets/characters/player/animations/` and
       load them as independent Godot `AnimationLibrary` resources (never baked
       into `player_rig.glb`).
-- [ ] Configure Godot `AnimationTree` state machine / blend spaces driven by
+- [x] Configure Godot `AnimationTree` state machine / blend spaces driven by
       player horizontal velocity, speed band, and facing-vs-travel angle.
-- [ ] Add subtle procedural upper-body lean on acceleration and sharp cuts;
+- [x] Add subtle procedural upper-body lean on acceleration and sharp cuts;
       verify smooth transitions and clean `R` reset.
 
 ### Phase V4 — Controlled Physics Bridge, Rhythmic Dribble Sync & Foot-to-Ball IK
-- [ ] Add minimal read-only signals/getters to `player_controller.gd` and
+- [x] Add minimal read-only signals/getters to `player_controller.gd` and
       `ball_controller.gd` with zero physics behavior changes (verify existing
       solo tests remain green).
-- [ ] Author `DribbleTouch` as a **separate animation file** under
+- [x] Author `DribbleTouch` as a **separate animation file** under
       `assets_src/blender/animations/` -> `assets/characters/player/animations/`
       and sync stride/touch cadence with Close Control (`0.21 s`), Jog
       (`0.34 s`), and Sprint (`0.46 s`) intervals.
-- [ ] Implement analytical two-bone procedural Foot IK (`UpperLeg -> LowerLeg ->
+- [x] Implement analytical two-bone procedural Foot IK (`UpperLeg -> LowerLeg ->
       Foot`) with left/right foot selection based on ball side.
-- [ ] Blend Foot IK smoothly toward ball surface contact during dribble touches
+- [x] Blend Foot IK smoothly toward ball surface contact during dribble touches
       and clamp against ground/knee overextension.
 
 ### Phase V5 — Ball Contact & Kick Action Animations (Separate Files)
-- [ ] Author remaining core clips as **separate animation files** under
+- [x] Author remaining core clips as **separate animation files** under
       `assets_src/blender/animations/` -> `assets/characters/player/animations/`:
       `ReceiveCushion`, `KickCharge` (wind-up pose), `KickPass` (side-foot),
       `KickShot` (instep drive), and `KickLob` (leaning lofted chip).
-- [ ] Wire `AnimationTree` one-shot/upper-lower body blending from the external
+- [x] Wire `AnimationTree` one-shot/upper-lower body blending from the external
       `AnimationLibrary` for receive cushion, charge-scaled `KickCharge` hold,
       and kick follow-throughs.
-- [ ] Lock active foot IK target onto the ball surface contact point during
+- [x] Lock active foot IK target onto the ball surface contact point during
       receive and kick strike windows, respecting spin-side foot bias when
       applicable.
-- [ ] Run full gameplay regression checks + visual broadcast-camera inspection
+- [x] Run full gameplay regression checks + visual broadcast-camera inspection
       and confirm `.blend` source files open and re-export cleanly in Blender
       5.3.
 
 ## 8. Active Phase Pointer
-- **Current Next Phase:** **Phase V3** (`docs/VISUAL_PHASE_V2_SUMMARY.md`
-  completed; ready for `design-step-planner` to author Phase V3 step files
-  under `docs/design_steps/`).
+- **Status:** **All Visual Phases V1–V5 Completed**
+  (`docs/VISUAL_PHASE_V1_SUMMARY.md` through `docs/VISUAL_PHASE_V5_SUMMARY.md`
+  complete; `docs/design_steps/` clean).
 
 ## 9. Strictly Out of Scope (Current Roadmap)
 - Pitch, goal, rebound wall, target block, or stadium environment art overhaul.

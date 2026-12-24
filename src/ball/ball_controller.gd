@@ -1,5 +1,9 @@
 extends RigidBody3D
 
+signal dribble_touched(contact_world_pos: Vector3, push_dir: Vector3, touch_interval: float)
+signal ball_received(contact_world_pos: Vector3, out_dir: Vector3, receive_speed: float)
+signal kick_executed(contact_world_pos: Vector3, kick_dir: Vector3, kick_type: StringName, spin_vec: Vector3)
+
 @export var player: Node3D
 @export var ball_radius: float = 0.20
 @export var spawn_position: Vector3 = Vector3(2.0, 0.20, 0.0)
@@ -66,6 +70,7 @@ var _pending_kick_vel: Vector3 = Vector3.ZERO
 var _pending_kick_ang_vel: Vector3 = Vector3.ZERO
 var _pending_kick_is_lob: bool = false
 var _pending_kick_cooldown: float = 0.28
+var _pending_kick_type: StringName = &""
 var _lob_soft_bounce_armed: bool = false
 var _lob_has_left_ground: bool = false
 var _prev_vel_y: float = 0.0
@@ -97,6 +102,7 @@ func request_reset() -> void:
 	_pending_kick_vel = Vector3.ZERO
 	_pending_kick_ang_vel = Vector3.ZERO
 	_pending_kick_is_lob = false
+	_pending_kick_type = &""
 	_lob_soft_bounce_armed = false
 	_lob_has_left_ground = false
 	_prev_vel_y = 0.0
@@ -109,7 +115,7 @@ func request_reset() -> void:
 		if goal_zone != null and goal_zone.has_method("reset_flash"):
 			goal_zone.call("reset_flash", true)
 
-func request_kick(dir: Vector3, horiz_speed: float, vertical_vel: float, is_lob: bool = false, cooldown: float = 0.28, initial_ang_vel: Vector3 = Vector3.ZERO) -> void:
+func request_kick(dir: Vector3, horiz_speed: float, vertical_vel: float, is_lob: bool = false, cooldown: float = 0.28, initial_ang_vel: Vector3 = Vector3.ZERO, kick_type: StringName = &"") -> void:
 	var flat_dir := Vector3(dir.x, 0.0, dir.z)
 	if flat_dir.length_squared() < 0.0001:
 		flat_dir = Vector3.RIGHT
@@ -120,7 +126,11 @@ func request_kick(dir: Vector3, horiz_speed: float, vertical_vel: float, is_lob:
 	_pending_kick_ang_vel = initial_ang_vel
 	_pending_kick_is_lob = is_lob
 	_pending_kick_cooldown = maxf(0.0, cooldown)
+	_pending_kick_type = kick_type if kick_type != &"" else (&"lob" if is_lob else &"kick")
 	sleeping = false
+
+func get_ball_radius() -> float:
+	return ball_radius
 
 func is_lob_bounce_armed() -> bool:
 	return _lob_soft_bounce_armed
@@ -140,6 +150,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_pending_kick_vel = Vector3.ZERO
 		_pending_kick_ang_vel = Vector3.ZERO
 		_pending_kick_is_lob = false
+		_pending_kick_type = &""
 		_lob_soft_bounce_armed = false
 		_lob_has_left_ground = false
 		_prev_vel_y = 0.0
@@ -277,6 +288,15 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_touch_cooldown_timer = _pending_kick_cooldown
 		_kick_grace_timer = _pending_kick_cooldown
 		_grounded = pos.y <= ball_radius + grounded_height_tolerance and absf(vel.y) <= grounded_max_vy
+		var kick_dir_flat := Vector3(vel.x, 0.0, vel.z)
+		if kick_dir_flat.length_squared() > 0.0001:
+			kick_dir_flat = kick_dir_flat.normalized()
+		else:
+			kick_dir_flat = Vector3.RIGHT
+		var kick_contact_pos: Vector3 = pos - kick_dir_flat * ball_radius
+		var executed_kick_type: StringName = _pending_kick_type
+		_pending_kick_type = &""
+		kick_executed.emit(kick_contact_pos, kick_dir_flat, executed_kick_type, ang_vel)
 
 	if _touch_cooldown_timer <= 0.0 and player is CharacterBody3D:
 		var player_body: CharacterBody3D = player as CharacterBody3D
@@ -332,6 +352,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					vel.z = out_dir.z * out_speed
 					_touch_cooldown_timer = receive_cooldown
 					received_ball = true
+					var recv_contact_pos: Vector3 = pos - (to_ball_horiz / horiz_dist) * ball_radius
+					ball_received.emit(recv_contact_pos, out_dir, out_speed)
 
 			if not received_ball and player_speed >= touch_min_player_speed and horiz_dist <= touch_reach:
 				var move_dir: Vector3 = player_horiz_vel / player_speed
@@ -367,6 +389,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 						vel.x = desired_vel.x
 						vel.z = desired_vel.z
 						_touch_cooldown_timer = touch_interval
+						var touch_contact_pos: Vector3 = pos - (to_ball_horiz / horiz_dist) * ball_radius if horiz_dist > 0.0001 else pos
+						dribble_touched.emit(touch_contact_pos, move_dir, touch_interval)
 
 	# Soft capsule-sphere depenetration & body-block resolver (keeps Player/Ball layers separated).
 	if _kick_grace_timer <= 0.0 and player is CharacterBody3D:

@@ -212,6 +212,21 @@ func _physics_process(delta: float) -> void:
 
 	_update_kick_input(delta)
 
+func get_speed_band() -> StringName:
+	if Input.is_action_pressed("close_control"):
+		return &"close_control"
+	if Input.is_action_pressed("sprint"):
+		return &"sprint"
+	return &"jog"
+
+func get_locomotion_velocity() -> Vector3:
+	return Vector3(velocity.x, 0.0, velocity.z)
+
+func get_facing_direction() -> Vector3:
+	var fwd: Vector3 = global_transform.basis.x
+	fwd.y = 0.0
+	return fwd.normalized() if fwd.length_squared() > 0.0001 else Vector3.RIGHT
+
 func get_kick_charge() -> float:
 	return _kick_charge
 
@@ -248,6 +263,9 @@ func reset_to_start() -> void:
 	_update_charge_bar()
 	if _body_mat != null:
 		_body_mat.albedo_color = color_jog
+	var player_visual: Node = get_node_or_null("PlayerVisual")
+	if player_visual != null and player_visual.has_method("reset_visual"):
+		player_visual.call("reset_visual")
 	reset_physics_interpolation()
 
 func _resolve_pass_targets() -> void:
@@ -443,4 +461,4 @@ func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0) 
 				initial_ang_vel += Vector3.UP * (spin_dir * lerpf(lob_curl_spin_min, lob_curl_spin_max, c))
 		_:
 			return
-	_ball.call("request_kick", dir, horiz_speed, vertical_vel, is_lob, post_kick_cooldown, initial_ang_vel)
+	_ball.call("request_kick", dir, horiz_speed, vertical_vel, is_lob, post_kick_cooldown, initial_ang_vel, kick_type)
