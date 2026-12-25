@@ -23,6 +23,7 @@ func _check(cond: bool, label: String, detail: String = "") -> void:
 func _run_all() -> void:
 	await _test_aim_reticle()
 	await _test_biomech_telemetry_scenes()
+	_test_biomech_anomaly_calibration()
 	_test_filmstrip_composer()
 	await _test_http_server_loopback()
 
@@ -80,11 +81,47 @@ func _test_biomech_telemetry_scenes() -> void:
 			var met: Dictionary = pd.get("metrics", {})
 			if bones.has("Foot.L") and bones.has("Foot.R"):
 				found_bone_actor = true
+				_check(pd.has("yaw_rate_deg_s") and is_finite(float(pd["yaw_rate_deg_s"])), "yaw_rate_deg_s present and finite for %s" % str(pd.get("name", "")))
 				_check(not bool(met.get("nan_pose_detected", true)), "No NaN pose for %s in %s" % [str(pd.get("name", "")), scene_path.get_file()])
 				_check(met.has("min_sole_y") and is_finite(float(met["min_sole_y"])), "min_sole_y finite for %s" % str(pd.get("name", "")))
 				_check(met.has("min_foot_ball_dist") and is_finite(float(met["min_foot_ball_dist"])), "min_foot_ball_dist finite for %s" % str(pd.get("name", "")))
 				_check(met.has("knee_bend_l_deg") and float(met["knee_bend_l_deg"]) >= 0.0, "knee_bend_l_deg valid for %s" % str(pd.get("name", "")), str(met.get("knee_bend_l_deg")))
 		_check(found_bone_actor, "Extracted Foot.L/Foot.R bones in %s" % scene_path.get_file())
+
+
+func _test_biomech_anomaly_calibration() -> void:
+	var tel := BiomechTelemetry.new()
+	var base_metrics: Dictionary = {
+		"nan_pose_detected": false,
+		"min_sole_y": 0.0,
+		"knee_bend_l_deg": 25.0,
+		"knee_bend_r_deg": 25.0,
+		"min_foot_ball_dist": 1.1,
+	}
+
+	var out: Array[Dictionary] = []
+	tel._check_anomalies(out, "Test", false, "RUN", 5.0, true, 180.0, false, "", 0, {"foot_ik_weight": 0.0}, base_metrics, Vector3.ZERO, 0.0)
+	_check(out.is_empty(), "YAW_SPIN_JITTER ignores <= 620 deg/s")
+
+	out.clear()
+	tel._check_anomalies(out, "Test", false, "RUN", 5.0, true, 750.0, false, "", 0, {"foot_ik_weight": 0.0}, base_metrics, Vector3.ZERO, 0.0)
+	_check(out.size() == 1 and str(out[0].get("code", "")) == "YAW_SPIN_JITTER", "YAW_SPIN_JITTER flags > 620 deg/s when moving")
+
+	out.clear()
+	tel._check_anomalies(out, "Test", false, "RUN", 5.0, true, 750.0, false, "PivotTurn", 0, {"foot_ik_weight": 0.0}, base_metrics, Vector3.ZERO, 0.0)
+	_check(out.is_empty(), "YAW_SPIN_JITTER exempts PivotTurn")
+
+	out.clear()
+	tel._check_anomalies(out, "Test", false, "RUN", 5.0, true, 750.0, true, "", 0, {"foot_ik_weight": 0.0}, base_metrics, Vector3.ZERO, 0.0)
+	_check(out.is_empty(), "YAW_SPIN_JITTER exempts tackle")
+
+	out.clear()
+	tel._check_anomalies(out, "Test", false, "KICK", 2.0, true, 0.0, false, "KickShot", 2, {"foot_ik_weight": 0.8}, base_metrics, Vector3.ZERO, 0.0)
+	_check(out.size() == 1 and str(out[0].get("code", "")) == "KICK_FOOT_MISS", "KICK_FOOT_MISS flags inside contact window (age<=6)")
+
+	out.clear()
+	tel._check_anomalies(out, "Test", false, "KICK", 2.0, true, 0.0, false, "KickShot", 8, {"foot_ik_weight": 0.8}, base_metrics, Vector3.ZERO, 0.0)
+	_check(out.is_empty(), "KICK_FOOT_MISS ignores late follow-through (age>6)")
 
 
 func _test_filmstrip_composer() -> void:

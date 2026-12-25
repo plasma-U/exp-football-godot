@@ -20,6 +20,7 @@ signal standing_tackle_started(lunge_dir: Vector3)
 @export var turn_brake_factor: float = 0.55
 @export var turn_rate_low_speed: float = 16.0
 @export var facing_turn_speed: float = 14.0
+@export var max_facing_turn_rate_rad: float = 9.0
 @export var close_control_facing_min_dist: float = 0.05
 @export var aim_reticle_path: NodePath
 @export var ball_path: NodePath
@@ -278,7 +279,10 @@ func _physics_process(delta: float) -> void:
 		# Visual facing marker protrudes along local +X.
 		var target_yaw: float = atan2(-face_dir.z, face_dir.x)
 		var yaw_weight: float = 1.0 - exp(-facing_turn_speed * delta)
-		rotation.y = lerp_angle(rotation.y, target_yaw, yaw_weight)
+		var diff: float = angle_difference(rotation.y, target_yaw)
+		var exp_step: float = diff * yaw_weight
+		var max_step: float = max_facing_turn_rate_rad * delta
+		rotation.y = wrapf(rotation.y + clampf(exp_step, -max_step, max_step), -PI, PI)
 
 	_update_kick_input(delta)
 
@@ -421,6 +425,20 @@ func _check_tackle_hit() -> bool:
 			var po_dz: float = global_position.z - _opponent.global_position.z
 			if sqrt(bo_dx * bo_dx + bo_dz * bo_dz) <= 1.75 or sqrt(po_dx * po_dx + po_dz * po_dz) <= 1.95:
 				_opponent.call("apply_tackle_stagger", tackle_victim_stagger)
+				var opp_offset := Vector3(_opponent.global_position.x - global_position.x, 0.0, _opponent.global_position.z - global_position.z)
+				var opp_dist: float = opp_offset.length()
+				var sep_dir: Vector3 = (opp_offset / opp_dist) if opp_dist > 0.001 else _tackle_dir
+				sep_dir.y = 0.0
+				sep_dir = sep_dir.normalized() if sep_dir.length_squared() > 0.0001 else Vector3.RIGHT
+				_opponent.velocity = Vector3(sep_dir.x * 2.4, 0.0, sep_dir.z * 2.4)
+				var min_sep: float = body_radius * 2.2
+				if opp_dist < min_sep:
+					var max_x: float = pitch_half_extents.x - body_radius
+					var max_z: float = pitch_half_extents.y - body_radius
+					var pushed_pos: Vector3 = _opponent.global_position + sep_dir * (min_sep - opp_dist)
+					_opponent.global_position = Vector3(clampf(pushed_pos.x, -max_x, max_x), 0.0, clampf(pushed_pos.z, -max_z, max_z))
+				if Vector2(velocity.x, velocity.z).length() < 1.2:
+					velocity = Vector3(_tackle_dir.x * 1.4, 0.0, _tackle_dir.z * 1.4)
 		return true
 	return false
 

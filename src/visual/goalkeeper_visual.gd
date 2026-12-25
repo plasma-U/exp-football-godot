@@ -101,6 +101,10 @@ const BALL_HOLD_FORWARD_NUDGE: float = 0.11
 const BALL_HOLD_FALLBACK_FORWARD: float = 0.42
 const BALL_HOLD_FALLBACK_HEIGHT: float = 1.15
 const DEFAULT_BALL_RADIUS: float = 0.20
+const SOLE_FOOT_OFFSET_Y: float = 0.086
+const SOLE_TOE_OFFSET_Y: float = 0.025
+const SOLE_GUARD_TRIGGER_Y: float = -0.010
+const SOLE_GUARD_MAX_LIFT: float = 0.080
 
 const SM_PLAYBACK_PARAM: StringName = &"parameters/StateMachine/playback"
 const TIME_SCALE_PARAM: StringName = &"parameters/TimeScale/scale"
@@ -132,6 +136,11 @@ var _upper_arm_l_idx: int = -1
 var _upper_arm_r_idx: int = -1
 var _lower_arm_l_idx: int = -1
 var _lower_arm_r_idx: int = -1
+var _hips_bone_idx: int = -1
+var _foot_l_idx: int = -1
+var _foot_r_idx: int = -1
+var _toe_l_idx: int = -1
+var _toe_r_idx: int = -1
 
 var _bound_actor: Node = null
 var _bound_ball: Node = null
@@ -223,6 +232,11 @@ func _ensure_cached() -> void:
 		_upper_arm_r_idx = _skeleton.find_bone("UpperArm.R")
 		_lower_arm_l_idx = _skeleton.find_bone("LowerArm.L")
 		_lower_arm_r_idx = _skeleton.find_bone("LowerArm.R")
+		_hips_bone_idx = _skeleton.find_bone("Hips")
+		_foot_l_idx = _skeleton.find_bone("Foot.L")
+		_foot_r_idx = _skeleton.find_bone("Foot.R")
+		_toe_l_idx = _skeleton.find_bone("Toe.L")
+		_toe_r_idx = _skeleton.find_bone("Toe.R")
 	_parts.clear()
 	for part_name in EXPECTED_PARTS:
 		var found := model_root.find_child(part_name, true, false) as MeshInstance3D
@@ -289,8 +303,8 @@ func _ensure_animation_setup() -> void:
 	_anim_tree.anim_player = NodePath("")
 	_anim_tree.anim_player = _anim_tree.get_path_to(_anim_player)
 	_anim_tree.active = true
-	if not _anim_tree.mixer_applied.is_connected(_apply_gk_hand_reach):
-		_anim_tree.mixer_applied.connect(_apply_gk_hand_reach)
+	if not _anim_tree.mixer_applied.is_connected(_on_mixer_applied):
+		_anim_tree.mixer_applied.connect(_on_mixer_applied)
 
 	_sm_playback = _anim_tree.get(SM_PLAYBACK_PARAM) as AnimationNodeStateMachinePlayback
 	if _sm_playback != null:
@@ -745,6 +759,43 @@ func _advance_hand_reach(delta: float) -> void:
 		var rt: float = clampf((_hand_reach_elapsed - _hand_reach_attack - _hand_reach_hold) / _hand_reach_release, 0.0, 1.0)
 		var smooth: float = rt * rt * (3.0 - 2.0 * rt)
 		_hand_reach_weight = _hand_reach_peak * (1.0 - smooth)
+
+
+func _on_mixer_applied() -> void:
+	_apply_gk_hand_reach()
+	_apply_sole_floor_guard()
+
+
+func _apply_sole_floor_guard() -> void:
+	if _skeleton == null or _hips_bone_idx < 0:
+		return
+	# Skip lifting during low/high dives where horizontal ground contact is intentional.
+	if _active_action_name == ACTION_DIVE_LOW or _active_action_name == ACTION_DIVE_HIGH:
+		return
+	if _foot_l_idx < 0 or _foot_r_idx < 0 or _toe_l_idx < 0 or _toe_r_idx < 0:
+		return
+	var skel_xf: Transform3D = _skeleton.global_transform
+	var fl_y: float = (skel_xf * _skeleton.get_bone_global_pose(_foot_l_idx).origin).y - SOLE_FOOT_OFFSET_Y
+	var fr_y: float = (skel_xf * _skeleton.get_bone_global_pose(_foot_r_idx).origin).y - SOLE_FOOT_OFFSET_Y
+	var tl_y: float = (skel_xf * _skeleton.get_bone_global_pose(_toe_l_idx).origin).y - SOLE_TOE_OFFSET_Y
+	var tr_y: float = (skel_xf * _skeleton.get_bone_global_pose(_toe_r_idx).origin).y - SOLE_TOE_OFFSET_Y
+	if not is_finite(fl_y) or not is_finite(fr_y) or not is_finite(tl_y) or not is_finite(tr_y):
+		return
+	var min_sole_y: float = minf(minf(fl_y, fr_y), minf(tl_y, tr_y))
+	if min_sole_y >= SOLE_GUARD_TRIGGER_Y:
+		return
+	var lift_world_y: float = clampf(-min_sole_y, 0.0, SOLE_GUARD_MAX_LIFT)
+	var skel_lift: Vector3 = skel_xf.basis.inverse() * Vector3(0.0, lift_world_y, 0.0)
+	var parent_idx: int = _skeleton.get_bone_parent(_hips_bone_idx)
+	var local_lift: Vector3 = skel_lift
+	if parent_idx >= 0:
+		local_lift = _skeleton.get_bone_global_pose(parent_idx).basis.inverse() * skel_lift
+	if not _is_finite_v3(local_lift):
+		return
+	var cur_hips_pos: Vector3 = _skeleton.get_bone_pose_position(_hips_bone_idx)
+	if not _is_finite_v3(cur_hips_pos):
+		return
+	_skeleton.set_bone_pose_position(_hips_bone_idx, cur_hips_pos + local_lift)
 
 
 func _apply_gk_hand_reach() -> void:

@@ -35,9 +35,10 @@ const ACTION_PIVOT_TURN: StringName = &"PivotTurn"
 
 const SIDE_VOLLEY_MIN_REL_Y: float = 0.42
 const TURN_KICK_MIN_ANGLE_RAD: float = 0.6632251 # 38 deg
-const PIVOT_TURN_MIN_SPEED: float = 2.2
+const PIVOT_TURN_MIN_SPEED: float = 1.2
 const PIVOT_TURN_MAX_DOT: float = -0.25
 const PIVOT_TURN_COOLDOWN: float = 0.45
+const ZERO_CROSS_IDLE_GRACE: float = 0.30
 
 const PRIORITY_NONE: int = 0
 const PRIORITY_DRIBBLE: int = 1
@@ -117,9 +118,13 @@ const IK_KICK_BOOT_CLEARANCE: float = 0.030
 const IK_RECEIVE_ATTACK_DUR: float = 0.055
 const IK_RECEIVE_HOLD_DUR: float = 0.065
 const IK_RECEIVE_RELEASE_DUR: float = 0.120
-const IK_KICK_ATTACK_DUR: float = 0.045
-const IK_KICK_HOLD_DUR: float = 0.075
-const IK_KICK_RELEASE_DUR: float = 0.160
+const IK_KICK_ATTACK_DUR: float = 0.030
+const IK_KICK_HOLD_DUR: float = 0.040
+const IK_KICK_RELEASE_DUR: float = 0.080
+const SOLE_FOOT_OFFSET_Y: float = 0.086
+const SOLE_TOE_OFFSET_Y: float = 0.025
+const SOLE_GUARD_TRIGGER_Y: float = -0.010
+const SOLE_GUARD_MAX_LIFT: float = 0.080
 const IK_SPIN_BIAS_THRESHOLD: float = 1.0
 const IK_FOOT_DEADZONE: float = 0.08
 const DEFAULT_BALL_RADIUS: float = 0.20
@@ -176,11 +181,17 @@ var _has_prev_velocity: bool = false
 var _prev_travel_dir: Vector3 = Vector3.RIGHT
 var _has_prev_travel_dir: bool = false
 var _pivot_turn_cooldown: float = 0.0
+var _low_speed_elapsed: float = 0.0
 var _last_speed_ratio: float = 0.0
 var _lean_rad: Vector2 = Vector2.ZERO       # x = pitch (+fwd), y = roll (+right)
 var _target_lean_rad: Vector2 = Vector2.ZERO
 var _spine_bone_idx: int = -1
 var _chest_bone_idx: int = -1
+var _hips_bone_idx: int = -1
+var _foot_l_idx: int = -1
+var _foot_r_idx: int = -1
+var _toe_l_idx: int = -1
+var _toe_r_idx: int = -1
 
 var _foot_ik := FootIKSolver.new()
 var _arm_sync := ArmSyncSolver.new()
@@ -363,6 +374,11 @@ func _ensure_cached() -> void:
 	if _skeleton != null:
 		_spine_bone_idx = _skeleton.find_bone("Spine")
 		_chest_bone_idx = _skeleton.find_bone("Chest")
+		_hips_bone_idx = _skeleton.find_bone("Hips")
+		_foot_l_idx = _skeleton.find_bone("Foot.L")
+		_foot_r_idx = _skeleton.find_bone("Foot.R")
+		_toe_l_idx = _skeleton.find_bone("Toe.L")
+		_toe_r_idx = _skeleton.find_bone("Toe.R")
 	_parts.clear()
 	for part_name in EXPECTED_PARTS:
 		var found := model_root.find_child(part_name, true, false) as MeshInstance3D
@@ -817,12 +833,10 @@ func _on_mixer_applied() -> void:
 	var pre_ik_foot_l: Vector3 = Vector3.ZERO
 	var pre_ik_foot_r: Vector3 = Vector3.ZERO
 	if _skeleton != null:
-		var fl_idx: int = _skeleton.find_bone("Foot.L")
-		var fr_idx: int = _skeleton.find_bone("Foot.R")
-		if fl_idx >= 0:
-			pre_ik_foot_l = _skeleton.get_bone_global_pose(fl_idx).origin
-		if fr_idx >= 0:
-			pre_ik_foot_r = _skeleton.get_bone_global_pose(fr_idx).origin
+		if _foot_l_idx >= 0:
+			pre_ik_foot_l = _skeleton.get_bone_global_pose(_foot_l_idx).origin
+		if _foot_r_idx >= 0:
+			pre_ik_foot_r = _skeleton.get_bone_global_pose(_foot_r_idx).origin
 	_apply_foot_ik()
 	if _skeleton != null:
 		var pre_ik_active_pos: Vector3 = pre_ik_foot_l if _ik_active_foot == FootIKSolver.SIDE_LEFT else pre_ik_foot_r
@@ -837,6 +851,36 @@ func _on_mixer_applied() -> void:
 			"speed_ratio": _last_speed_ratio,
 			"is_moving": _current_state != STATE_IDLE,
 		})
+	_apply_sole_floor_guard()
+
+
+func _apply_sole_floor_guard() -> void:
+	if _skeleton == null or _hips_bone_idx < 0:
+		return
+	if _foot_l_idx < 0 or _foot_r_idx < 0 or _toe_l_idx < 0 or _toe_r_idx < 0:
+		return
+	var skel_xf: Transform3D = _skeleton.global_transform
+	var fl_y: float = (skel_xf * _skeleton.get_bone_global_pose(_foot_l_idx).origin).y - SOLE_FOOT_OFFSET_Y
+	var fr_y: float = (skel_xf * _skeleton.get_bone_global_pose(_foot_r_idx).origin).y - SOLE_FOOT_OFFSET_Y
+	var tl_y: float = (skel_xf * _skeleton.get_bone_global_pose(_toe_l_idx).origin).y - SOLE_TOE_OFFSET_Y
+	var tr_y: float = (skel_xf * _skeleton.get_bone_global_pose(_toe_r_idx).origin).y - SOLE_TOE_OFFSET_Y
+	if not is_finite(fl_y) or not is_finite(fr_y) or not is_finite(tl_y) or not is_finite(tr_y):
+		return
+	var min_sole_y: float = minf(minf(fl_y, fr_y), minf(tl_y, tr_y))
+	if min_sole_y >= SOLE_GUARD_TRIGGER_Y:
+		return
+	var lift_world_y: float = clampf(-min_sole_y, 0.0, SOLE_GUARD_MAX_LIFT)
+	var skel_lift: Vector3 = skel_xf.basis.inverse() * Vector3(0.0, lift_world_y, 0.0)
+	var parent_idx: int = _skeleton.get_bone_parent(_hips_bone_idx)
+	var local_lift: Vector3 = skel_lift
+	if parent_idx >= 0:
+		local_lift = _skeleton.get_bone_global_pose(parent_idx).basis.inverse() * skel_lift
+	if not is_finite(local_lift.x) or not is_finite(local_lift.y) or not is_finite(local_lift.z):
+		return
+	var cur_hips_pos: Vector3 = _skeleton.get_bone_pose_position(_hips_bone_idx)
+	if not is_finite(cur_hips_pos.x) or not is_finite(cur_hips_pos.y) or not is_finite(cur_hips_pos.z):
+		return
+	_skeleton.set_bone_pose_position(_hips_bone_idx, cur_hips_pos + local_lift)
 
 
 func _apply_foot_ik() -> void:
@@ -930,6 +974,10 @@ func update_locomotion(
 	_pivot_turn_cooldown = maxf(0.0, _pivot_turn_cooldown - maxf(0.0, delta))
 	var speed: float = vel.length()
 	if speed < MIN_MOVE_SPEED:
+		_low_speed_elapsed += maxf(0.0, delta)
+		if _has_prev_travel_dir and _low_speed_elapsed <= ZERO_CROSS_IDLE_GRACE:
+			return
+		_has_prev_travel_dir = false
 		_facing_travel_angle = 0.0
 		_lateral_ratio = 0.0
 		_last_speed_ratio = 0.0
@@ -940,6 +988,7 @@ func update_locomotion(
 		_anim_tree.set(TIME_SCALE_PARAM, 1.0)
 		return
 
+	_low_speed_elapsed = 0.0
 	_last_speed_ratio = clampf(speed / NOMINAL_SPEED_SPRINT, 0.0, 1.0)
 	var vel_dir: Vector3 = vel / speed
 	if speed >= PIVOT_TURN_MIN_SPEED:
@@ -1438,6 +1487,7 @@ func reset_visual() -> void:
 	_prev_travel_dir = Vector3.RIGHT
 	_has_prev_travel_dir = false
 	_pivot_turn_cooldown = 0.0
+	_low_speed_elapsed = 0.0
 	_last_speed_ratio = 0.0
 	_lean_rad = Vector2.ZERO
 	_target_lean_rad = Vector2.ZERO

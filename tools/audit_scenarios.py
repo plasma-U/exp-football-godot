@@ -214,9 +214,22 @@ def run_goalkeeper_audit(client: GodotInspectClient, session: str) -> Dict[str, 
     false_dives = 0
 
     for tag, bpos, bvel, ticks in tests:
+        # Orbit from the pitch side (X < 19.0) so EastGoal/GoalZone never occludes AwayGK.
+        if tag in ("gk_hard_corner", "gk_close_catch"):
+            client.camera_inspect(
+                target="AwayGK",
+                absolute=True,
+                yaw_deg=-115.0,
+                pitch_deg=14.0,
+                distance=6.5,
+                height_offset=1.1,
+            )
+        else:
+            client.camera_inspect(target="AwayGK", preset="gk_goal_line")
         client.setup_state(
             actors=[
                 {"name": "Player", "pos": [-10.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0]},
+                {"name": "Opponent", "pos": [-15.0, 0.0, -9.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0]},
                 {"name": "AwayGK", "pos": [18.6, 0.0, 0.0], "yaw_deg": 180.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True},
             ],
             ball={"pos": bpos, "vel": bvel, "is_lob": False},

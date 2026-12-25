@@ -34,12 +34,16 @@ const SOLE_OFFSET_TOE_Y: float = 0.025
 const DEFAULT_BALL_RADIUS: float = 0.20
 
 var _prev_yaw_deg: Dictionary = {}
+var _prev_sample_tick: Dictionary = {}
 var _prev_action_name: Dictionary = {}
+var _action_start_tick: Dictionary = {}
 
 
 func reset_tracking() -> void:
 	_prev_yaw_deg.clear()
+	_prev_sample_tick.clear()
 	_prev_action_name.clear()
+	_action_start_tick.clear()
 
 
 static func find_scene_nodes(scene_root: Node) -> Dictionary:
@@ -235,9 +239,15 @@ func collect_snapshot(
 		var inst_id: int = actor.get_instance_id()
 		var has_prev_yaw: bool = _prev_yaw_deg.has(inst_id)
 		var yaw_delta_deg: float = 0.0
+		var yaw_rate_deg_s: float = 0.0
 		if has_prev_yaw:
 			yaw_delta_deg = wrapf(yaw_deg - float(_prev_yaw_deg[inst_id]), -180.0, 180.0)
+			var prev_tick: int = int(_prev_sample_tick.get(inst_id, sim_tick - 1))
+			var tick_delta: int = maxi(1, sim_tick - prev_tick)
+			var sample_dt: float = float(tick_delta) / 60.0
+			yaw_rate_deg_s = absf(yaw_delta_deg) / sample_dt
 		_prev_yaw_deg[inst_id] = yaw_deg
+		_prev_sample_tick[inst_id] = sim_tick
 
 		var speed_band: String = ""
 		if actor.has_method("get_speed_band"):
@@ -257,7 +267,18 @@ func collect_snapshot(
 		var visual_dict: Dictionary = _collect_visual(visual_node)
 
 		var active_action: String = str(visual_dict.get("active_action", ""))
+		var prev_action: String = str(_prev_action_name.get(inst_id, ""))
+		if KICK_FOOT_ACTIONS.has(active_action):
+			if prev_action != active_action or not _action_start_tick.has(inst_id):
+				_action_start_tick[inst_id] = sim_tick
+		else:
+			_action_start_tick.erase(inst_id)
 		_prev_action_name[inst_id] = active_action
+		var action_age_ticks: int = (
+			sim_tick - int(_action_start_tick[inst_id])
+			if _action_start_tick.has(inst_id)
+			else 0
+		)
 
 		var skeleton: Skeleton3D = null
 		if is_instance_valid(visual_node) and visual_node.has_method("get_skeleton"):
@@ -292,6 +313,7 @@ func collect_snapshot(
 			"speed": _snap(speed),
 			"yaw_deg": _snap(yaw_deg),
 			"yaw_delta_deg": _snap(yaw_delta_deg),
+			"yaw_rate_deg_s": _snap(yaw_rate_deg_s),
 			"speed_band": speed_band,
 			"is_tackling": is_tackling,
 			"kick_charge": _snap(kick_charge),
@@ -311,8 +333,10 @@ func collect_snapshot(
 			state_str,
 			speed,
 			has_prev_yaw,
-			yaw_delta_deg,
+			yaw_rate_deg_s,
 			is_tackling,
+			active_action,
+			action_age_ticks,
 			visual_dict,
 			metrics,
 			ball_pos,
@@ -553,8 +577,10 @@ func _check_anomalies(
 	state_str: String,
 	speed: float,
 	has_prev_yaw: bool,
-	yaw_delta_deg: float,
+	yaw_rate_deg_s: float,
 	is_tackling: bool,
+	active_action: String,
+	action_age_ticks: int,
 	visual: Dictionary,
 	metrics: Dictionary,
 	ball_pos: Vector3,
@@ -581,14 +607,14 @@ func _check_anomalies(
 			"detail": "Boot sole clipped below pitch plane",
 		})
 
-	if has_prev_yaw and absf(yaw_delta_deg) > 16.0 and not is_tackling and speed > 0.3:
+	if has_prev_yaw and yaw_rate_deg_s > 620.0 and not is_tackling and active_action != "PivotTurn" and speed > 0.3:
 		out.append({
 			"code": "YAW_SPIN_JITTER",
 			"severity": "P1",
 			"actor": actor_name,
-			"value": _snap(yaw_delta_deg),
-			"threshold": 16.0,
-			"detail": "Sudden yaw change between samples while moving",
+			"value": _snap(yaw_rate_deg_s),
+			"threshold": 620.0,
+			"detail": "Excessive yaw rate while moving (%.1f deg/s)" % yaw_rate_deg_s,
 		})
 
 	var action_active: bool = bool(visual.get("action_active", false))
@@ -605,17 +631,16 @@ func _check_anomalies(
 			"detail": "Knee straight/locked during locomotion or action",
 		})
 
-	var active_action: String = str(visual.get("active_action", ""))
 	var ik_weight: float = float(visual.get("foot_ik_weight", 0.0))
 	var min_fb_dist: float = float(metrics.get("min_foot_ball_dist", 99.0))
-	if KICK_FOOT_ACTIONS.has(active_action) and ik_weight > 0.45 and min_fb_dist > 0.75:
+	if KICK_FOOT_ACTIONS.has(active_action) and action_age_ticks <= 6 and ik_weight > 0.45 and min_fb_dist > 0.75:
 		out.append({
 			"code": "KICK_FOOT_MISS",
 			"severity": "P1",
 			"actor": actor_name,
 			"value": _snap(min_fb_dist),
 			"threshold": 0.75,
-			"detail": "Kick action IK active while foot is far from ball (%s)" % active_action,
+			"detail": "Kick action IK active while foot is far from ball (%s, age=%dt)" % [active_action, action_age_ticks],
 		})
 
 	if is_gk and state_str.to_upper().contains("DIVE") and ball_speed < 3.5 and ball_pos.y < 0.6:
