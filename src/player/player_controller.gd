@@ -325,6 +325,12 @@ func is_ball_in_kick_reach() -> bool:
 func set_opponent(node: CharacterBody3D) -> void:
 	_opponent = node
 
+func set_pass_targets(targets: Array[Node3D]) -> void:
+	_pass_targets.clear()
+	for target: Node3D in targets:
+		if target != null and is_instance_valid(target):
+			_pass_targets.append(target)
+
 func is_close_control_active() -> bool:
 	return Input.is_action_pressed("close_control")
 

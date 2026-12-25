@@ -38,3 +38,6 @@ Desktop.ini
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Debug captures
+debug_screenshots/

@@ -1,0 +1,565 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/player/player_controller.gd" id="1_player_controller"]
+[ext_resource type="Script" path="res://src/camera/broadcast_camera.gd" id="2_broadcast_camera"]
+[ext_resource type="Script" path="res://src/aim/aim_reticle.gd" id="3_aim_reticle"]
+[ext_resource type="Script" path="res://src/ball/ball_controller.gd" id="4_ball_controller"]
+[ext_resource type="Script" path="res://src/goal/goal_zone.gd" id="5_goal_zone"]
+[ext_resource type="Script" path="res://src/match/match_11v11_controller.gd" id="6_match_11v11_controller"]
+[ext_resource type="PackedScene" path="res://src/visual/player_visual.tscn" id="7_player_visual"]
+[ext_resource type="PackedScene" path="res://assets/props/ball/football.glb" id="8_football_glb"]
+[ext_resource type="Script" path="res://src/ai/goalkeeper_controller.gd" id="9_goalkeeper_controller"]
+[ext_resource type="PackedScene" path="res://src/visual/goalkeeper_visual.tscn" id="10_goalkeeper_visual"]
+
+[sub_resource type="Environment" id="Environment_sky"]
+background_mode = 1
+background_color = Color(0.55, 0.62, 0.7, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.85, 0.88, 0.92, 1)
+ambient_light_energy = 0.45
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pitch"]
+albedo_color = Color(0.18, 0.48, 0.22, 1)
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_pitch"]
+material = SubResource("StandardMaterial3D_pitch")
+size = Vector2(105, 68)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_pitch_floor"]
+size = Vector3(120, 0.2, 80)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_line"]
+albedo_color = Color(0.95, 0.95, 0.95, 1)
+
+[sub_resource type="BoxMesh" id="BoxMesh_touchline"]
+material = SubResource("StandardMaterial3D_line")
+size = Vector3(105, 0.01, 0.16)
+
+[sub_resource type="BoxMesh" id="BoxMesh_vertical_line"]
+material = SubResource("StandardMaterial3D_line")
+size = Vector3(0.16, 0.01, 68)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_center_spot"]
+material = SubResource("StandardMaterial3D_line")
+top_radius = 0.22
+bottom_radius = 0.22
+height = 0.01
+radial_segments = 16
+
+[sub_resource type="TorusMesh" id="TorusMesh_center_circle"]
+material = SubResource("StandardMaterial3D_line")
+inner_radius = 9.07
+outer_radius = 9.23
+rings = 48
+ring_segments = 4
+
+[sub_resource type="BoxMesh" id="BoxMesh_penalty_horizontal"]
+material = SubResource("StandardMaterial3D_line")
+size = Vector3(16.5, 0.01, 0.16)
+
+[sub_resource type="BoxMesh" id="BoxMesh_penalty_front"]
+material = SubResource("StandardMaterial3D_line")
+size = Vector3(0.16, 0.01, 40.32)
+
+[sub_resource type="BoxMesh" id="BoxMesh_six_yard_horizontal"]
+material = SubResource("StandardMaterial3D_line")
+size = Vector3(5.5, 0.01, 0.16)
+
+[sub_resource type="BoxMesh" id="BoxMesh_six_yard_front"]
+material = SubResource("StandardMaterial3D_line")
+size = Vector3(0.16, 0.01, 18.32)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_goal_post"]
+size = Vector3(0.18, 2.44, 0.18)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_east_goal_post"]
+albedo_color = Color(0.88, 0.16, 0.16, 1)
+roughness = 0.7
+
+[sub_resource type="BoxMesh" id="BoxMesh_east_goal_post"]
+material = SubResource("StandardMaterial3D_east_goal_post")
+size = Vector3(0.18, 2.44, 0.18)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_goal_crossbar"]
+size = Vector3(0.18, 0.18, 7.5)
+
+[sub_resource type="BoxMesh" id="BoxMesh_east_goal_crossbar"]
+material = SubResource("StandardMaterial3D_east_goal_post")
+size = Vector3(0.18, 0.18, 7.5)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_goal_zone"]
+size = Vector3(2.0, 2.44, 7.32)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_east_goal_zone"]
+transparency = 1
+albedo_color = Color(0.95, 0.15, 0.15, 0.28)
+
+[sub_resource type="BoxMesh" id="BoxMesh_east_goal_zone"]
+material = SubResource("StandardMaterial3D_east_goal_zone")
+size = Vector3(2.0, 2.44, 7.32)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_west_goal_post"]
+albedo_color = Color(0.16, 0.36, 0.9, 1)
+roughness = 0.7
+
+[sub_resource type="BoxMesh" id="BoxMesh_west_goal_post"]
+material = SubResource("StandardMaterial3D_west_goal_post")
+size = Vector3(0.18, 2.44, 0.18)
+
+[sub_resource type="BoxMesh" id="BoxMesh_west_goal_crossbar"]
+material = SubResource("StandardMaterial3D_west_goal_post")
+size = Vector3(0.18, 0.18, 7.5)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_west_goal_zone"]
+transparency = 1
+albedo_color = Color(0.18, 0.42, 0.96, 0.28)
+
+[sub_resource type="BoxMesh" id="BoxMesh_west_goal_zone"]
+material = SubResource("StandardMaterial3D_west_goal_zone")
+size = Vector3(2.0, 2.44, 7.32)
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_ball"]
+friction = 0.5
+bounce = 0.6
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_ball"]
+radius = 0.2
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_player"]
+radius = 0.35
+height = 1.8
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_gk"]
+radius = 0.35
+height = 1.88
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_charge_bar"]
+albedo_color = Color(1, 0.92, 0.12, 1)
+roughness = 0.5
+
+[sub_resource type="BoxMesh" id="BoxMesh_charge_bar"]
+material = SubResource("StandardMaterial3D_charge_bar")
+size = Vector3(0.18, 1, 0.18)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_active_indicator"]
+shading_mode = 0
+albedo_color = Color(1, 0.92, 0.12, 1)
+
+[sub_resource type="TorusMesh" id="TorusMesh_active_indicator"]
+material = SubResource("StandardMaterial3D_active_indicator")
+inner_radius = 0.52
+outer_radius = 0.64
+rings = 24
+ring_segments = 4
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_aim"]
+albedo_color = Color(1, 0.9, 0.08, 1)
+roughness = 0.6
+
+[sub_resource type="BoxMesh" id="BoxMesh_aim_line"]
+material = SubResource("StandardMaterial3D_aim")
+size = Vector3(0.1, 0.025, 1)
+
+[sub_resource type="BoxMesh" id="BoxMesh_aim_reticle"]
+material = SubResource("StandardMaterial3D_aim")
+size = Vector3(0.7, 0.03, 0.7)
+
+[sub_resource type="LabelSettings" id="LabelSettings_score"]
+font_size = 28
+font_color = Color(1, 1, 1, 1)
+outline_size = 4
+outline_color = Color(0, 0, 0, 0.85)
+
+[sub_resource type="LabelSettings" id="LabelSettings_banner"]
+font_size = 22
+font_color = Color(1, 0.92, 0.25, 1)
+outline_size = 4
+outline_color = Color(0, 0, 0, 0.85)
+
+[sub_resource type="LabelSettings" id="LabelSettings_hint"]
+font_size = 14
+font_color = Color(0.96, 0.98, 1, 0.92)
+outline_size = 3
+outline_color = Color(0, 0, 0, 0.8)
+
+[sub_resource type="LabelSettings" id="LabelSettings_status"]
+font_size = 16
+font_color = Color(0.95, 0.97, 0.72, 1)
+outline_size = 3
+outline_color = Color(0, 0, 0, 0.85)
+
+[node name="Test11v11" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_sky")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.906308, -0.346189, 0.242404, 0, 0.573576, 0.819152, -0.422618, -0.742404, 0.519837, 0, 40, 0)
+
+[node name="Pitch" type="Node3D" parent="."]
+
+[node name="PitchSurface" type="MeshInstance3D" parent="Pitch"]
+mesh = SubResource("PlaneMesh_pitch")
+
+[node name="PitchFloor" type="StaticBody3D" parent="Pitch"]
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Pitch/PitchFloor"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.1, 0)
+shape = SubResource("BoxShape3D_pitch_floor")
+
+[node name="Markings" type="Node3D" parent="Pitch"]
+
+[node name="TouchlineNorth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.015, -33.92)
+mesh = SubResource("BoxMesh_touchline")
+
+[node name="TouchlineSouth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.015, 33.92)
+mesh = SubResource("BoxMesh_touchline")
+
+[node name="GoalLineWest" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52.42, 0.015, 0)
+mesh = SubResource("BoxMesh_vertical_line")
+
+[node name="GoalLineEast" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 52.42, 0.015, 0)
+mesh = SubResource("BoxMesh_vertical_line")
+
+[node name="HalfwayLine" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.015, 0)
+mesh = SubResource("BoxMesh_vertical_line")
+
+[node name="CenterSpot" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.02, 0)
+mesh = SubResource("CylinderMesh_center_spot")
+
+[node name="CenterCircle" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 0.1, 0, 0, 0, 1, 0, 0.015, 0)
+mesh = SubResource("TorusMesh_center_circle")
+
+[node name="EastPenaltyBoxNorth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 44.25, 0.015, -20.16)
+mesh = SubResource("BoxMesh_penalty_horizontal")
+
+[node name="EastPenaltyBoxSouth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 44.25, 0.015, 20.16)
+mesh = SubResource("BoxMesh_penalty_horizontal")
+
+[node name="EastPenaltyBoxFront" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 36.0, 0.015, 0)
+mesh = SubResource("BoxMesh_penalty_front")
+
+[node name="WestPenaltyBoxNorth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -44.25, 0.015, -20.16)
+mesh = SubResource("BoxMesh_penalty_horizontal")
+
+[node name="WestPenaltyBoxSouth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -44.25, 0.015, 20.16)
+mesh = SubResource("BoxMesh_penalty_horizontal")
+
+[node name="WestPenaltyBoxFront" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -36.0, 0.015, 0)
+mesh = SubResource("BoxMesh_penalty_front")
+
+[node name="EastSixYardNorth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 49.75, 0.015, -9.16)
+mesh = SubResource("BoxMesh_six_yard_horizontal")
+
+[node name="EastSixYardSouth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 49.75, 0.015, 9.16)
+mesh = SubResource("BoxMesh_six_yard_horizontal")
+
+[node name="EastSixYardFront" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 47.0, 0.015, 0)
+mesh = SubResource("BoxMesh_six_yard_front")
+
+[node name="WestSixYardNorth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -49.75, 0.015, -9.16)
+mesh = SubResource("BoxMesh_six_yard_horizontal")
+
+[node name="WestSixYardSouth" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -49.75, 0.015, 9.16)
+mesh = SubResource("BoxMesh_six_yard_horizontal")
+
+[node name="WestSixYardFront" type="MeshInstance3D" parent="Pitch/Markings"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -47.0, 0.015, 0)
+mesh = SubResource("BoxMesh_six_yard_front")
+
+[node name="EastGoal" type="Node3D" parent="."]
+
+[node name="GoalFrame" type="StaticBody3D" parent="EastGoal"]
+
+[node name="GoalPostNorthShape" type="CollisionShape3D" parent="EastGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 52.5, 1.22, -3.66)
+shape = SubResource("BoxShape3D_goal_post")
+
+[node name="GoalPostNorthMesh" type="MeshInstance3D" parent="EastGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 52.5, 1.22, -3.66)
+mesh = SubResource("BoxMesh_east_goal_post")
+
+[node name="GoalPostSouthShape" type="CollisionShape3D" parent="EastGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 52.5, 1.22, 3.66)
+shape = SubResource("BoxShape3D_goal_post")
+
+[node name="GoalPostSouthMesh" type="MeshInstance3D" parent="EastGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 52.5, 1.22, 3.66)
+mesh = SubResource("BoxMesh_east_goal_post")
+
+[node name="CrossbarShape" type="CollisionShape3D" parent="EastGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 52.5, 2.53, 0)
+shape = SubResource("BoxShape3D_goal_crossbar")
+
+[node name="CrossbarMesh" type="MeshInstance3D" parent="EastGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 52.5, 2.53, 0)
+mesh = SubResource("BoxMesh_east_goal_crossbar")
+
+[node name="GoalZone" type="Area3D" parent="EastGoal"]
+collision_layer = 0
+collision_mask = 4
+script = ExtResource("5_goal_zone")
+goal_side = 1
+scoring_side = &"home"
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="EastGoal/GoalZone"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 53.5, 1.22, 0)
+shape = SubResource("BoxShape3D_goal_zone")
+
+[node name="GoalVolumeMesh" type="MeshInstance3D" parent="EastGoal/GoalZone"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 53.5, 1.22, 0)
+mesh = SubResource("BoxMesh_east_goal_zone")
+
+[node name="WestGoal" type="Node3D" parent="."]
+
+[node name="GoalFrame" type="StaticBody3D" parent="WestGoal"]
+
+[node name="GoalPostNorthShape" type="CollisionShape3D" parent="WestGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52.5, 1.22, -3.66)
+shape = SubResource("BoxShape3D_goal_post")
+
+[node name="GoalPostNorthMesh" type="MeshInstance3D" parent="WestGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52.5, 1.22, -3.66)
+mesh = SubResource("BoxMesh_west_goal_post")
+
+[node name="GoalPostSouthShape" type="CollisionShape3D" parent="WestGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52.5, 1.22, 3.66)
+shape = SubResource("BoxShape3D_goal_post")
+
+[node name="GoalPostSouthMesh" type="MeshInstance3D" parent="WestGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52.5, 1.22, 3.66)
+mesh = SubResource("BoxMesh_west_goal_post")
+
+[node name="CrossbarShape" type="CollisionShape3D" parent="WestGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52.5, 2.53, 0)
+shape = SubResource("BoxShape3D_goal_crossbar")
+
+[node name="CrossbarMesh" type="MeshInstance3D" parent="WestGoal/GoalFrame"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -52.5, 2.53, 0)
+mesh = SubResource("BoxMesh_west_goal_crossbar")
+
+[node name="GoalZone" type="Area3D" parent="WestGoal"]
+collision_layer = 0
+collision_mask = 4
+script = ExtResource("5_goal_zone")
+goal_side = -1
+scoring_side = &"away"
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="WestGoal/GoalZone"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -53.5, 1.22, 0)
+shape = SubResource("BoxShape3D_goal_zone")
+
+[node name="GoalVolumeMesh" type="MeshInstance3D" parent="WestGoal/GoalZone"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -53.5, 1.22, 0)
+mesh = SubResource("BoxMesh_west_goal_zone")
+
+[node name="Ball" type="RigidBody3D" parent="." node_paths=PackedStringArray("player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+collision_layer = 4
+physics_material_override = SubResource("PhysicsMaterial_ball")
+can_sleep = false
+linear_damp_mode = 1
+angular_damp_mode = 1
+script = ExtResource("4_ball_controller")
+player = NodePath("../Player")
+west_goal_enabled = true
+handle_reset_input = false
+pitch_half_x = 52.5
+pitch_half_z = 34.0
+goal_back_x = 54.5
+spawn_position = Vector3(0, 0.2, 0)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Ball"]
+shape = SubResource("SphereShape3D_ball")
+
+[node name="BallVisual" parent="Ball" instance=ExtResource("8_football_glb")]
+
+[node name="Player" type="CharacterBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5, 0, -6.528)
+collision_layer = 2
+collision_mask = 3
+script = ExtResource("1_player_controller")
+pitch_half_extents = Vector2(52.5, 34.0)
+spawn_position = Vector3(-2.5, 0, -6.528)
+spawn_yaw_rad = 0.0
+goal_mouth_x = 52.5
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+shape = SubResource("CapsuleShape3D_player")
+
+[node name="PlayerVisual" parent="Player" instance=ExtResource("7_player_visual")]
+use_custom_kit = true
+kit_jersey_color = Color(0.12, 0.34, 0.82, 1)
+kit_shorts_color = Color(0.92, 0.94, 0.98, 1)
+kit_socks_color = Color(0.12, 0.34, 0.82, 1)
+
+[node name="ChargeBar" type="MeshInstance3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.55, 0)
+visible = false
+mesh = SubResource("BoxMesh_charge_bar")
+
+[node name="ActiveIndicator" type="MeshInstance3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 0.12, 0, 0, 0, 1, 0, 0.03, 0)
+mesh = SubResource("TorusMesh_active_indicator")
+
+[node name="HomeGK" type="CharacterBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -51.0, 0, 0)
+collision_layer = 2
+collision_mask = 3
+script = ExtResource("9_goalkeeper_controller")
+goal_side = -1
+team_side = -1
+is_home_keeper = true
+teammate_path = NodePath("../Player")
+ball_path = NodePath("../Ball")
+spawn_position = Vector3(-51.0, 0, 0)
+spawn_yaw_rad = 0.0
+goal_line_x = 52.5
+penalty_box_depth = 16.5
+penalty_box_half_z = 20.16
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="HomeGK"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.94, 0)
+shape = SubResource("CapsuleShape3D_gk")
+
+[node name="GoalkeeperVisual" parent="HomeGK" instance=ExtResource("10_goalkeeper_visual")]
+use_custom_kit = true
+kit_jersey_color = Color(0.92, 0.92, 0.12, 1)
+kit_shorts_color = Color(0.12, 0.13, 0.16, 1)
+kit_socks_color = Color(0.88, 0.9, 0.12, 1)
+kit_gloves_color = Color(0.45, 0.98, 0.25, 1)
+
+[node name="AwayGK" type="CharacterBody3D" parent="."]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 51.0, 0, 0)
+collision_layer = 2
+collision_mask = 3
+script = ExtResource("9_goalkeeper_controller")
+goal_side = 1
+team_side = 1
+is_home_keeper = false
+ball_path = NodePath("../Ball")
+spawn_position = Vector3(51.0, 0, 0)
+spawn_yaw_rad = 3.1415927
+goal_line_x = 52.5
+penalty_box_depth = 16.5
+penalty_box_half_z = 20.16
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="AwayGK"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.94, 0)
+shape = SubResource("CapsuleShape3D_gk")
+
+[node name="GoalkeeperVisual" parent="AwayGK" instance=ExtResource("10_goalkeeper_visual")]
+use_custom_kit = true
+kit_jersey_color = Color(0.08, 0.72, 0.74, 1)
+kit_shorts_color = Color(0.12, 0.13, 0.16, 1)
+kit_socks_color = Color(0.08, 0.68, 0.7, 1)
+kit_gloves_color = Color(0.98, 0.56, 0.16, 1)
+
+[node name="Camera3D" type="Camera3D" parent="." node_paths=PackedStringArray("target", "secondary_target")]
+transform = Transform3D(1, 0, 0, 0, 0.851658, 0.524097, 0, -0.524097, 0.851658, 0, 12.0, 19.5)
+current = true
+fov = 44.0
+script = ExtResource("2_broadcast_camera")
+target = NodePath("../Player")
+secondary_target = NodePath("../Ball")
+secondary_weight = 0.4
+follow_offset = Vector3(0, 12, 19.5)
+max_focus_x = 45.0
+max_focus_z = 28.0
+dynamic_zoom_enabled = true
+zoom_start_dist = 8.0
+zoom_max_dist = 28.0
+max_zoom_scale = 1.55
+
+[node name="AimLine" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.035, 0)
+visible = false
+mesh = SubResource("BoxMesh_aim_line")
+
+[node name="AimReticle" type="MeshInstance3D" parent="." node_paths=PackedStringArray("camera", "player", "aim_line")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.04, 0)
+mesh = SubResource("BoxMesh_aim_reticle")
+script = ExtResource("3_aim_reticle")
+camera = NodePath("../Camera3D")
+player = NodePath("../Player")
+aim_line = NodePath("../AimLine")
+half_pitch_x = 52.5
+half_pitch_z = 34.0
+
+[node name="Match11v11Controller" type="Node" parent="." node_paths=PackedStringArray("player_path", "home_gk_path", "away_gk_path", "ball_path", "east_goal_zone_path", "west_goal_zone_path", "camera_path", "score_label_path", "banner_label_path", "status_label_path")]
+script = ExtResource("6_match_11v11_controller")
+player_path = NodePath("../Player")
+home_gk_path = NodePath("../HomeGK")
+away_gk_path = NodePath("../AwayGK")
+ball_path = NodePath("../Ball")
+east_goal_zone_path = NodePath("../EastGoal/GoalZone")
+west_goal_zone_path = NodePath("../WestGoal/GoalZone")
+camera_path = NodePath("../Camera3D")
+score_label_path = NodePath("../HUD/ScoreLabel")
+banner_label_path = NodePath("../HUD/BannerLabel")
+status_label_path = NodePath("../HUD/StatusLabel")
+
+[node name="HUD" type="CanvasLayer" parent="."]
+
+[node name="ScoreLabel" type="Label" parent="HUD"]
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -220.0
+offset_top = 16.0
+offset_right = 220.0
+offset_bottom = 60.0
+grow_horizontal = 2
+text = "Home 0 - 0 Away"
+label_settings = SubResource("LabelSettings_score")
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="BannerLabel" type="Label" parent="HUD"]
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -220.0
+offset_top = 60.0
+offset_right = 220.0
+offset_bottom = 96.0
+grow_horizontal = 2
+text = "KICKOFF"
+label_settings = SubResource("LabelSettings_banner")
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="ControlsHintLabel" type="Label" parent="HUD"]
+offset_left = 16.0
+offset_top = 16.0
+offset_right = 1220.0
+offset_bottom = 44.0
+text = "11v11 4-4-2 | WASD Move  Shift Sprint  Ctrl Close  LMB/RMB Kick/Tackle  Space Lob  Q/E Spin  Tab Switch  C Cam  R Reset"
+label_settings = SubResource("LabelSettings_hint")
+
+[node name="StatusLabel" type="Label" parent="HUD"]
+offset_left = 16.0
+offset_top = 44.0
+offset_right = 760.0
+offset_bottom = 72.0
+text = "4-4-2 | Poss: LOOSE | Cam: Player + Ball | Slot: LST"
+label_settings = SubResource("LabelSettings_status")
