@@ -21,11 +21,15 @@ enum GKState {
 const GRAVITY: float = 9.8
 const DRAG_COEFF: float = 0.016
 const MAGNUS_COEFF: float = 0.012
-const PREDICT_STEPS: int = 20
-const PREDICT_DT: float = 0.08
-const BALL_RADIUS: float = 0.11
+const GROUND_ROLLING_DECEL: float = 2.0
+const GROUND_DRAG_COEFF: float = 0.22
+const REST_SPEED_THRESHOLD: float = 0.08
+const PREDICT_STEPS: int = 32
+const PREDICT_DT: float = 0.05
+const BALL_RADIUS: float = 0.20
 
 @export var goal_side: int = 1
+@export var team_side: int = 0
 @export var is_home_keeper: bool = false
 @export var teammate_path: NodePath
 @export var attacker_path: NodePath
@@ -47,6 +51,11 @@ const BALL_RADIUS: float = 0.11
 @export var facing_turn_speed: float = 12.0
 
 @export var gk_reaction_delay: float = 0.15
+@export var shot_min_threat_speed: float = 5.8
+@export var shot_min_aerial_threat_speed: float = 4.2
+@export var dive_max_time_to_cross: float = 0.90
+@export var dive_shuffle_margin: float = 0.16
+@export var dive_post_margin: float = 0.55
 @export var standing_catch_z: float = 0.95
 @export var standing_catch_max_y: float = 1.85
 @export var dive_low_max_z: float = 2.65
@@ -74,6 +83,8 @@ const BALL_RADIUS: float = 0.11
 var _teammate: CharacterBody3D = null
 var _attacker: CharacterBody3D = null
 var _ball: RigidBody3D = null
+var _match_context: Node = null
+var _dist_target_node: CharacterBody3D = null
 
 var _ai_enabled: bool = true
 var _gk_state: GKState = GKState.SET_POSITION
@@ -121,6 +132,75 @@ func set_teammate(node: CharacterBody3D) -> void:
 
 func set_attacker(node: CharacterBody3D) -> void:
 	_attacker = node
+
+
+func set_match_context(ctx: Node) -> void:
+	_match_context = ctx
+
+
+func _get_effective_team_side() -> int:
+	return team_side if team_side != 0 else goal_side
+
+
+func _get_most_dangerous_attacker() -> CharacterBody3D:
+	if is_instance_valid(_match_context) and _match_context.has_method("get_team_players"):
+		var opps: Variant = _match_context.call("get_team_players", -_get_effective_team_side())
+		if opps is Array:
+			var best_att: CharacterBody3D = null
+			var best_score: float = INF
+			var goal_pos := Vector3(float(goal_side) * goal_line_x, 0.0, 0.0)
+			var b_pos: Vector3 = _ball.global_position if is_instance_valid(_ball) else goal_pos
+			for item: Variant in opps:
+				if not is_instance_valid(item) or not (item is CharacterBody3D):
+					continue
+				var opp := item as CharacterBody3D
+				var b_dist: float = Vector2(opp.global_position.x - b_pos.x, opp.global_position.z - b_pos.z).length()
+				var g_dist: float = Vector2(opp.global_position.x - goal_pos.x, opp.global_position.z - goal_pos.z).length()
+				var score: float = b_dist * 1.4 + g_dist * 0.45
+				if score < best_score:
+					best_score = score
+					best_att = opp
+			if best_att != null:
+				return best_att
+	return _attacker if is_instance_valid(_attacker) else null
+
+
+func _get_best_distribution_teammate() -> CharacterBody3D:
+	if is_instance_valid(_match_context) and _match_context.has_method("get_team_players"):
+		var mates: Variant = _match_context.call("get_team_players", _get_effective_team_side())
+		var opps: Variant = _match_context.call("get_team_players", -_get_effective_team_side())
+		if mates is Array:
+			var side_f: float = float(goal_side)
+			var best_mate: CharacterBody3D = null
+			var best_score: float = -INF
+			for item: Variant in mates:
+				if not is_instance_valid(item) or not (item is CharacterBody3D):
+					continue
+				var mate := item as CharacterBody3D
+				if mate == self or mate is GoalkeeperController:
+					continue
+				var mate_pos: Vector3 = mate.global_position
+				var dist_to_mate: float = Vector2(mate_pos.x - global_position.x, mate_pos.z - global_position.z).length()
+				if dist_to_mate < 2.0:
+					continue
+				var min_opp_dist: float = 10.0
+				if opps is Array:
+					for opp_item: Variant in opps:
+						if not is_instance_valid(opp_item) or not (opp_item is CharacterBody3D):
+							continue
+						var opp := opp_item as CharacterBody3D
+						var od: float = Vector2(mate_pos.x - opp.global_position.x, mate_pos.z - opp.global_position.z).length()
+						min_opp_dist = minf(min_opp_dist, od)
+				var lane_bonus: float = 0.0 if _is_attacker_blocking_lane(global_position, mate_pos) else 4.0
+				var forward_prog: float = -side_f * mate_pos.x * 0.25
+				var dist_score: float = -absf(dist_to_mate - 13.0) * 0.15
+				var score: float = min_opp_dist * 0.8 + lane_bonus + forward_prog + dist_score
+				if score > best_score:
+					best_score = score
+					best_mate = mate
+			if best_mate != null:
+				return best_mate
+	return _teammate if is_instance_valid(_teammate) else null
 
 
 func set_ball(node: RigidBody3D) -> void:
@@ -219,6 +299,7 @@ func reset_to_start() -> void:
 	_reaction_timer = 0.0
 	_dist_cooldown = 0.0
 	_dist_released = false
+	_dist_target_node = null
 	_dist_target_pos = Vector3.ZERO
 	_dist_target_vel = Vector3.ZERO
 	_save_target_pos = Vector3.ZERO
@@ -236,15 +317,6 @@ func predict_goal_crossing(
 	override_vel: Variant = null,
 	override_ang_vel: Variant = null
 ) -> Dictionary:
-	var empty_result: Dictionary = {
-		"will_cross": false,
-		"cross_y": 0.0,
-		"cross_z": 0.0,
-		"time_to_cross": 0.0,
-		"cross_speed": 0.0,
-		"target_pos": Vector3.ZERO,
-	}
-
 	var pos: Vector3 = Vector3.ZERO
 	var vel: Vector3 = Vector3.ZERO
 	var ang_vel: Vector3 = Vector3.ZERO
@@ -259,11 +331,11 @@ func predict_goal_crossing(
 		vel = _ball.linear_velocity
 		ang_vel = _ball.angular_velocity
 	else:
-		return empty_result
+		return {}
 
 	var side_f: float = float(goal_side)
-	if vel.x * side_f <= 1.5:
-		return empty_result
+	if vel.x * side_f <= 0.35:
+		return {}
 
 	var x_plane: float = side_f * (goal_line_x - 1.0)
 	var start_signed: float = (pos.x - x_plane) * side_f
@@ -271,17 +343,35 @@ func predict_goal_crossing(
 		if start_signed <= 1.0:
 			x_plane = side_f * goal_line_x
 		else:
-			return empty_result
+			return {}
 
 	var sim_pos: Vector3 = pos
 	var sim_vel: Vector3 = vel
 	for i: int in range(PREDICT_STEPS):
 		var prev_pos: Vector3 = sim_pos
-		var speed: float = sim_vel.length()
-		var drag_acc: Vector3 = -sim_vel * (DRAG_COEFF * speed) if speed > 0.001 else Vector3.ZERO
-		var magnus_acc: Vector3 = MAGNUS_COEFF * ang_vel.cross(sim_vel)
-		var acc: Vector3 = Vector3(0.0, -GRAVITY, 0.0) + drag_acc + magnus_acc
-		sim_vel += acc * PREDICT_DT
+		var is_grounded_sim: bool = sim_pos.y <= BALL_RADIUS + 0.04 and absf(sim_vel.y) <= 0.35
+		if is_grounded_sim:
+			var horiz_speed: float = sqrt(sim_vel.x * sim_vel.x + sim_vel.z * sim_vel.z)
+			if horiz_speed < REST_SPEED_THRESHOLD:
+				return {}
+			var decel_rate: float = GROUND_ROLLING_DECEL + GROUND_DRAG_COEFF * horiz_speed
+			var new_speed: float = maxf(0.0, horiz_speed - decel_rate * PREDICT_DT)
+			if new_speed < REST_SPEED_THRESHOLD:
+				return {}
+			var scale: float = new_speed / horiz_speed
+			sim_vel.x *= scale
+			sim_vel.z *= scale
+			sim_vel.y = 0.0
+		else:
+			var speed: float = sim_vel.length()
+			var drag_acc: Vector3 = -sim_vel * (DRAG_COEFF * speed) if speed > 0.001 else Vector3.ZERO
+			var magnus_acc: Vector3 = MAGNUS_COEFF * ang_vel.cross(sim_vel)
+			var acc: Vector3 = Vector3(0.0, -GRAVITY, 0.0) + drag_acc + magnus_acc
+			sim_vel += acc * PREDICT_DT
+
+		if sim_vel.x * side_f <= 0.35:
+			return {}
+
 		sim_pos += sim_vel * PREDICT_DT
 
 		if sim_pos.y < BALL_RADIUS:
@@ -300,11 +390,12 @@ func predict_goal_crossing(
 			var t_seg: float = clampf(-prev_signed / denom, 0.0, 1.0) if denom > 0.0001 else 0.0
 			var cross_pos: Vector3 = prev_pos.lerp(sim_pos, t_seg)
 			var cross_speed: float = sim_vel.length()
+			var is_aerial: bool = cross_pos.y > 0.55
 			var time_to_cross: float = (float(i) + t_seg) * PREDICT_DT
 			var in_frame: bool = (
 				absf(cross_pos.z) <= goal_half_z + 0.6
 				and cross_pos.y >= 0.0
-				and cross_pos.y <= goal_height + 0.45
+				and cross_pos.y <= goal_height + 0.55
 			)
 			return {
 				"will_cross": in_frame,
@@ -312,10 +403,11 @@ func predict_goal_crossing(
 				"cross_z": cross_pos.z,
 				"time_to_cross": time_to_cross,
 				"cross_speed": cross_speed,
+				"is_aerial": is_aerial,
 				"target_pos": cross_pos,
 			}
 
-	return empty_result
+	return {}
 
 
 func _physics_process(delta: float) -> void:
@@ -364,15 +456,34 @@ func _physics_process(delta: float) -> void:
 	var to_ball_flat := Vector3(ball_pos.x - global_position.x, 0.0, ball_pos.z - global_position.z)
 	var face_dir: Vector3 = to_ball_flat.normalized() if to_ball_flat.length_squared() > 0.0001 else get_facing_direction()
 
-	# 1. Check incoming shot trajectory
-	var pred: Dictionary = predict_goal_crossing() if (not ball_held and _dist_cooldown <= 0.0) else {"will_cross": false}
+	# 1. Check incoming shot trajectory (4-gate shot-threat filter).
+	var ball_actively_dribbled: bool = _ball.has_method("is_ball_actively_dribbled") and bool(_ball.call("is_ball_actively_dribbled", 0.45, 1.45))
+	var pred: Dictionary = predict_goal_crossing() if (not ball_held and not ball_actively_dribbled and _dist_cooldown <= 0.0) else {}
+	var threat_tracking_z: Variant = null
 	if bool(pred.get("will_cross", false)):
-		_reaction_timer += delta
+		var cross_speed: float = float(pred.get("cross_speed", 0.0))
+		var is_aerial: bool = bool(pred.get("is_aerial", false))
+		var cross_z: float = float(pred.get("cross_z", 0.0))
+		var cross_y: float = float(pred.get("cross_y", 0.0))
 		var time_to_cross: float = float(pred.get("time_to_cross", 1.0))
-		if _reaction_timer >= gk_reaction_delay or time_to_cross <= 0.35:
-			_reaction_timer = 0.0
-			_commit_save_from_prediction(pred)
-			return
+		var min_req_speed: float = shot_min_aerial_threat_speed if is_aerial else shot_min_threat_speed
+		var speed_and_frame_ok: bool = (
+			cross_speed >= min_req_speed
+			and absf(cross_z) <= goal_half_z + dive_post_margin
+			and cross_y <= goal_height + 0.55
+		)
+		if speed_and_frame_ok:
+			if time_to_cross > dive_max_time_to_cross:
+				_reaction_timer = maxf(0.0, _reaction_timer - delta)
+				threat_tracking_z = clampf(cross_z, -(goal_half_z - 0.45), goal_half_z - 0.45)
+			else:
+				_reaction_timer += delta
+				if _reaction_timer >= gk_reaction_delay or time_to_cross <= 0.35:
+					_reaction_timer = 0.0
+					_commit_save_from_prediction(pred)
+					return
+		else:
+			_reaction_timer = maxf(0.0, _reaction_timer - delta * 2.0)
 	else:
 		_reaction_timer = maxf(0.0, _reaction_timer - delta * 2.0)
 
@@ -385,10 +496,11 @@ func _physics_process(delta: float) -> void:
 		and ball_depth_from_line <= penalty_box_depth
 		and absf(ball_pos.z) <= penalty_box_half_z
 	)
+	var danger_attacker: CharacterBody3D = _get_most_dangerous_attacker()
 	var gk_ball_dist: float = to_ball_flat.length()
 	var att_ball_dist: float = INF
-	if is_instance_valid(_attacker):
-		att_ball_dist = Vector2(ball_pos.x - _attacker.global_position.x, ball_pos.z - _attacker.global_position.z).length()
+	if is_instance_valid(danger_attacker):
+		att_ball_dist = Vector2(ball_pos.x - danger_attacker.global_position.x, ball_pos.z - danger_attacker.global_position.z).length()
 
 	if not ball_held and _dist_cooldown <= 0.0 and ball_in_box and ball_speed <= sweep_max_ball_speed and (gk_ball_dist + sweep_lead_margin < att_ball_dist):
 		_gk_state = GKState.SWEEP_CLAIM
@@ -433,6 +545,8 @@ func _physics_process(delta: float) -> void:
 		var target_x: float = defend_goal_x - side_f * depth_x
 		var ratio: float = clampf(depth_x / dist_x, 0.0, 1.0)
 		var target_z: float = clampf(ball_pos.z * ratio, -(goal_half_z - 0.55), goal_half_z - 0.55)
+		if threat_tracking_z != null:
+			target_z = float(threat_tracking_z)
 		target_pos = Vector3(target_x, 0.0, target_z)
 		target_speed = shuffle_speed
 
@@ -451,6 +565,7 @@ func _physics_process(delta: float) -> void:
 func _commit_save_from_prediction(pred: Dictionary) -> void:
 	var cross_y: float = float(pred["cross_y"])
 	var cross_z: float = float(pred["cross_z"])
+	var time_to_cross: float = float(pred.get("time_to_cross", 0.5))
 	var target_pos: Vector3 = pred["target_pos"]
 	var dz: float = cross_z - global_position.z
 	var abs_dz: float = absf(dz)
@@ -459,9 +574,15 @@ func _commit_save_from_prediction(pred: Dictionary) -> void:
 	_save_resolved = false
 	_state_timer = 0.0
 
-	if abs_dz <= standing_catch_z and cross_y <= standing_catch_max_y:
+	var extra_z: float = maxf(0.0, abs_dz - standing_catch_z * 0.65)
+	var shuffle_time_needed: float = extra_z / maxf(shuffle_speed, 0.1)
+	var can_reach_standing: bool = (
+		(abs_dz <= standing_catch_z and cross_y <= standing_catch_max_y)
+		or (shuffle_time_needed <= time_to_cross - dive_shuffle_margin and cross_y <= standing_catch_max_y)
+	)
+	if can_reach_standing:
 		_gk_state = GKState.INTERCEPT_CATCH
-		_state_duration = maxf(0.35, float(pred["time_to_cross"]) + 0.18)
+		_state_duration = maxf(0.35, time_to_cross + 0.18)
 		_current_band = &"shuffle"
 		return
 
@@ -613,7 +734,8 @@ func _process_hold_scan(held_by_me: bool, delta: float) -> void:
 
 	_hold_elapsed += delta
 	var side_f: float = float(goal_side)
-	var teammate_pos: Vector3 = _teammate.global_position if is_instance_valid(_teammate) else Vector3(-side_f * 4.0, 0.0, 0.0)
+	var best_mate: CharacterBody3D = _get_best_distribution_teammate()
+	var teammate_pos: Vector3 = best_mate.global_position if is_instance_valid(best_mate) else Vector3(-side_f * 4.0, 0.0, 0.0)
 	var to_mate := Vector3(teammate_pos.x - global_position.x, 0.0, teammate_pos.z - global_position.z)
 	var dist_to_mate: float = to_mate.length()
 	var face_dir: Vector3 = to_mate / dist_to_mate if dist_to_mate > 0.01 else Vector3(-side_f, 0.0, 0.0)
@@ -621,10 +743,11 @@ func _process_hold_scan(held_by_me: bool, delta: float) -> void:
 
 	# Sidestep smoothly inside penalty box if attacker presses near ground lane
 	var desired_vel := Vector3.ZERO
-	if is_instance_valid(_attacker):
-		var att_dist: float = Vector2(_attacker.global_position.x - global_position.x, _attacker.global_position.z - global_position.z).length()
+	var danger_attacker: CharacterBody3D = _get_most_dangerous_attacker()
+	if is_instance_valid(danger_attacker):
+		var att_dist: float = Vector2(danger_attacker.global_position.x - global_position.x, danger_attacker.global_position.z - global_position.z).length()
 		if att_dist < 5.5:
-			var away_z: float = -1.0 if _attacker.global_position.z >= global_position.z else 1.0
+			var away_z: float = -1.0 if danger_attacker.global_position.z >= global_position.z else 1.0
 			var target_x: float = side_f * (goal_line_x - clampf(3.8, 1.2, 5.2))
 			var target_z: float = clampf(global_position.z + away_z * 2.2, -4.8, 4.8)
 			var to_step := Vector3(target_x - global_position.x, 0.0, target_z - global_position.z)
@@ -651,9 +774,11 @@ func _process_hold_scan(held_by_me: bool, delta: float) -> void:
 
 func _begin_distribution(is_throw: bool) -> void:
 	var side_f: float = float(goal_side)
-	if is_instance_valid(_teammate):
-		_dist_target_pos = _teammate.global_position
-		_dist_target_vel = Vector3(_teammate.velocity.x, 0.0, _teammate.velocity.z)
+	var best_mate: CharacterBody3D = _get_best_distribution_teammate()
+	_dist_target_node = best_mate
+	if is_instance_valid(best_mate):
+		_dist_target_pos = best_mate.global_position
+		_dist_target_vel = Vector3(best_mate.velocity.x, 0.0, best_mate.velocity.z)
 	else:
 		_dist_target_pos = Vector3(-side_f * 4.0, 0.0, 0.0)
 		_dist_target_vel = Vector3.ZERO
@@ -671,7 +796,10 @@ func _process_distribute(is_throw: bool, delta: float) -> void:
 	_apply_velocity(Vector3.ZERO, decel, delta)
 	_current_band = &"idle"
 
-	if is_instance_valid(_teammate):
+	if is_instance_valid(_dist_target_node):
+		_dist_target_pos = _dist_target_node.global_position
+		_dist_target_vel = Vector3(_dist_target_node.velocity.x, 0.0, _dist_target_node.velocity.z)
+	elif is_instance_valid(_teammate):
 		_dist_target_pos = _teammate.global_position
 		_dist_target_vel = Vector3(_teammate.velocity.x, 0.0, _teammate.velocity.z)
 
@@ -727,13 +855,25 @@ func _release_distribution(is_throw: bool) -> void:
 
 
 func _is_attacker_blocking_lane(from_pos: Vector3, to_pos: Vector3) -> bool:
-	if not is_instance_valid(_attacker):
-		return false
 	var a := Vector2(from_pos.x, from_pos.z)
 	var b := Vector2(to_pos.x, to_pos.z)
 	var ab: Vector2 = b - a
 	var ab_len_sq: float = ab.length_squared()
 	if ab_len_sq < 0.0001:
+		return false
+	if is_instance_valid(_match_context) and _match_context.has_method("get_team_players"):
+		var opps: Variant = _match_context.call("get_team_players", -_get_effective_team_side())
+		if opps is Array:
+			for opp_item: Variant in opps:
+				if not is_instance_valid(opp_item) or not (opp_item is CharacterBody3D):
+					continue
+				var opp := opp_item as CharacterBody3D
+				var op := Vector2(opp.global_position.x, opp.global_position.z)
+				var ot: float = (op - a).dot(ab) / ab_len_sq
+				if ot > 0.05 and ot < 0.95 and op.distance_to(a + ab * ot) < 1.8:
+					return true
+			return false
+	if not is_instance_valid(_attacker):
 		return false
 	var p := Vector2(_attacker.global_position.x, _attacker.global_position.z)
 	var t: float = (p - a).dot(ab) / ab_len_sq

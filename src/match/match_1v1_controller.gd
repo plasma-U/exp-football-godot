@@ -37,6 +37,9 @@ var _player_score: int = 0
 var _opponent_score: int = 0
 var _pause_timer: float = 0.0
 var _banner_timer: float = 0.0
+var _match_context: MatchContext = null
+var _home_coordinator: TeamCoordinator = null
+var _away_coordinator: TeamCoordinator = null
 
 
 func _ready() -> void:
@@ -73,6 +76,8 @@ func _ready() -> void:
 		_east_goal_zone.connect(&"goal_scored", Callable(self, "_on_goal_scored"))
 	if _west_goal_zone != null and _west_goal_zone.has_signal(&"goal_scored"):
 		_west_goal_zone.connect(&"goal_scored", Callable(self, "_on_goal_scored"))
+
+	_setup_team_ai()
 
 	_state = MatchState.PLAYING
 	_player_score = 0
@@ -190,6 +195,79 @@ func get_score_text() -> String:
 
 func get_banner_text() -> String:
 	return _banner_label.text if _banner_label != null else ""
+
+
+func get_match_context() -> MatchContext:
+	return _match_context
+
+
+func get_home_coordinator() -> TeamCoordinator:
+	return _home_coordinator
+
+
+func get_away_coordinator() -> TeamCoordinator:
+	return _away_coordinator
+
+
+func _setup_team_ai() -> void:
+	_match_context = get_node_or_null("MatchContext") as MatchContext
+	if _match_context == null:
+		_match_context = MatchContext.new()
+		_match_context.name = "MatchContext"
+		add_child(_match_context)
+
+	_home_coordinator = get_node_or_null("HomeCoordinator") as TeamCoordinator
+	if _home_coordinator == null:
+		_home_coordinator = TeamCoordinator.new()
+		_home_coordinator.name = "HomeCoordinator"
+		add_child(_home_coordinator)
+
+	_away_coordinator = get_node_or_null("AwayCoordinator") as TeamCoordinator
+	if _away_coordinator == null:
+		_away_coordinator = TeamCoordinator.new()
+		_away_coordinator.name = "AwayCoordinator"
+		add_child(_away_coordinator)
+
+	var extents := Vector2(20.0, 12.5)
+	if _ball != null:
+		var hx: Variant = _ball.get("pitch_half_x")
+		var hz: Variant = _ball.get("pitch_half_z")
+		if (hx is float or hx is int) and (hz is float or hz is int):
+			extents = Vector2(float(hx), float(hz))
+		var gmz: Variant = _ball.get("goal_mouth_half_z")
+		if gmz is float or gmz is int:
+			_match_context.goal_mouth_half_z = float(gmz)
+		if _ball is RigidBody3D:
+			_match_context.set_ball(_ball as RigidBody3D)
+
+	_match_context.pitch_half_extents = extents
+	if _player is CharacterBody3D:
+		_match_context.register_player(_player as CharacterBody3D, MatchContext.TeamSide.HOME, false)
+	if _home_gk is CharacterBody3D:
+		_match_context.register_player(_home_gk as CharacterBody3D, MatchContext.TeamSide.HOME, true)
+	if _opponent is CharacterBody3D:
+		_match_context.register_player(_opponent as CharacterBody3D, MatchContext.TeamSide.AWAY, false)
+	if _away_gk is CharacterBody3D:
+		_match_context.register_player(_away_gk as CharacterBody3D, MatchContext.TeamSide.AWAY, true)
+
+	_home_coordinator.team_side = MatchContext.TeamSide.HOME
+	_home_coordinator.set_match_context(_match_context)
+	_away_coordinator.team_side = MatchContext.TeamSide.AWAY
+	_away_coordinator.set_match_context(_match_context)
+
+	if _opponent != null:
+		if _opponent.has_method("set_match_context"):
+			_opponent.call("set_match_context", _match_context)
+		if _opponent.has_method("set_team_coordinator"):
+			_opponent.call("set_team_coordinator", _away_coordinator)
+	if _home_gk != null and _home_gk.has_method("set_match_context"):
+		_home_gk.call("set_match_context", _match_context)
+	if _away_gk != null and _away_gk.has_method("set_match_context"):
+		_away_gk.call("set_match_context", _match_context)
+
+	_match_context.update_context(0.0)
+	_home_coordinator.update_assignments()
+	_away_coordinator.update_assignments()
 
 
 func _resolve_node(explicit_path: NodePath, fallback_path: String) -> Node:

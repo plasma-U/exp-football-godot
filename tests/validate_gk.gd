@@ -408,6 +408,55 @@ func _run_all() -> void:
 	_check(_home_gk.is_ai_enabled() and _away_gk.is_ai_enabled() and _opponent.is_ai_enabled(), "reset_match() cleared all AI pause flags")
 	_check(_flat_dist(_ball.global_position, _match_ctrl.ball_kickoff_pos) < 0.15, "reset_match() restored ball kickoff position")
 
+	# 9. Smart GK 4-gate anti-false-dive assertions.
+	# 9a. Slow ground roll from midfield (3.5 m/s toward East goal).
+	var pred_slow: Dictionary = _away_gk.predict_goal_crossing(Vector3(0.0, 0.2, 0.0), Vector3(3.5, 0.0, 0.0), Vector3.ZERO)
+	_check(pred_slow.is_empty(), "Predictor returns {} for slow midfield ground roll (3.5 m/s)")
+	_clear_events()
+	_reset_actors(Vector3(-12.0, 0.0, 6.0), 0.0, Vector3(12.0, 0.0, -8.0), PI, Vector3(-18.6, 0.0, 0.0), Vector3(18.6, 0.0, 0.0), Vector3(0.0, 0.2, 0.0), Vector3(3.5, 0.0, 0.0), Vector3.ZERO, false, true, true)
+	for _i: int in range(90):
+		await physics_frame
+	_check(not bool(_events["dive_started_away"]), "AwayGK triggers 0 dives on slow midfield ground roll (3.5 m/s)")
+
+	# 9b. Attacker actively dribbling toward HomeGK at 6.0 m/s.
+	_clear_events()
+	_reset_actors(Vector3(10.0, 0.0, 8.0), 0.0, Vector3(-4.0, 0.0, 0.0), PI, Vector3(-18.6, 0.0, 0.0), Vector3(18.6, 0.0, 0.0), Vector3(-4.65, 0.2, 0.0), Vector3.ZERO, Vector3.ZERO, false, true, false)
+	await _step_physics(2)
+	var drib_state_ok: bool = true
+	var drib_dt: float = 1.0 / 60.0
+	for _i: int in range(60):
+		_opponent.velocity = Vector3(-6.0, 0.0, 0.0)
+		_opponent.global_position += _opponent.velocity * drib_dt
+		await physics_frame
+		var st_h: GoalkeeperController.GKState = _home_gk.get_gk_state()
+		if st_h != GoalkeeperController.GKState.SET_POSITION and st_h != GoalkeeperController.GKState.NARROW_ANGLE:
+			drib_state_ok = false
+	_check(not bool(_events["dive_started_home"]) and drib_state_ok, "HomeGK stays in SET_POSITION/NARROW_ANGLE with 0 dives vs active dribble")
+
+	# 9c. Moderate distant shot where GK has ample time to shuffle laterally.
+	_clear_events()
+	_reset_actors(Vector3(-10.0, 0.0, 6.0), 0.0, Vector3(10.0, 0.0, -8.0), PI, Vector3(-18.6, 0.0, 0.0), Vector3(18.6, 0.0, 0.0), Vector3(4.0, 0.5, 0.0), Vector3(12.0, 1.8, 1.5), Vector3.ZERO, false, true, true)
+	var stand_info: Dictionary = {"intercept_seen": false, "caught": false}
+	for _i: int in range(130):
+		await physics_frame
+		if _away_gk.get_gk_state() == GoalkeeperController.GKState.INTERCEPT_CATCH:
+			stand_info["intercept_seen"] = true
+		if _events["caught_by"] == _away_gk:
+			stand_info["caught"] = true
+			break
+	_check(not bool(_events["dive_started_away"]), "AwayGK triggers 0 dives on moderate distant shot")
+	_check(bool(stand_info["intercept_seen"]) or bool(stand_info["caught"]), "AwayGK handles moderate distant shot standing (intercept=%s, caught=%s)" % [str(stand_info["intercept_seen"]), str(stand_info["caught"])])
+
+	# 9d. Fast corner shot (16-20 m/s, cross_z ~= +2.4 m) triggers real dive & save/parry.
+	_clear_events()
+	_reset_actors(Vector3(-10.0, 0.0, 6.0), 0.0, Vector3(10.0, 0.0, -8.0), PI, Vector3(-18.6, 0.0, 0.0), Vector3(18.6, 0.0, 0.0), Vector3(11.0, 0.45, 0.0), Vector3(18.5, 0.8, 5.6), Vector3.ZERO, false, true, true)
+	for _i: int in range(80):
+		await physics_frame
+		if _events["caught_by"] == _away_gk or _events["parried_by"] == _away_gk:
+			break
+	_check(bool(_events["dive_started_away"]), "AwayGK genuinely dives on fast corner shot (state=%s)" % str(_events["dive_state_away"]))
+	_check(_events["caught_by"] == _away_gk or _events["parried_by"] == _away_gk, "AwayGK saved/parried fast corner shot (caught=%s, parried=%s)" % [str(_events["caught_by"]), str(_events["parried_by"])])
+
 	_finish()
 
 

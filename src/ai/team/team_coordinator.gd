@@ -1,0 +1,385 @@
+extends Node
+class_name TeamCoordinator
+
+enum TacticalRole {
+	BALL_CARRIER,
+	CONTEST_LOOSE,
+	SUPPORT_SHORT,
+	RUN_IN_BEHIND,
+	WIDTH_HOLD,
+	REST_DEFENSE,
+	PRESSER,
+	COVER,
+	ZONE_MARK,
+	SUPPORT_GK_BUILDUP,
+}
+
+@export var team_side: int = 1
+@export var formation: FormationData.FormationType = FormationData.FormationType.ELEVEN_442
+@export var auto_select_formation: bool = true
+
+var _ctx: MatchContext = null
+var _roles: Dictionary = {}
+var _anchors: Dictionary = {}
+var _slot_indices: Dictionary = {}
+var _mark_targets: Dictionary = {}
+
+
+func _physics_process(_delta: float) -> void:
+	update_assignments()
+
+
+func set_match_context(ctx: MatchContext) -> void:
+	_ctx = ctx
+
+
+func get_effective_formation() -> FormationData.FormationType:
+	if auto_select_formation and is_instance_valid(_ctx):
+		var count: int = _ctx.get_team_outfield(team_side).size()
+		if count >= 7:
+			if formation == FormationData.FormationType.ELEVEN_442 or formation == FormationData.FormationType.ELEVEN_433:
+				return formation
+			return FormationData.FormationType.ELEVEN_442
+		return FormationData.get_default_formation_for_count(count)
+	return formation
+
+
+func get_role(actor: CharacterBody3D) -> TacticalRole:
+	if actor == null or not is_instance_valid(actor):
+		return TacticalRole.ZONE_MARK
+	return int(_roles.get(actor.get_instance_id(), TacticalRole.ZONE_MARK)) as TacticalRole
+
+
+func get_role_name(actor: CharacterBody3D) -> StringName:
+	match get_role(actor):
+		TacticalRole.BALL_CARRIER:
+			return &"BALL_CARRIER"
+		TacticalRole.CONTEST_LOOSE:
+			return &"CONTEST_LOOSE"
+		TacticalRole.SUPPORT_SHORT:
+			return &"SUPPORT_SHORT"
+		TacticalRole.RUN_IN_BEHIND:
+			return &"RUN_IN_BEHIND"
+		TacticalRole.WIDTH_HOLD:
+			return &"WIDTH_HOLD"
+		TacticalRole.REST_DEFENSE:
+			return &"REST_DEFENSE"
+		TacticalRole.PRESSER:
+			return &"PRESSER"
+		TacticalRole.COVER:
+			return &"COVER"
+		TacticalRole.ZONE_MARK:
+			return &"ZONE_MARK"
+		TacticalRole.SUPPORT_GK_BUILDUP:
+			return &"SUPPORT_GK_BUILDUP"
+	return &"ZONE_MARK"
+
+
+func get_anchor(actor: CharacterBody3D) -> Vector3:
+	if actor == null or not is_instance_valid(actor):
+		return Vector3.ZERO
+	var id: int = actor.get_instance_id()
+	if _anchors.has(id):
+		return _anchors[id]
+	return actor.global_position
+
+
+func get_slot_index(actor: CharacterBody3D) -> int:
+	if actor == null or not is_instance_valid(actor):
+		return 0
+	return int(_slot_indices.get(actor.get_instance_id(), 0))
+
+
+func get_mark_target(actor: CharacterBody3D) -> CharacterBody3D:
+	if actor == null or not is_instance_valid(actor):
+		return null
+	var target: Variant = _mark_targets.get(actor.get_instance_id(), null)
+	if is_instance_valid(target) and target is CharacterBody3D:
+		return target as CharacterBody3D
+	return null
+
+
+func update_assignments() -> void:
+	_roles.clear()
+	_anchors.clear()
+	_slot_indices.clear()
+	_mark_targets.clear()
+
+	if not is_instance_valid(_ctx):
+		return
+
+	var roster: Array[CharacterBody3D] = _ctx.get_team_outfield(team_side)
+	if roster.is_empty():
+		return
+
+	var eff_form: FormationData.FormationType = get_effective_formation()
+	var slots: Array[Dictionary] = FormationData.get_slots(eff_form)
+	var team_has_ball: bool = int(_ctx.possession) == team_side
+	var own_gk: CharacterBody3D = _ctx.get_team_gk(team_side)
+	var own_gk_holding: bool = _ctx.ball_held_by_gk and is_instance_valid(own_gk) and _ctx.gk_holder == own_gk
+
+	for i: int in range(roster.size()):
+		var actor: CharacterBody3D = roster[i]
+		var slot_idx: int = i % maxi(1, slots.size())
+		var id: int = actor.get_instance_id()
+		_slot_indices[id] = slot_idx
+		_anchors[id] = FormationData.get_dynamic_anchor(
+			team_side,
+			slot_idx,
+			eff_form,
+			_ctx.ball_pos,
+			team_has_ball,
+			_ctx.pitch_half_extents
+		)
+
+	if own_gk_holding:
+		_assign_gk_buildup(roster, own_gk)
+	elif team_has_ball:
+		_assign_attacking(roster, slots)
+	elif _ctx.possession == MatchContext.TeamPossession.LOOSE:
+		_assign_loose_ball(roster, slots)
+	else:
+		_assign_defending(roster)
+
+
+func _flat_dist(a: Vector3, b: Vector3) -> float:
+	var dx: float = a.x - b.x
+	var dz: float = a.z - b.z
+	return sqrt(dx * dx + dz * dz)
+
+
+func _clamp_pitch(pt: Vector3) -> Vector3:
+	var mx: float = maxf(1.0, _ctx.pitch_half_extents.x - 1.2)
+	var mz: float = maxf(1.0, _ctx.pitch_half_extents.y - 1.2)
+	return Vector3(clampf(pt.x, -mx, mx), 0.0, clampf(pt.z, -mz, mz))
+
+
+func _slot_line(slots: Array[Dictionary], actor: CharacterBody3D) -> StringName:
+	if slots.is_empty():
+		return &"MID"
+	var idx: int = clampi(get_slot_index(actor), 0, slots.size() - 1)
+	return slots[idx].get("line", &"MID") as StringName
+
+
+func _assign_gk_buildup(roster: Array[CharacterBody3D], own_gk: CharacterBody3D) -> void:
+	var sorted: Array[CharacterBody3D] = roster.duplicate()
+	var gk_pos: Vector3 = own_gk.global_position
+	sorted.sort_custom(func(a: CharacterBody3D, b: CharacterBody3D) -> bool:
+		return _flat_dist(a.global_position, gk_pos) < _flat_dist(b.global_position, gk_pos)
+	)
+	var buildup_count: int = mini(2, sorted.size())
+	var side_f: float = float(team_side)
+	for i: int in range(sorted.size()):
+		var actor: CharacterBody3D = sorted[i]
+		var id: int = actor.get_instance_id()
+		if i < buildup_count:
+			_roles[id] = TacticalRole.SUPPORT_GK_BUILDUP
+			var lane_z: float = -4.2 if i == 0 else 4.2
+			if sorted.size() == 1:
+				var opp_z: float = 0.0
+				var opps: Array[CharacterBody3D] = _ctx.get_team_outfield(-team_side)
+				if not opps.is_empty():
+					opp_z = opps[0].global_position.z
+				lane_z = -5.5 if opp_z >= 0.0 else 5.5
+			var out_x: float = gk_pos.x - side_f * 8.5
+			_anchors[id] = _clamp_pitch(Vector3(out_x, 0.0, clampf(lane_z, -7.5, 7.5)))
+		else:
+			_roles[id] = TacticalRole.WIDTH_HOLD
+
+
+func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary]) -> void:
+	var carrier_actor: CharacterBody3D = _ctx.carrier if (is_instance_valid(_ctx.carrier) and roster.has(_ctx.carrier)) else null
+	if carrier_actor == null:
+		var best_dist: float = INF
+		for p: CharacterBody3D in roster:
+			var d: float = _flat_dist(p.global_position, _ctx.ball_pos)
+			if d < best_dist:
+				best_dist = d
+				carrier_actor = p
+
+	var assigned: Dictionary = {}
+	if carrier_actor != null:
+		var cid: int = carrier_actor.get_instance_id()
+		_roles[cid] = TacticalRole.BALL_CARRIER
+		_anchors[cid] = Vector3(_ctx.ball_pos.x, 0.0, _ctx.ball_pos.z)
+		assigned[cid] = true
+
+	var attack_dir_x: float = -float(team_side)
+	var ball_pos: Vector3 = _ctx.ball_pos
+
+	# Best nearby open teammate -> SUPPORT_SHORT
+	var support_actor: CharacterBody3D = null
+	var best_support_score: float = -INF
+	for p: CharacterBody3D in roster:
+		var pid: int = p.get_instance_id()
+		if assigned.has(pid):
+			continue
+		var dist: float = _flat_dist(p.global_position, ball_pos)
+		var dist_score: float = -absf(dist - 8.5)
+		var fwd_bonus: float = (p.global_position.x - ball_pos.x) * attack_dir_x * 0.25
+		var score: float = dist_score + fwd_bonus
+		if score > best_support_score:
+			best_support_score = score
+			support_actor = p
+
+	if support_actor != null:
+		var sid: int = support_actor.get_instance_id()
+		_roles[sid] = TacticalRole.SUPPORT_SHORT
+		assigned[sid] = true
+		var lat_side: float = -1.0 if ball_pos.z >= 0.0 else 1.0
+		_anchors[sid] = _clamp_pitch(Vector3(ball_pos.x + attack_dir_x * 5.0, 0.0, ball_pos.z + lat_side * 6.0))
+
+	# Best forward/wide teammate with space -> RUN_IN_BEHIND (when >= 3 outfielders)
+	if roster.size() >= 3:
+		var runner_actor: CharacterBody3D = null
+		var best_runner_score: float = -INF
+		for p: CharacterBody3D in roster:
+			var pid: int = p.get_instance_id()
+			if assigned.has(pid):
+				continue
+			var line: StringName = _slot_line(slots, p)
+			var line_bonus: float = 3.0 if line == &"FWD" else (1.0 if line == &"MID" else -2.0)
+			var prog: float = (p.global_position.x - ball_pos.x) * attack_dir_x * 0.4
+			var score: float = line_bonus + prog
+			if score > best_runner_score:
+				best_runner_score = score
+				runner_actor = p
+		if runner_actor != null:
+			var rid: int = runner_actor.get_instance_id()
+			_roles[rid] = TacticalRole.RUN_IN_BEHIND
+			assigned[rid] = true
+			var base_a: Vector3 = _anchors[rid]
+			_anchors[rid] = _clamp_pitch(Vector3(maxf(base_a.x, ball_pos.x + 8.0) if attack_dir_x > 0.0 else minf(base_a.x, ball_pos.x - 8.0), 0.0, base_a.z))
+
+	# Remaining DEF -> REST_DEFENSE; remaining MID/FWD -> WIDTH_HOLD
+	for p: CharacterBody3D in roster:
+		var pid: int = p.get_instance_id()
+		if assigned.has(pid):
+			continue
+		if _slot_line(slots, p) == &"DEF":
+			_roles[pid] = TacticalRole.REST_DEFENSE
+		else:
+			_roles[pid] = TacticalRole.WIDTH_HOLD
+
+
+func _assign_loose_ball(roster: Array[CharacterBody3D], slots: Array[Dictionary]) -> void:
+	var best_actor: CharacterBody3D = null
+	var best_eta: float = INF
+	for p: CharacterBody3D in roster:
+		var eta: float = _ctx.get_intercept_eta(p)
+		if eta < best_eta:
+			best_eta = eta
+			best_actor = p
+
+	var assigned: Dictionary = {}
+	if best_actor != null:
+		var bid: int = best_actor.get_instance_id()
+		_roles[bid] = TacticalRole.CONTEST_LOOSE
+		_anchors[bid] = _ctx.get_intercept_point(best_actor)
+		assigned[bid] = true
+
+	var own_goal := Vector3(_ctx.get_defend_goal_x(team_side), 0.0, 0.0)
+	var cover_actor: CharacterBody3D = null
+	var best_cover_score: float = INF
+	for p: CharacterBody3D in roster:
+		var pid: int = p.get_instance_id()
+		if assigned.has(pid):
+			continue
+		var line_penalty: float = 0.0 if _slot_line(slots, p) == &"DEF" else 6.0
+		var score: float = _flat_dist(p.global_position, own_goal) + line_penalty
+		if score < best_cover_score:
+			best_cover_score = score
+			cover_actor = p
+
+	if cover_actor != null and roster.size() >= 2:
+		var cid: int = cover_actor.get_instance_id()
+		_roles[cid] = TacticalRole.COVER
+		assigned[cid] = true
+		var to_goal: Vector3 = own_goal - _ctx.ball_pos
+		to_goal.y = 0.0
+		var g_dir: Vector3 = to_goal.normalized() if to_goal.length_squared() > 0.01 else Vector3(float(team_side), 0.0, 0.0)
+		_anchors[cid] = _clamp_pitch(_ctx.ball_pos + g_dir * 4.5)
+
+	for p: CharacterBody3D in roster:
+		var pid: int = p.get_instance_id()
+		if assigned.has(pid):
+			continue
+		if _flat_dist(p.global_position, _ctx.ball_pos) <= 10.0:
+			_roles[pid] = TacticalRole.SUPPORT_SHORT
+		else:
+			_roles[pid] = TacticalRole.WIDTH_HOLD
+
+
+func _assign_defending(roster: Array[CharacterBody3D]) -> void:
+	var own_goal := Vector3(_ctx.get_defend_goal_x(team_side), 0.0, 0.0)
+	var ball_pos: Vector3 = _ctx.ball_pos
+
+	# Exactly 1 PRESSER (goal-side weighted ETA to ball).
+	var presser: CharacterBody3D = null
+	var best_press_score: float = INF
+	for p: CharacterBody3D in roster:
+		var eta: float = _ctx.get_intercept_eta(p)
+		var is_goal_side: bool = (p.global_position.x - ball_pos.x) * float(team_side) >= -0.5
+		var side_penalty: float = 0.0 if is_goal_side else 0.45
+		var score: float = eta + side_penalty
+		if score < best_press_score:
+			best_press_score = score
+			presser = p
+
+	var assigned: Dictionary = {}
+	if presser != null:
+		var pid: int = presser.get_instance_id()
+		_roles[pid] = TacticalRole.PRESSER
+		_anchors[pid] = Vector3(ball_pos.x, 0.0, ball_pos.z)
+		assigned[pid] = true
+
+	# Exactly 1 COVER when roster >= 2 (positioned 3.5-5.5m behind presser toward own goal).
+	if roster.size() >= 2 and presser != null:
+		var to_goal: Vector3 = own_goal - ball_pos
+		to_goal.y = 0.0
+		var g_dir: Vector3 = to_goal.normalized() if to_goal.length_squared() > 0.01 else Vector3(float(team_side), 0.0, 0.0)
+		var cover_pos: Vector3 = _clamp_pitch(ball_pos + g_dir * 4.5)
+		var cover_actor: CharacterBody3D = null
+		var best_cover_dist: float = INF
+		for p: CharacterBody3D in roster:
+			var id: int = p.get_instance_id()
+			if assigned.has(id):
+				continue
+			var d: float = _flat_dist(p.global_position, cover_pos)
+			if d < best_cover_dist:
+				best_cover_dist = d
+				cover_actor = p
+		if cover_actor != null:
+			var cid: int = cover_actor.get_instance_id()
+			_roles[cid] = TacticalRole.COVER
+			_anchors[cid] = cover_pos
+			assigned[cid] = true
+
+	# Remaining players -> ZONE_MARK (blend 4-4-2 defensive anchor with nearest unmarked opponent).
+	var unmarked_opps: Array[CharacterBody3D] = _ctx.get_team_outfield(-team_side).duplicate()
+	if is_instance_valid(_ctx.carrier):
+		unmarked_opps.erase(_ctx.carrier)
+
+	for p: CharacterBody3D in roster:
+		var id: int = p.get_instance_id()
+		if assigned.has(id):
+			continue
+		_roles[id] = TacticalRole.ZONE_MARK
+		var base_anchor: Vector3 = _anchors[id]
+		var best_opp: CharacterBody3D = null
+		var best_opp_dist: float = INF
+		for opp: CharacterBody3D in unmarked_opps:
+			if not is_instance_valid(opp):
+				continue
+			var d: float = _flat_dist(base_anchor, opp.global_position)
+			if d < best_opp_dist and d <= 9.0:
+				best_opp_dist = d
+				best_opp = opp
+		if best_opp != null:
+			_mark_targets[id] = best_opp
+			unmarked_opps.erase(best_opp)
+			var to_own_goal: Vector3 = own_goal - best_opp.global_position
+			to_own_goal.y = 0.0
+			var gs_dir: Vector3 = to_own_goal.normalized() if to_own_goal.length_squared() > 0.01 else Vector3(float(team_side), 0.0, 0.0)
+			var goal_side_pt: Vector3 = best_opp.global_position + gs_dir * 1.4
+			_anchors[id] = _clamp_pitch(base_anchor.lerp(goal_side_pt, 0.45))
