@@ -8,8 +8,15 @@ const HYSTERESIS_BONUS: float = 0.08
 static func evaluate(
 	actor: CharacterBody3D,
 	ctx: MatchContext,
-	previous_action: StringName = &""
+	previous_action: StringName = &"",
+	line_hint: StringName = &""
 ) -> Dictionary:
+	if line_hint != &"":
+		var pb_script: GDScript = load("res://src/ai/team/brains/position_brain.gd") as GDScript
+		if pb_script != null:
+			var brain: RefCounted = pb_script.call("for_line", line_hint) as RefCounted
+			if brain != null:
+				return brain.call("evaluate_with_ball", actor, ctx, {"line": line_hint}, previous_action) as Dictionary
 	var fallback := {
 		"action": &"DRIBBLE",
 		"score": 0.0,
@@ -132,6 +139,79 @@ static func _eval_shoot(actor: CharacterBody3D, side: int, ctx: MatchContext) ->
 	}
 
 
+static func eval_shoot(actor: CharacterBody3D, side: int, ctx: MatchContext) -> Dictionary:
+	return _eval_shoot(actor, side, ctx)
+
+
+static func eval_pass(actor: CharacterBody3D, side: int, ctx: MatchContext) -> Dictionary:
+	return _eval_pass(actor, side, ctx)
+
+
+static func eval_dribble(actor: CharacterBody3D, side: int, ctx: MatchContext) -> Dictionary:
+	return _eval_dribble(actor, side, ctx)
+
+
+static func eval_clear(actor: CharacterBody3D, side: int, ctx: MatchContext) -> Dictionary:
+	return _eval_clear(actor, side, ctx)
+
+
+static func score_pass_to_mate(
+	ball_pos: Vector3,
+	mate: CharacterBody3D,
+	side: int,
+	ctx: MatchContext,
+	opps: Array[CharacterBody3D]
+) -> Dictionary:
+	var attack_dir_x: float = -float(side)
+	var empty := {
+		"action": &"PASS",
+		"score": 0.0,
+		"target_pos": ball_pos,
+		"target_actor": null,
+		"is_lob": false,
+		"pass_speed": 0.0,
+		"dribble_dir": Vector3(attack_dir_x, 0.0, 0.0),
+		"use_sprint": false,
+	}
+	if not is_instance_valid(mate):
+		return empty
+	var max_pass_dist: float = maxf(22.0, ctx.pitch_half_extents.x * 0.65)
+	var lead_pos: Vector3 = mate.global_position + Vector3(mate.velocity.x, 0.0, mate.velocity.z) * 0.28
+	lead_pos.x = clampf(lead_pos.x, -ctx.pitch_half_extents.x + 1.0, ctx.pitch_half_extents.x - 1.0)
+	lead_pos.z = clampf(lead_pos.z, -ctx.pitch_half_extents.y + 1.0, ctx.pitch_half_extents.y - 1.0)
+	var dist: float = _flat_dist(ball_pos, lead_pos)
+	if dist < 4.5 or dist > max_pass_dist:
+		return empty
+
+	var min_lane_d: float = 6.0
+	for opp: CharacterBody3D in opps:
+		if not is_instance_valid(opp):
+			continue
+		var d_seg: float = _point_to_segment_dist(opp.global_position, ball_pos, lead_pos)
+		min_lane_d = minf(min_lane_d, d_seg)
+	if min_lane_d < 1.1:
+		return empty
+
+	var lane_score: float = clampf((min_lane_d - 1.1) / 3.5, 0.0, 1.0)
+	var prog_x: float = (lead_pos.x - ball_pos.x) * attack_dir_x
+	var prog_score: float = clampf(prog_x / 12.0, -0.25, 1.0)
+	var receiver_open: float = clampf(_nearest_opp_dist(lead_pos, opps) / 5.5, 0.0, 1.0)
+	var dist_score: float = clampf(1.0 - absf(dist - 10.5) / 14.0, 0.2, 1.0)
+	var score: float = 0.20 + lane_score * 0.34 + prog_score * 0.34 + receiver_open * 0.22 + dist_score * 0.12
+	var dir_v := Vector3(lead_pos.x - ball_pos.x, 0.0, lead_pos.z - ball_pos.z)
+	var pass_dir: Vector3 = dir_v.normalized() if dir_v.length_squared() > 0.0001 else Vector3(attack_dir_x, 0.0, 0.0)
+	return {
+		"action": &"PASS",
+		"score": score,
+		"target_pos": lead_pos,
+		"target_actor": mate,
+		"is_lob": false,
+		"pass_speed": clampf(dist * 1.15 + 4.5, 10.5, 18.5),
+		"dribble_dir": pass_dir,
+		"use_sprint": false,
+	}
+
+
 static func _eval_pass(actor: CharacterBody3D, side: int, ctx: MatchContext) -> Dictionary:
 	var mates: Array[CharacterBody3D] = ctx.get_teammates(actor, false)
 	var attack_dir_x: float = -float(side)
@@ -150,60 +230,12 @@ static func _eval_pass(actor: CharacterBody3D, side: int, ctx: MatchContext) -> 
 
 	var opps: Array[CharacterBody3D] = ctx.get_opponents(actor, false)
 	var ball_pos: Vector3 = ctx.ball_pos
-	var max_pass_dist: float = maxf(22.0, ctx.pitch_half_extents.x * 0.65)
-	var best_score: float = 0.0
-	var best_mate: CharacterBody3D = null
-	var best_target: Vector3 = ball_pos
-	var best_speed: float = 12.0
-
+	var best: Dictionary = empty
 	for mate: CharacterBody3D in mates:
-		if not is_instance_valid(mate):
-			continue
-		var lead_pos: Vector3 = mate.global_position + Vector3(mate.velocity.x, 0.0, mate.velocity.z) * 0.28
-		lead_pos.x = clampf(lead_pos.x, -ctx.pitch_half_extents.x + 1.0, ctx.pitch_half_extents.x - 1.0)
-		lead_pos.z = clampf(lead_pos.z, -ctx.pitch_half_extents.y + 1.0, ctx.pitch_half_extents.y - 1.0)
-		var dist: float = _flat_dist(ball_pos, lead_pos)
-		if dist < 4.5 or dist > max_pass_dist:
-			continue
-
-		# Minimum lane clearance to any opponent.
-		var min_lane_d: float = 6.0
-		for opp: CharacterBody3D in opps:
-			if not is_instance_valid(opp):
-				continue
-			var d_seg: float = _point_to_segment_dist(opp.global_position, ball_pos, lead_pos)
-			min_lane_d = minf(min_lane_d, d_seg)
-		if min_lane_d < 1.1:
-			continue
-
-		var lane_score: float = clampf((min_lane_d - 1.1) / 3.5, 0.0, 1.0)
-		var prog_x: float = (lead_pos.x - ball_pos.x) * attack_dir_x
-		var prog_score: float = clampf(prog_x / 12.0, -0.25, 1.0)
-		var receiver_open: float = clampf(_nearest_opp_dist(lead_pos, opps) / 5.5, 0.0, 1.0)
-		var dist_score: float = clampf(1.0 - absf(dist - 10.5) / 14.0, 0.2, 1.0)
-
-		var score: float = 0.20 + lane_score * 0.34 + prog_score * 0.34 + receiver_open * 0.22 + dist_score * 0.12
-		if score > best_score:
-			best_score = score
-			best_mate = mate
-			best_target = lead_pos
-			best_speed = clampf(dist * 1.15 + 4.5, 10.5, 18.5)
-
-	if best_mate == null:
-		return empty
-
-	var dir_v := Vector3(best_target.x - ball_pos.x, 0.0, best_target.z - ball_pos.z)
-	var pass_dir: Vector3 = dir_v.normalized() if dir_v.length_squared() > 0.0001 else Vector3(attack_dir_x, 0.0, 0.0)
-	return {
-		"action": &"PASS",
-		"score": best_score,
-		"target_pos": best_target,
-		"target_actor": best_mate,
-		"is_lob": false,
-		"pass_speed": best_speed,
-		"dribble_dir": pass_dir,
-		"use_sprint": false,
-	}
+		var cand: Dictionary = score_pass_to_mate(ball_pos, mate, side, ctx, opps)
+		if float(cand["score"]) > float(best["score"]):
+			best = cand
+	return best
 
 
 static func _eval_dribble(actor: CharacterBody3D, side: int, ctx: MatchContext) -> Dictionary:

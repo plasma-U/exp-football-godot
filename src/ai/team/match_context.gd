@@ -80,6 +80,33 @@ func unregister_player(actor: CharacterBody3D) -> void:
 		away_gk = null
 
 
+func set_slot_actor(side: int, slot_index: int, actor: CharacterBody3D) -> void:
+	if slot_index < 0:
+		return
+	var norm_side: int = TeamSide.HOME if side < 0 else TeamSide.AWAY
+	var list: Array[CharacterBody3D] = home_outfield if norm_side == TeamSide.HOME else away_outfield
+	var other_list: Array[CharacterBody3D] = away_outfield if norm_side == TeamSide.HOME else home_outfield
+	if slot_index >= list.size():
+		list.resize(slot_index + 1)
+
+	var old_actor: CharacterBody3D = list[slot_index]
+	if is_instance_valid(actor):
+		for i: int in range(list.size()):
+			if i != slot_index and list[i] == actor:
+				list[i] = null
+		for j: int in range(other_list.size()):
+			if other_list[j] == actor:
+				other_list[j] = null
+		list[slot_index] = actor
+		_actor_sides[actor.get_instance_id()] = norm_side
+	else:
+		list[slot_index] = null
+
+	if is_instance_valid(old_actor) and old_actor != actor:
+		if not list.has(old_actor) and not other_list.has(old_actor) and old_actor != home_gk and old_actor != away_gk:
+			_actor_sides.erase(old_actor.get_instance_id())
+
+
 func set_ball(ball_node: RigidBody3D) -> void:
 	_ball = ball_node
 

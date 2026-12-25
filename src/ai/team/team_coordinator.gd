@@ -90,6 +90,24 @@ func get_slot_index(actor: CharacterBody3D) -> int:
 	return int(_slot_indices.get(actor.get_instance_id(), 0))
 
 
+func get_slot_info(actor: CharacterBody3D) -> Dictionary:
+	if actor == null or not is_instance_valid(actor):
+		return {}
+	var eff_form: FormationData.FormationType = get_effective_formation()
+	var slots: Array[Dictionary] = FormationData.get_slots(eff_form)
+	if slots.is_empty():
+		return {}
+	var idx: int = clampi(get_slot_index(actor), 0, slots.size() - 1)
+	return slots[idx]
+
+
+func get_brain_line(actor: CharacterBody3D) -> StringName:
+	var info: Dictionary = get_slot_info(actor)
+	if info.is_empty():
+		return &"MID"
+	return info.get("line", &"MID") as StringName
+
+
 func get_mark_target(actor: CharacterBody3D) -> CharacterBody3D:
 	if actor == null or not is_instance_valid(actor):
 		return null

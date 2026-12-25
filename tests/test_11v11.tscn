@@ -479,6 +479,7 @@ transform = Transform3D(1, 0, 0, 0, 0.851658, 0.524097, 0, -0.524097, 0.851658, 
 current = true
 fov = 44.0
 script = ExtResource("2_broadcast_camera")
+allow_pause_movement = true
 target = NodePath("../Player")
 secondary_target = NodePath("../Ball")
 secondary_weight = 0.4
@@ -551,15 +552,31 @@ vertical_alignment = 1
 [node name="ControlsHintLabel" type="Label" parent="HUD"]
 offset_left = 16.0
 offset_top = 16.0
-offset_right = 1220.0
+offset_right = 1260.0
 offset_bottom = 44.0
-text = "11v11 4-4-2 | WASD Move  Shift Sprint  Ctrl Close  LMB/RMB Kick/Tackle  Space Lob  Q/E Spin  Tab Switch  C Cam  R Reset"
+text = "WASD Move | Shift/Ctrl | LMB/RMB | Tab/F Switch | V Spec | C/1-5 Cam | P Pause | F8 SlowMo | F3 Debug | F12 Shot | F10 AutoCap | R Reset"
 label_settings = SubResource("LabelSettings_hint")
 
 [node name="StatusLabel" type="Label" parent="HUD"]
 offset_left = 16.0
 offset_top = 44.0
-offset_right = 760.0
+offset_right = 920.0
 offset_bottom = 72.0
-text = "4-4-2 | Poss: LOOSE | Cam: Player + Ball | Slot: LST"
+text = "4-4-2 | Poss: LOOSE | Cam: Player+Ball | Speed: 1.0x | Slot: LST"
+label_settings = SubResource("LabelSettings_status")
+
+[node name="TelemetryPanel" type="ColorRect" parent="HUD"]
+visible = false
+offset_left = 16.0
+offset_top = 80.0
+offset_right = 440.0
+offset_bottom = 290.0
+color = Color(0.05, 0.07, 0.1, 0.72)
+
+[node name="TelemetryLabel" type="Label" parent="HUD/TelemetryPanel"]
+offset_left = 10.0
+offset_top = 8.0
+offset_right = 414.0
+offset_bottom = 202.0
+text = "DEBUG: OFF"
 label_settings = SubResource("LabelSettings_status")

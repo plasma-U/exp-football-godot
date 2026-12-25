@@ -116,6 +116,10 @@ var _decision_timer: float = 0.0
 var _cached_decision: Dictionary = {}
 var _last_brain_action: StringName = &""
 var _pass_cooldown_timer: float = 0.0
+var _position_brain: PositionBrain = null
+var _cached_brain_line: StringName = &""
+var _last_intent_label: StringName = &""
+var _last_offball_decision: Dictionary = {}
 
 var _tackle_active_timer: float = 0.0
 var _tackle_recovery_timer: float = 0.0
@@ -285,6 +289,32 @@ func get_ai_state() -> AIState:
 	return _ai_state
 
 
+func get_brain_name() -> StringName:
+	if _position_brain != null:
+		return _position_brain.get_brain_name()
+	if is_instance_valid(_team_coordinator):
+		return _team_coordinator.get_brain_line(self)
+	return &"STANDALONE"
+
+
+func get_intent_label() -> StringName:
+	return _last_intent_label
+
+
+func get_last_decision() -> Dictionary:
+	return _cached_decision.duplicate()
+
+
+func _ensure_position_brain() -> PositionBrain:
+	var line: StringName = &"MID"
+	if is_instance_valid(_team_coordinator):
+		line = _team_coordinator.get_brain_line(self)
+	if _position_brain == null or _cached_brain_line != line:
+		_cached_brain_line = line
+		_position_brain = PositionBrain.for_line(line)
+	return _position_brain
+
+
 func get_ai_state_name() -> StringName:
 	match _ai_state:
 		AIState.DEFEND_JOCKEY:
@@ -366,6 +396,10 @@ func reset_to_start() -> void:
 	_cached_decision = {}
 	_last_brain_action = &""
 	_pass_cooldown_timer = 0.0
+	_position_brain = null
+	_cached_brain_line = &""
+	_last_intent_label = &""
+	_last_offball_decision = {}
 	_cancel_shot_charge()
 	var player_visual: Node = get_node_or_null("PlayerVisual")
 	if player_visual != null and player_visual.has_method("reset_visual"):
@@ -619,6 +653,8 @@ func _process_coordinated_ai(
 	ai_locked: bool
 ) -> void:
 	var role: TeamCoordinator.TacticalRole = _team_coordinator.get_role(self)
+	var brain: PositionBrain = _ensure_position_brain()
+	var slot_info: Dictionary = _team_coordinator.get_slot_info(self)
 	var desired_dir: Vector3 = Vector3.ZERO
 	var desired_band: StringName = &"jog"
 	var face_dir: Vector3 = to_ball_dir
@@ -631,6 +667,7 @@ func _process_coordinated_ai(
 			desired_dir = loose_res["dir"]
 			desired_band = loose_res["band"]
 			face_dir = loose_res["face_dir"]
+			_last_intent_label = &"CONTEST_LOOSE"
 
 		TeamCoordinator.TacticalRole.BALL_CARRIER:
 			_tackle_reaction_timer = 0.0
@@ -641,7 +678,8 @@ func _process_coordinated_ai(
 			else:
 				if _decision_timer <= 0.0 or _cached_decision.is_empty():
 					_decision_timer = decision_interval
-					_cached_decision = UtilityBrain.evaluate(self, _match_context, _last_brain_action)
+					_cached_decision = brain.evaluate_with_ball(self, _match_context, slot_info, _last_brain_action)
+				_last_intent_label = _cached_decision.get("intent_label", &"") as StringName
 				var action: StringName = _cached_decision.get("action", &"DRIBBLE") as StringName
 				if action == &"SHOOT":
 					if _shot_cooldown_timer <= 0.0 and ai_ball_dist <= kick_reach and ball_pos.y <= kick_max_height:
@@ -693,12 +731,18 @@ func _process_coordinated_ai(
 					face_dir = Vector3(velocity.x, 0.0, velocity.z) if h_spd > 0.6 else d_dir
 
 		TeamCoordinator.TacticalRole.PRESSER:
+			var press_offball: Dictionary = brain.evaluate_off_ball(self, _match_context, _team_coordinator, slot_info)
+			var press_aggression: float = float(press_offball.get("press_aggression", 1.0))
+			_last_intent_label = press_offball.get("intent_label", &"") as StringName
 			var opp_speed: float = Vector2(nearest_opp.velocity.x, nearest_opp.velocity.z).length() if is_instance_valid(nearest_opp) else 0.0
-			var press_res: Dictionary = _compute_press_or_jockey(ball_pos, to_ball_dir, ai_ball_dist, opp_speed, delta, false)
+			var force_high_press: bool = press_aggression >= 1.2 and ai_ball_dist <= 9.0
+			var press_res: Dictionary = _compute_press_or_jockey(ball_pos, to_ball_dir, ai_ball_dist, opp_speed, delta, force_high_press)
 			if bool(press_res.get("tackled", false)):
 				return
 			desired_dir = press_res["dir"]
 			desired_band = press_res["band"]
+			if force_high_press and ai_ball_dist > 2.2:
+				desired_band = &"sprint"
 			face_dir = to_ball_dir
 
 		TeamCoordinator.TacticalRole.SUPPORT_GK_BUILDUP:
@@ -710,23 +754,26 @@ func _process_coordinated_ai(
 			desired_dir = _blend_with_separation(to_buildup / b_dist if b_dist > 0.35 else Vector3.ZERO)
 			desired_band = &"sprint" if b_dist > 6.5 else (&"jog" if b_dist > 1.5 else &"close_control")
 			face_dir = to_ball_dir
+			_last_intent_label = &"SUPPORT_GK_BUILDUP"
 
 		_:
 			# SUPPORT_SHORT, RUN_IN_BEHIND, WIDTH_HOLD, REST_DEFENSE, COVER, ZONE_MARK
 			_ai_state = AIState.OFFBALL_POSITION
 			_tackle_reaction_timer = 0.0
-			var anchor: Vector3 = _team_coordinator.get_anchor(self)
-			var to_anchor := Vector3(anchor.x - global_position.x, 0.0, anchor.z - global_position.z)
+			var offball: Dictionary = brain.evaluate_off_ball(self, _match_context, _team_coordinator, slot_info)
+			_last_offball_decision = offball
+			_last_intent_label = offball.get("intent_label", &"") as StringName
+			var target_pos: Vector3 = offball.get("target_pos", _team_coordinator.get_anchor(self)) as Vector3
+			var to_anchor := Vector3(target_pos.x - global_position.x, 0.0, target_pos.z - global_position.z)
 			var a_dist: float = to_anchor.length()
 			var raw_dir: Vector3 = to_anchor / a_dist if a_dist > 0.45 else Vector3.ZERO
 			desired_dir = _blend_with_separation(raw_dir)
-			if a_dist > 7.0:
-				desired_band = &"sprint"
-			elif a_dist > 2.0:
-				desired_band = &"jog"
-			else:
+			desired_band = offball.get("desired_band", &"jog") as StringName
+			if a_dist <= 0.45:
 				desired_band = &"close_control"
-			face_dir = desired_dir if a_dist > 6.0 else to_ball_dir
+			var face_pt: Vector3 = offball.get("face_target", ball_pos) as Vector3
+			var to_face := Vector3(face_pt.x - global_position.x, 0.0, face_pt.z - global_position.z)
+			face_dir = to_face.normalized() if to_face.length_squared() > 0.01 else to_ball_dir
 
 	_apply_locomotion(desired_dir, desired_band, 1.0, delta)
 	var using_to_ball_facing: bool = _ai_state != AIState.ATTACK_DRIBBLE and face_dir.is_equal_approx(to_ball_dir)
