@@ -135,7 +135,7 @@ environment = SubResource("Environment_sky")
 transform = Transform3D(0.906308, -0.346189, 0.242404, 0, 0.573576, 0.819152, -0.422618, -0.742404, 0.519837, 0, 20, 0)
 
 [node name="Camera3D" type="Camera3D" parent="." unique_id=1456343401 node_paths=PackedStringArray("target")]
-transform = Transform3D(1, 0, 0, 0, 0.8253021, 0.5646915, 0, -0.5646915, 0.8253021, 0, 26, 38)
+transform = Transform3D(1, 0, 0, 0, 0.8788534, 0.4770919, 0, -0.4770919, 0.8788534, 0, 6.5, 10.5)
 current = true
 fov = 42.0
 script = ExtResource("2_broadcast_camera")

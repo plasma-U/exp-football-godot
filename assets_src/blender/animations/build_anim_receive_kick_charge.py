@@ -173,7 +173,8 @@ def build_receive_cushion() -> None:
     l_knee_rx = [(0.0, 14.0), (0.25, 24.0), (0.58, 30.0), (1.0, 18.0)]
 
     hips_z_curve = [(0.0, -0.028), (0.25, -0.044), (0.58, -0.068), (1.0, -0.036)]
-    hips_yaw_curve = [(0.0, 0.0), (0.25, -7.0), (0.58, 5.0), (1.0, 0.0)]
+    # +Z rotates Left (+X) back and Right (-X) forward: reach forward with R leg => hyaw > 0; recoil back => hyaw < 0.
+    hips_yaw_curve = [(0.0, 0.0), (0.25, 7.0), (0.58, -5.0), (1.0, 0.0)]
     spine_rx_curve = [(0.0, 4.0), (0.25, 8.0), (0.58, 2.0), (1.0, 5.0)]
     chest_rx_curve = [(0.0, 3.0), (0.25, 6.0), (0.58, 1.0), (1.0, 4.0)]
     arm_spread_curve = [(0.0, 18.0), (0.25, 28.0), (0.58, 32.0), (1.0, 20.0)]
@@ -183,28 +184,33 @@ def build_receive_cushion() -> None:
         t = (f - frame_start) / float(frame_end - frame_start)
         _reset_root(arm_obj)
 
+        hrx = 4.5
         hyaw = _eval_keyframes(hips_yaw_curve, t)
         hz = _eval_keyframes(hips_z_curve, t)
         srx = _eval_keyframes(spine_rx_curve, t)
         crx = _eval_keyframes(chest_rx_curve, t)
         spread = _eval_keyframes(arm_spread_curve, t)
+        torso_lean_rx = hrx + srx + crx
+        arm_comp = -0.85 * torso_lean_rx
+        sh_rz = -0.30 * hyaw
+        hand_wave = math.sin(max(0.0, t - 0.10) * math.pi)
 
-        rot("Hips", rx=4.5, ry=-1.5 * math.sin(t * math.pi), rz=hyaw)
+        rot("Hips", rx=hrx, ry=-1.5 * math.sin(t * math.pi), rz=hyaw)
         rot("Spine", rx=srx, ry=0.0, rz=-0.6 * hyaw)
         rot("Chest", rx=crx, ry=0.0, rz=-0.5 * hyaw)
         rot("Neck", rx=-3.0, ry=0.0, rz=0.3 * hyaw)
         rot("Head", rx=-2.5, ry=0.0, rz=0.2 * hyaw)
 
-        # Restrained wide balancing arms for clean ball-control silhouette.
-        rot("Shoulder.L", rx=0.0, ry=3.0, rz=0.0)
-        rot("UpperArm.L", rx=-8.0 - 10.0 * math.sin(t * math.pi), ry=spread, rz=6.0)
-        rot("LowerArm.L", rx=-38.0 - 10.0 * math.sin(t * math.pi), ry=4.0, rz=-6.0)
-        rot("Hand.L", rx=-4.0, ry=0.0, rz=0.0)
+        # Restrained wide balancing arms compensated for torso lean, with dynamic elbow & wrist lag.
+        rot("Shoulder.L", rx=0.0, ry=2.5, rz=sh_rz)
+        rot("UpperArm.L", rx=arm_comp - 4.0 + 10.0 * math.sin(t * math.pi), ry=spread, rz=5.0)
+        rot("LowerArm.L", rx=-34.0 - 12.0 * math.sin(t * math.pi), ry=4.0, rz=-6.0)
+        rot("Hand.L", rx=-4.0 - 6.0 * hand_wave, ry=0.0, rz=-3.0 + 2.5 * hand_wave)
 
-        rot("Shoulder.R", rx=0.0, ry=-3.0, rz=0.0)
-        rot("UpperArm.R", rx=-6.0 + 8.0 * math.sin(t * math.pi), ry=-spread, rz=-6.0)
-        rot("LowerArm.R", rx=-36.0 - 8.0 * math.sin(t * math.pi), ry=-4.0, rz=6.0)
-        rot("Hand.R", rx=-4.0, ry=0.0, rz=0.0)
+        rot("Shoulder.R", rx=0.0, ry=-2.5, rz=sh_rz)
+        rot("UpperArm.R", rx=arm_comp - 2.0 - 9.0 * math.sin(t * math.pi), ry=-spread, rz=-5.0)
+        rot("LowerArm.R", rx=-32.0 - 10.0 * math.sin(t * math.pi), ry=-4.0, rz=6.0)
+        rot("Hand.R", rx=-4.0 + 6.0 * hand_wave, ry=0.0, rz=3.0 - 2.5 * hand_wave)
 
         # Plant foot (.L) stays firmly grounded.
         lh = _eval_keyframes(l_hip_rx, t)
@@ -257,25 +263,31 @@ def build_kick_charge() -> None:
         _reset_root(arm_obj)
 
         hips_z = _lerp(-0.026, -0.052, t)
+        hips_rx = _lerp(4.0, 7.0, t)
         hips_yaw = _lerp(0.0, -16.0, t)
         hips_roll = _lerp(0.0, 3.0, t)
+        spine_rx = _lerp(3.0, 5.5, t)
+        chest_rx = _lerp(2.5, 4.5, t)
+        torso_lean_rx = hips_rx + spine_rx + chest_rx
+        arm_comp = -0.85 * torso_lean_rx
+        sh_rz = _lerp(0.0, 3.5, t)
 
-        rot("Hips", rx=_lerp(4.0, 7.0, t), ry=hips_roll, rz=hips_yaw)
-        rot("Spine", rx=_lerp(3.0, 5.5, t), ry=_lerp(0.0, -1.5, t), rz=_lerp(0.0, 9.0, t))
-        rot("Chest", rx=_lerp(2.5, 4.5, t), ry=_lerp(0.0, -1.2, t), rz=_lerp(0.0, 11.0, t))
+        rot("Hips", rx=hips_rx, ry=hips_roll, rz=hips_yaw)
+        rot("Spine", rx=spine_rx, ry=_lerp(0.0, -1.5, t), rz=_lerp(0.0, 9.0, t))
+        rot("Chest", rx=chest_rx, ry=_lerp(0.0, -1.2, t), rz=_lerp(0.0, 11.0, t))
         rot("Neck", rx=_lerp(-2.5, -4.5, t), ry=0.0, rz=_lerp(0.0, -4.0, t))
         rot("Head", rx=_lerp(-2.5, -3.5, t), ry=0.0, rz=_lerp(0.0, -3.0, t))
 
-        # Opposite arm (.L) opens forward/outward for counterbalance; .R stays calm and poised.
-        rot("Shoulder.L", rx=_lerp(0.0, -2.5, t), ry=_lerp(1.5, 4.5, t), rz=_lerp(0.0, 3.0, t))
-        rot("UpperArm.L", rx=_lerp(-4.0, -32.0, t), ry=_lerp(18.0, 34.0, t), rz=_lerp(4.0, 8.0, t))
-        rot("LowerArm.L", rx=_lerp(-24.0, -44.0, t), ry=4.0, rz=-6.0)
-        rot("Hand.L", rx=-4.0, ry=0.0, rz=0.0)
+        # Opposite arm (.L) opens forward/outward for counterbalance; .R draws back slightly; compensated for torso lean.
+        rot("Shoulder.L", rx=_lerp(0.0, -2.5, t), ry=_lerp(1.5, 4.0, t), rz=sh_rz)
+        rot("UpperArm.L", rx=arm_comp + _lerp(0.0, -28.0, t), ry=_lerp(18.0, 34.0, t), rz=_lerp(4.0, 7.0, t))
+        rot("LowerArm.L", rx=_lerp(-24.0, -48.0, t), ry=4.0, rz=-6.0)
+        rot("Hand.L", rx=_lerp(-3.0, -10.0, t), ry=0.0, rz=_lerp(-2.0, -5.0, t))
 
-        rot("Shoulder.R", rx=_lerp(0.0, 1.5, t), ry=_lerp(-1.5, -3.0, t), rz=_lerp(0.0, -2.0, t))
-        rot("UpperArm.R", rx=_lerp(-4.0, 18.0, t), ry=_lerp(-18.0, -26.0, t), rz=_lerp(-4.0, -8.0, t))
+        rot("Shoulder.R", rx=_lerp(0.0, 1.5, t), ry=_lerp(-1.5, -3.0, t), rz=sh_rz)
+        rot("UpperArm.R", rx=arm_comp + _lerp(0.0, 18.0, t), ry=_lerp(-18.0, -26.0, t), rz=_lerp(-4.0, -7.0, t))
         rot("LowerArm.R", rx=_lerp(-24.0, -40.0, t), ry=-4.0, rz=6.0)
-        rot("Hand.R", rx=-4.0, ry=0.0, rz=0.0)
+        rot("Hand.R", rx=_lerp(-3.0, 4.0, t), ry=0.0, rz=_lerp(2.0, 4.0, t))
 
         # Plant leg (.L) lowers and anchors steadily beside the ball line.
         lh = _lerp(-6.0, -14.0, t)

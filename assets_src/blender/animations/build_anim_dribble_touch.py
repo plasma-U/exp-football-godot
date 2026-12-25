@@ -140,6 +140,30 @@ def _audit_dribble_touch(arm_obj: bpy.types.Object) -> None:
     )
 
 
+def _lerp(a: float, b: float, t: float) -> float:
+    return a + (b - a) * t
+
+
+def _smoothstep(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _eval_keys(keys: list[tuple[float, float]], t: float) -> float:
+    """Evaluate piecewise smoothstep curve from sorted (time_norm, value) pairs."""
+    if t <= keys[0][0]:
+        return keys[0][1]
+    if t >= keys[-1][0]:
+        return keys[-1][1]
+    for i in range(len(keys) - 1):
+        t0, v0 = keys[i]
+        t1, v1 = keys[i + 1]
+        if t <= t1:
+            local = (t - t0) / max(1e-6, t1 - t0)
+            return _lerp(v0, v1, _smoothstep(local))
+    return keys[-1][1]
+
+
 def build() -> None:
     arm_obj, action, _ = prepare_armature_only_scene(
         action_name=ACTION_NAME,
@@ -149,116 +173,88 @@ def build() -> None:
         keep_boots_for_audit=False,
     )
 
-    # Neutral athletic entry/exit pose for smooth OneShot blending over locomotion.
-    entry_pose = {
-        "Hips": (4.0, 0.0, 0.0),
-        "Spine": (4.0, 0.0, 0.0),
-        "Chest": (4.0, 0.0, 0.0),
-        "Neck": (-3.0, 0.0, 0.0),
-        "Head": (-2.0, 0.0, 0.0),
-        "Shoulder.L": (0.0, 0.0, -3.0),
-        "UpperArm.L": (-10.0, -6.0, 0.0),
-        "LowerArm.L": (-28.0, 0.0, 0.0),
-        "Hand.L": (0.0, 0.0, 0.0),
-        "Shoulder.R": (0.0, 0.0, 3.0),
-        "UpperArm.R": (8.0, 6.0, 0.0),
-        "LowerArm.R": (-24.0, 0.0, 0.0),
-        "Hand.R": (0.0, 0.0, 0.0),
-        "UpperLeg.L": (-10.0, 0.0, 2.0),
-        "LowerLeg.L": (18.0, 0.0, 0.0),
-        "Foot.L": (-6.0, 0.0, 0.0),
-        "Toe.L": (2.0, 0.0, 0.0),
-        "UpperLeg.R": (-2.0, 0.0, -2.0),
-        "LowerLeg.R": (16.0, 0.0, 0.0),
-        "Foot.R": (-6.0, 0.0, 0.0),
-        "Toe.R": (2.0, 0.0, 0.0),
-    }
+    # Piecewise smoothstep curves sampled at EVERY frame 0..13 (50 fps).
+    # Key phases: 0.00 entry -> 0.23 windup (R leg back, L arm forward, hips_yaw < 0)
+    #          -> 0.46 contact punch (R leg forward, R arm forward, hips_yaw > 0)
+    #          -> 0.69 follow-through -> 1.00 recovery.
+    hips_x_k = [(0.0, 0.0), (0.23, 0.012), (0.46, 0.014), (0.69, 0.008), (1.0, 0.0)]
+    hips_y_k = [(0.0, 0.0), (0.23, 0.004), (0.46, -0.015), (0.69, -0.010), (1.0, 0.0)]
+    hips_z_k = [(0.0, -0.022), (0.23, -0.032), (0.46, -0.022), (0.69, -0.020), (1.0, -0.022)]
 
-    # Wind-up: hips drop, torso leans slightly, right foot cocks back to prepare tap.
-    windup_pose = {
-        "Hips": (5.0, 2.0, -5.0),
-        "Spine": (5.0, -1.0, 2.0),
-        "Chest": (6.0, -1.0, 4.0),
-        "Neck": (-4.0, 0.0, -1.0),
-        "Head": (-3.0, 0.0, -1.0),
-        "Shoulder.L": (0.0, 0.0, -4.0),
-        "UpperArm.L": (-22.0, -8.0, 0.0),
-        "LowerArm.L": (-38.0, 0.0, 0.0),
-        "Hand.L": (0.0, 0.0, 0.0),
-        "Shoulder.R": (0.0, 0.0, 4.0),
-        "UpperArm.R": (18.0, 8.0, 0.0),
-        "LowerArm.R": (-28.0, 0.0, 0.0),
-        "Hand.R": (0.0, 0.0, 0.0),
-        "UpperLeg.L": (-12.0, 0.0, 3.0),
-        "LowerLeg.L": (22.0, 0.0, 0.0),
-        "Foot.L": (-8.0, 0.0, 0.0),
-        "Toe.L": (4.0, 0.0, 0.0),
-        "UpperLeg.R": (12.0, 0.0, -4.0),
-        "LowerLeg.R": (36.0, 0.0, 0.0),
-        "Foot.R": (8.0, 0.0, 4.0),
-        "Toe.R": (-6.0, 0.0, 0.0),
-    }
+    hips_rx_k = [(0.0, 4.0), (0.23, 5.0), (0.46, 6.0), (0.69, 5.0), (1.0, 4.0)]
+    hips_ry_k = [(0.0, 0.0), (0.23, 2.0), (0.46, -2.0), (0.69, -1.0), (1.0, 0.0)]
+    hips_yaw_k = [(0.0, 0.0), (0.23, -6.0), (0.46, 5.0), (0.69, 3.5), (1.0, 0.0)]
 
-    # Contact peak (t = 0.12 s): right foot punches forward into crisp dribble push.
-    contact_pose = {
-        "Hips": (6.0, -2.0, 4.0),
-        "Spine": (6.0, 1.0, -2.0),
-        "Chest": (6.0, 1.0, -4.0),
-        "Neck": (-5.0, 0.0, 1.0),
-        "Head": (-4.0, 0.0, 1.0),
-        "Shoulder.L": (0.0, 0.0, -5.0),
-        "UpperArm.L": (-28.0, -9.0, 0.0),
-        "LowerArm.L": (-44.0, 0.0, 0.0),
-        "Hand.L": (0.0, 0.0, 0.0),
-        "Shoulder.R": (0.0, 0.0, 5.0),
-        "UpperArm.R": (24.0, 9.0, 0.0),
-        "LowerArm.R": (-32.0, 0.0, 0.0),
-        "Hand.R": (0.0, 0.0, 0.0),
-        "UpperLeg.L": (-7.0, 0.0, 3.0),
-        "LowerLeg.L": (18.0, 0.0, 0.0),
-        "Foot.L": (-9.0, 0.0, 0.0),
-        "Toe.L": (4.0, 0.0, 0.0),
-        "UpperLeg.R": (-28.0, 0.0, -3.0),
-        "LowerLeg.R": (26.0, 0.0, 0.0),
-        "Foot.R": (2.0, 0.0, 10.0),
-        "Toe.R": (-4.0, 0.0, 0.0),
-    }
+    spine_rx_k = [(0.0, 4.0), (0.23, 5.0), (0.46, 6.0), (0.69, 5.0), (1.0, 4.0)]
+    spine_rz_k = [(0.0, 0.0), (0.23, 3.8), (0.46, -3.2), (0.69, -2.2), (1.0, 0.0)]
+    chest_rx_k = [(0.0, 3.5), (0.23, 5.0), (0.46, 5.5), (0.69, 4.5), (1.0, 3.5)]
+    chest_rz_k = [(0.0, 0.0), (0.23, 4.8), (0.46, -4.0), (0.69, -2.8), (1.0, 0.0)]
 
-    # Follow-through (t = 0.18 s): brief extension after pushing the ball forward.
-    follow_pose = {
-        "Hips": (5.0, -1.0, 3.0),
-        "Spine": (5.0, 1.0, -1.0),
-        "Chest": (5.0, 1.0, -2.0),
-        "Neck": (-4.0, 0.0, 0.0),
-        "Head": (-3.0, 0.0, 0.0),
-        "Shoulder.L": (0.0, 0.0, -4.0),
-        "UpperArm.L": (-20.0, -7.0, 0.0),
-        "LowerArm.L": (-36.0, 0.0, 0.0),
-        "Hand.L": (0.0, 0.0, 0.0),
-        "Shoulder.R": (0.0, 0.0, 4.0),
-        "UpperArm.R": (16.0, 7.0, 0.0),
-        "LowerArm.R": (-28.0, 0.0, 0.0),
-        "Hand.R": (0.0, 0.0, 0.0),
-        "UpperLeg.L": (-9.0, 0.0, 2.0),
-        "LowerLeg.L": (18.0, 0.0, 0.0),
-        "Foot.L": (-7.0, 0.0, 0.0),
-        "Toe.L": (3.0, 0.0, 0.0),
-        "UpperLeg.R": (-32.0, 0.0, -2.0),
-        "LowerLeg.R": (22.0, 0.0, 0.0),
-        "Foot.R": (4.0, 0.0, 6.0),
-        "Toe.R": (-4.0, 0.0, 0.0),
-    }
+    neck_rx_k = [(0.0, -3.0), (0.23, -4.0), (0.46, -5.0), (0.69, -4.0), (1.0, -3.0)]
+    head_rx_k = [(0.0, -2.5), (0.23, -3.0), (0.46, -4.0), (0.69, -3.0), (1.0, -2.5)]
 
-    keyframes = [
-        (0, Vector((0.0, 0.0, -0.020)), entry_pose),
-        (3, Vector((0.0, 0.0, -0.030)), windup_pose),
-        (6, Vector((0.0, -0.015, -0.020)), contact_pose),
-        (9, Vector((0.0, -0.010, -0.018)), follow_pose),
-        (13, Vector((0.0, 0.0, -0.020)), entry_pose),
-    ]
+    # Synchronized contralateral arm swing delta (added on top of torso-pitch compensation).
+    # Windup (R leg back) => L arm forward (-rx), R arm back (+rx), shoulders share +rz with chest.
+    # Punch  (R leg fwd)  => L arm back (+rx), R arm forward (-rx), shoulders share -rz with chest.
+    ua_l_swing_k = [(0.0, -4.0), (0.23, -18.0), (0.46, 12.0), (0.69, 8.0), (1.0, -4.0)]
+    ua_l_ry_k = [(0.0, 18.0), (0.23, 21.0), (0.46, 22.0), (0.69, 20.0), (1.0, 18.0)]
+    la_l_rx_k = [(0.0, -34.0), (0.23, -48.0), (0.46, -32.0), (0.69, -30.0), (1.0, -34.0)]
+
+    ua_r_swing_k = [(0.0, 4.0), (0.23, 15.0), (0.46, -15.0), (0.69, -10.0), (1.0, 4.0)]
+    ua_r_ry_k = [(0.0, -18.0), (0.23, -21.0), (0.46, -22.0), (0.69, -20.0), (1.0, -18.0)]
+    la_r_rx_k = [(0.0, -32.0), (0.23, -28.0), (0.46, -46.0), (0.69, -40.0), (1.0, -32.0)]
+
+    # Delayed wrist/hand follow-through curves.
+    hand_l_rx_k = [(0.0, -4.0), (0.31, -10.0), (0.56, 3.0), (0.78, 1.0), (1.0, -4.0)]
+    hand_r_rx_k = [(0.0, -4.0), (0.31, 2.0), (0.56, -10.0), (0.78, -7.0), (1.0, -4.0)]
+
+    l_hip_rx_k = [(0.0, -10.0), (0.23, -12.0), (0.46, -8.0), (0.69, -9.0), (1.0, -10.0)]
+    l_knee_rx_k = [(0.0, 18.0), (0.23, 22.0), (0.46, 18.0), (0.69, 18.0), (1.0, 18.0)]
+    l_foot_rx_k = [(0.0, -6.0), (0.23, -8.0), (0.46, -9.0), (0.69, -7.0), (1.0, -6.0)]
+    l_toe_rx_k = [(0.0, 2.0), (0.23, 3.0), (0.46, 4.0), (0.69, 3.0), (1.0, 2.0)]
+
+    r_hip_rx_k = [(0.0, -2.0), (0.23, 12.0), (0.46, -28.0), (0.69, -32.0), (1.0, -2.0)]
+    r_knee_rx_k = [(0.0, 16.0), (0.23, 38.0), (0.46, 26.0), (0.69, 20.0), (1.0, 16.0)]
+    r_foot_rx_k = [(0.0, -6.0), (0.23, 8.0), (0.46, 2.0), (0.69, 4.0), (1.0, -6.0)]
+    r_foot_rz_k = [(0.0, 0.0), (0.23, 4.0), (0.46, 10.0), (0.69, 6.0), (1.0, 0.0)]
+    r_toe_rx_k = [(0.0, 2.0), (0.23, -6.0), (0.46, -4.0), (0.69, -4.0), (1.0, 2.0)]
 
     prev_quats: dict[str, object] = {}
-    for frame, hips_off, pose in keyframes:
+    for frame in range(FRAME_START, FRAME_END + 1):
+        t = (frame - FRAME_START) / float(FRAME_END - FRAME_START)
+        hrx = _eval_keys(hips_rx_k, t)
+        srx = _eval_keys(spine_rx_k, t)
+        crx = _eval_keys(chest_rx_k, t)
+        srz = _eval_keys(spine_rz_k, t)
+        crz = _eval_keys(chest_rz_k, t)
+        torso_lean_rx = hrx + srx + crx
+        arm_comp = -0.85 * torso_lean_rx
+        sh_rz = 0.40 * crz
+
+        hips_off = Vector((_eval_keys(hips_x_k, t), _eval_keys(hips_y_k, t), _eval_keys(hips_z_k, t)))
+        pose = {
+            "Hips": (hrx, _eval_keys(hips_ry_k, t), _eval_keys(hips_yaw_k, t)),
+            "Spine": (srx, 0.25 * _eval_keys(hips_ry_k, t), srz),
+            "Chest": (crx, 0.20 * _eval_keys(hips_ry_k, t), crz),
+            "Neck": (_eval_keys(neck_rx_k, t), 0.0, -0.35 * crz),
+            "Head": (_eval_keys(head_rx_k, t), 0.0, -0.30 * crz),
+            "Shoulder.L": (0.0, 2.0, sh_rz),
+            "UpperArm.L": (arm_comp + _eval_keys(ua_l_swing_k, t), _eval_keys(ua_l_ry_k, t), 4.0),
+            "LowerArm.L": (_eval_keys(la_l_rx_k, t), 4.0, -6.0),
+            "Hand.L": (_eval_keys(hand_l_rx_k, t), 0.0, -2.5),
+            "Shoulder.R": (0.0, -2.0, sh_rz),
+            "UpperArm.R": (arm_comp + _eval_keys(ua_r_swing_k, t), _eval_keys(ua_r_ry_k, t), -4.0),
+            "LowerArm.R": (_eval_keys(la_r_rx_k, t), -4.0, 6.0),
+            "Hand.R": (_eval_keys(hand_r_rx_k, t), 0.0, 2.5),
+            "UpperLeg.L": (_eval_keys(l_hip_rx_k, t), 1.5, 2.5),
+            "LowerLeg.L": (_eval_keys(l_knee_rx_k, t), 0.0, 0.0),
+            "Foot.L": (_eval_keys(l_foot_rx_k, t), 0.0, -2.5),
+            "Toe.L": (_eval_keys(l_toe_rx_k, t), 0.0, 0.0),
+            "UpperLeg.R": (_eval_keys(r_hip_rx_k, t), -1.5, -3.0),
+            "LowerLeg.R": (_eval_keys(r_knee_rx_k, t), 0.0, 0.0),
+            "Foot.R": (_eval_keys(r_foot_rx_k, t), 0.0, _eval_keys(r_foot_rz_k, t)),
+            "Toe.R": (_eval_keys(r_toe_rx_k, t), 0.0, 0.0),
+        }
         _apply_key_pose(arm_obj, frame, hips_off, pose, prev_quats)
 
     set_action_interpolation(action, "LINEAR")

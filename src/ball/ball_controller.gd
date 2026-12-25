@@ -71,6 +71,11 @@ var _pending_kick_ang_vel: Vector3 = Vector3.ZERO
 var _pending_kick_is_lob: bool = false
 var _pending_kick_cooldown: float = 0.28
 var _pending_kick_type: StringName = &""
+var _pending_serve: bool = false
+var _pending_serve_pos: Vector3 = Vector3.ZERO
+var _pending_serve_vel: Vector3 = Vector3.ZERO
+var _pending_serve_ang_vel: Vector3 = Vector3.ZERO
+var _pending_serve_is_lob: bool = false
 var _lob_soft_bounce_armed: bool = false
 var _lob_has_left_ground: bool = false
 var _prev_vel_y: float = 0.0
@@ -103,6 +108,7 @@ func request_reset() -> void:
 	_pending_kick_ang_vel = Vector3.ZERO
 	_pending_kick_is_lob = false
 	_pending_kick_type = &""
+	_pending_serve = false
 	_lob_soft_bounce_armed = false
 	_lob_has_left_ground = false
 	_prev_vel_y = 0.0
@@ -129,6 +135,14 @@ func request_kick(dir: Vector3, horiz_speed: float, vertical_vel: float, is_lob:
 	_pending_kick_type = kick_type if kick_type != &"" else (&"lob" if is_lob else &"kick")
 	sleeping = false
 
+func request_serve(spawn_pos: Vector3, launch_vel: Vector3, launch_ang_vel: Vector3 = Vector3.ZERO, is_lob: bool = false) -> void:
+	_pending_serve = true
+	_pending_serve_pos = spawn_pos
+	_pending_serve_vel = launch_vel
+	_pending_serve_ang_vel = launch_ang_vel
+	_pending_serve_is_lob = is_lob
+	sleeping = false
+
 func get_ball_radius() -> float:
 	return ball_radius
 
@@ -151,6 +165,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_pending_kick_ang_vel = Vector3.ZERO
 		_pending_kick_is_lob = false
 		_pending_kick_type = &""
+		_pending_serve = false
 		_lob_soft_bounce_armed = false
 		_lob_has_left_ground = false
 		_prev_vel_y = 0.0
@@ -160,6 +175,24 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		state.linear_velocity = Vector3.ZERO
 		state.angular_velocity = Vector3.ZERO
 		_grounded = true
+		reset_physics_interpolation()
+		return
+
+	if _pending_serve:
+		_pending_serve = false
+		_touch_cooldown_timer = 0.0
+		_kick_grace_timer = 0.0
+		_pending_kick = false
+		_pending_kick_type = &""
+		_lob_soft_bounce_armed = _pending_serve_is_lob
+		_lob_has_left_ground = false
+		_prev_vel_y = _pending_serve_vel.y
+		_prev_ball_pos = _pending_serve_pos
+		_has_prev_ball_pos = false
+		state.transform = Transform3D(Basis.IDENTITY, _pending_serve_pos)
+		state.linear_velocity = _pending_serve_vel
+		state.angular_velocity = _pending_serve_ang_vel
+		_grounded = _pending_serve_pos.y <= ball_radius + grounded_height_tolerance and absf(_pending_serve_vel.y) <= grounded_max_vy
 		reset_physics_interpolation()
 		return
 

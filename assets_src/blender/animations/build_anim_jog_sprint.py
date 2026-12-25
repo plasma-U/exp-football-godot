@@ -75,47 +75,56 @@ def build_jog() -> Dict[str, float]:
         ang = phase * 2.0 * math.pi
         # Contact beats at phase = 0.0 (L foot forward) and 0.5 (R foot forward).
         stride = math.cos(ang)
-        # Double-frequency vertical bounce: lowest at mid-stance (0.125, 0.625), highest at flight (0.375, 0.875).
-        bounce = -math.cos(2.0 * ang - 0.35)
+        # Double-frequency vertical bounce: lowest at mid-stance (0.35*pi, 1.35*pi), highest at push-off/flight (0.85*pi, 1.85*pi).
+        bounce = -math.sin(2.0 * ang - 0.2 * math.pi)
+        arm_phase = math.cos(ang - 0.08)
+        hand_phase = math.cos(ang - 0.55)
 
         _reset_root(arm_obj)
 
-        hips_x = 0.016 * stride
+        hips_x = 0.016 * math.sin(ang)
         hips_y = 0.0
         hips_z = -0.056 + 0.032 * bounce
-        hips_yaw = 9.0 * stride
-        hips_roll = -3.8 * stride
+        # +Z moves Left (+X) backward and Right (-X) forward.
+        hips_rx = 7.5 + 1.5 * bounce
+        hips_yaw = -8.0 * stride
+        hips_roll = -3.6 * math.sin(ang)
+        spine_rx = 5.0 + 1.0 * bounce
+        chest_rx = 4.5
+        torso_lean_rx = hips_rx + spine_rx + chest_rx
 
-        # Moderate forward athletic lean (~16 deg combined) with balanced torso twist.
-        rot("Hips", rx=7.5 + 1.5 * bounce, ry=hips_roll, rz=hips_yaw)
-        rot("Spine", rx=5.0 + 1.0 * bounce, ry=1.5 * stride, rz=-5.2 * stride)
-        rot("Chest", rx=4.5, ry=1.2 * stride, rz=-6.2 * stride)
-        rot("Neck", rx=-6.5, ry=-0.8 * stride, rz=3.0 * stride)
-        rot("Head", rx=-7.5, ry=-0.6 * stride, rz=3.0 * stride)
+        # Moderate forward athletic lean (~17 deg combined) with proper counter-rotation.
+        rot("Hips", rx=hips_rx, ry=hips_roll, rz=hips_yaw)
+        rot("Spine", rx=spine_rx, ry=1.4 * math.sin(ang), rz=5.5 * stride)
+        rot("Chest", rx=chest_rx, ry=1.1 * math.sin(ang), rz=7.0 * stride)
+        rot("Neck", rx=-6.5, ry=-0.7 * math.sin(ang), rz=-2.2 * stride)
+        rot("Head", rx=-7.5, ry=-0.5 * math.sin(ang), rz=-2.3 * stride)
 
-        # Relaxed elbow bend with balanced contralateral arm swing:
+        # Natural contralateral arm drive: elbows sweep behind torso and hands stay in a tucked corridor.
         # stride > 0 (L leg forward) => R arm forward (-X), L arm back (+X).
-        rot("Shoulder.L", rx=1.4 * stride, ry=2.0, rz=-2.6 * stride)
-        rot("UpperArm.L", rx=-6.0 + 19.0 * stride, ry=14.0, rz=6.0)
-        rot("LowerArm.L", rx=-64.0 - 9.0 * max(0.0, -stride), ry=4.0, rz=-6.0)
-        rot("Hand.L", rx=-8.0, ry=0.0, rz=0.0)
+        arm_comp = -0.45 * torso_lean_rx + 8.5
+        rot("Shoulder.L", rx=1.4 * arm_phase, ry=2.2, rz=2.5 * arm_phase)
+        rot("UpperArm.L", rx=arm_comp + 19.5 * arm_phase, ry=23.5, rz=4.5)
+        rot("LowerArm.L", rx=-63.0 + 19.0 * arm_phase, ry=6.5, rz=-12.0 + 4.0 * arm_phase)
+        rot("Hand.L", rx=-6.0 + 6.5 * hand_phase, ry=0.0, rz=-3.0 + 3.0 * hand_phase)
 
-        rot("Shoulder.R", rx=-1.4 * stride, ry=-2.0, rz=-2.6 * stride)
-        rot("UpperArm.R", rx=-6.0 - 19.0 * stride, ry=-14.0, rz=-6.0)
-        rot("LowerArm.R", rx=-64.0 - 9.0 * max(0.0, stride), ry=-4.0, rz=6.0)
-        rot("Hand.R", rx=-8.0, ry=0.0, rz=0.0)
+        rot("Shoulder.R", rx=-1.4 * arm_phase, ry=-2.2, rz=2.5 * arm_phase)
+        rot("UpperArm.R", rx=arm_comp - 19.5 * arm_phase, ry=-23.5, rz=-4.5)
+        rot("LowerArm.R", rx=-63.0 - 19.0 * arm_phase, ry=-6.5, rz=12.0 + 4.0 * arm_phase)
+        rot("Hand.R", rx=-6.0 - 6.5 * hand_phase, ry=0.0, rz=3.0 - 3.0 * hand_phase)
 
-        for side, s in (("L", stride), ("R", -stride)):
+        # Corrected gait cycle: swing peaks at a = 3*pi/2 (driving forward), stance peaks at a = pi/2.
+        for side, a in (("L", ang), ("R", ang + math.pi)):
             sign_x = 1.0 if side == "L" else -1.0
-            swing_wave = math.sin(ang) if side == "L" else -math.sin(ang)
-            lift = max(0.0, swing_wave)
+            s = math.cos(a)
+            swing = max(0.0, -math.sin(a))
+            stance = max(0.0, math.sin(a))
             trail = max(0.0, -s)
 
-            hip_pitch = -4.0 - 32.0 * s - 8.0 * lift  # negative = forward (-Y)
-            knee_flex = 16.0 + 54.0 * lift + 24.0 * trail  # strictly positive = backward bend (+Y)
-            # Foot dorsiflexion on forward swing/contact, plantarflexion on toe-off.
-            foot_neutral = -(hip_pitch + knee_flex)
-            foot_pitch = foot_neutral * (1.0 - 0.50 * trail - 0.35 * lift) + (22.0 * trail - 10.0 * lift) * 0.45
+            hip_pitch = -6.0 - 30.0 * s - 8.0 * swing  # negative = forward (-Y)
+            knee_flex = 16.0 + 62.0 * swing + 14.0 * stance  # peak ~78 deg swing, ~30 deg stance, ~16 deg toe-off
+            foot_neutral = -(hips_rx + hip_pitch + knee_flex)
+            foot_pitch = foot_neutral * (1.0 - 0.60 * swing - 0.50 * trail) + (24.0 * trail - 12.0 * swing) * 0.55
             toe_pitch = -18.0 * trail
 
             rot(f"UpperLeg.{side}", rx=hip_pitch, ry=1.5 * sign_x, rz=2.0 * sign_x)
@@ -164,45 +173,54 @@ def build_sprint() -> Dict[str, float]:
         phase = (f - frame_start) / float(frame_end - frame_start)
         ang = phase * 2.0 * math.pi
         stride = math.cos(ang)
-        bounce = -math.cos(2.0 * ang - 0.40)
+        bounce = -math.sin(2.0 * ang - 0.2 * math.pi)
+        arm_phase = math.cos(ang - 0.08)
+        hand_phase = math.cos(ang - 0.55)
 
         _reset_root(arm_obj)
 
-        hips_x = 0.020 * stride
+        hips_x = 0.016 * math.sin(ang)
         hips_y = 0.0
         hips_z = -0.058 + 0.042 * bounce
-        hips_yaw = 14.0 * stride
-        hips_roll = -5.0 * stride
+        # +Z moves Left (+X) backward and Right (-X) forward.
+        hips_rx = 11.0 + 2.0 * bounce
+        hips_yaw = -13.0 * stride
+        hips_roll = -4.8 * math.sin(ang)
+        spine_rx = 8.0 + 1.5 * bounce
+        chest_rx = 7.0
+        torso_lean_rx = hips_rx + spine_rx + chest_rx
 
-        # Pronounced forward sprint lean (~26 deg combined).
-        rot("Hips", rx=11.0 + 2.0 * bounce, ry=hips_roll, rz=hips_yaw)
-        rot("Spine", rx=8.0 + 1.5 * bounce, ry=2.0 * stride, rz=-11.0 * stride)
-        rot("Chest", rx=7.0, ry=1.5 * stride, rz=-13.0 * stride)
-        rot("Neck", rx=-10.0, ry=-1.0 * stride, rz=4.5 * stride)
-        rot("Head", rx=-11.0, ry=-0.8 * stride, rz=4.5 * stride)
+        # Pronounced forward sprint lean (~26 deg combined) with athletic counter-rotation.
+        rot("Hips", rx=hips_rx, ry=hips_roll, rz=hips_yaw)
+        rot("Spine", rx=spine_rx, ry=1.8 * math.sin(ang), rz=9.0 * stride)
+        rot("Chest", rx=chest_rx, ry=1.4 * math.sin(ang), rz=11.5 * stride)
+        rot("Neck", rx=-10.0, ry=-0.9 * math.sin(ang), rz=-3.7 * stride)
+        rot("Head", rx=-11.0, ry=-0.7 * math.sin(ang), rz=-3.8 * stride)
 
-        # Athletic contralateral arm drive (restrained, no flailing).
-        rot("Shoulder.L", rx=3.0 * stride, ry=2.5, rz=-5.2 * stride)
-        rot("UpperArm.L", rx=-10.0 + 36.0 * stride, ry=12.0, rz=5.0)
-        rot("LowerArm.L", rx=-82.0 - 12.0 * max(0.0, -stride), ry=5.0, rz=-8.0)
-        rot("Hand.L", rx=-10.0, ry=0.0, rz=0.0)
+        # Athletic sprint arm drive: deep elbow backswing, tight forward fold, tucked hand corridor.
+        arm_comp = -0.45 * torso_lean_rx + 15.0
+        rot("Shoulder.L", rx=2.6 * arm_phase, ry=2.5, rz=4.5 * arm_phase)
+        rot("UpperArm.L", rx=arm_comp + 36.0 * arm_phase, ry=22.5, rz=4.0)
+        rot("LowerArm.L", rx=-75.0 + 23.0 * arm_phase, ry=7.0, rz=-15.5 + 8.0 * arm_phase)
+        rot("Hand.L", rx=-8.0 + 8.0 * hand_phase, ry=0.0, rz=-4.0 + 3.5 * hand_phase)
 
-        rot("Shoulder.R", rx=-3.0 * stride, ry=-2.5, rz=-5.2 * stride)
-        rot("UpperArm.R", rx=-10.0 - 36.0 * stride, ry=-12.0, rz=-5.0)
-        rot("LowerArm.R", rx=-82.0 - 12.0 * max(0.0, stride), ry=-5.0, rz=8.0)
-        rot("Hand.R", rx=-10.0, ry=0.0, rz=0.0)
+        rot("Shoulder.R", rx=-2.6 * arm_phase, ry=-2.5, rz=4.5 * arm_phase)
+        rot("UpperArm.R", rx=arm_comp - 36.0 * arm_phase, ry=-22.5, rz=-4.0)
+        rot("LowerArm.R", rx=-75.0 - 23.0 * arm_phase, ry=-7.0, rz=15.5 + 8.0 * arm_phase)
+        rot("Hand.R", rx=-8.0 - 8.0 * hand_phase, ry=0.0, rz=4.0 - 3.5 * hand_phase)
 
-        for side, s in (("L", stride), ("R", -stride)):
+        for side, a in (("L", ang), ("R", ang + math.pi)):
             sign_x = 1.0 if side == "L" else -1.0
-            swing_wave = math.sin(ang) if side == "L" else -math.sin(ang)
-            lift = max(0.0, swing_wave)
+            s = math.cos(a)
+            swing = max(0.0, -math.sin(a))
+            stance = max(0.0, math.sin(a))
             trail = max(0.0, -s)
 
-            # High-knee forward drive + explosive rear extension & heel recovery.
-            hip_pitch = -6.0 - 46.0 * s - 14.0 * lift
-            knee_flex = 18.0 + 76.0 * lift + 36.0 * trail
-            foot_neutral = -(hip_pitch + knee_flex)
-            foot_pitch = foot_neutral * (1.0 - 0.60 * trail - 0.40 * lift) + (28.0 * trail - 14.0 * lift) * 0.55
+            # High-knee forward drive + explosive rear extension & ~105 deg swing heel recovery.
+            hip_pitch = -8.0 - 44.0 * s - 14.0 * swing
+            knee_flex = 15.0 + 90.0 * swing + 15.0 * stance
+            foot_neutral = -(hips_rx + hip_pitch + knee_flex)
+            foot_pitch = foot_neutral * (1.0 - 0.65 * swing - 0.55 * trail) + (28.0 * trail - 14.0 * swing) * 0.60
             toe_pitch = -24.0 * trail
 
             rot(f"UpperLeg.{side}", rx=hip_pitch, ry=1.5 * sign_x, rz=2.0 * sign_x)

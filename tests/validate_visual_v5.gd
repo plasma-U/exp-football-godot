@@ -89,6 +89,9 @@ func _run_all() -> void:
 	_test_kick_charge_hold_scaling()
 	_test_action_priority_and_kick_routing()
 	_test_foot_ik_solver_invariants()
+	_test_mirrored_action_clips_and_routing()
+	_test_arm_sync_solver_live_coupling()
+	_test_locomotion_arm_backswing_and_corridor()
 	await _test_contact_ik_spin_bias_and_reset()
 	await _test_live_solo_gameplay_regressions()
 
@@ -266,6 +269,43 @@ func _test_arm_swing_polish_and_loop_closure() -> void:
 	_assert(float(swings_l["CloseControl"]) < float(swings_l["Jog"]) and float(swings_l["Jog"]) < float(swings_l["Sprint"]), "UpperArm.L monotonic CloseControl < Jog < Sprint")
 	_assert(float(swings_r["CloseControl"]) < float(swings_r["Jog"]) and float(swings_r["Jog"]) < float(swings_r["Sprint"]), "UpperArm.R monotonic CloseControl < Jog < Sprint")
 	_assert(float(swings_l["Jog"]) < 42.0 and float(swings_r["Jog"]) < 42.0, "Jog UpperArm swing clearly reduced below prior ~60deg")
+
+	# Confirm Hand.L/R are actively animated (> 3.0 deg P2P) in Jog and Sprint.
+	for cname in ["Jog", "Sprint"]:
+		var anim := ap.get_animation(StringName("locomotion/" + cname))
+		if anim == null:
+			continue
+		var hl := _measure_arm_swing_deg(anim, "Hand.L")
+		var hr := _measure_arm_swing_deg(anim, "Hand.R")
+		_assert(bool(hl["ok"]) and float(hl["p2p"]) > 3.0, "%s Hand.L animated P2P > 3.0 deg (got %.2f)" % [cname, float(hl["p2p"])])
+		_assert(bool(hr["ok"]) and float(hr["p2p"]) > 3.0, "%s Hand.R animated P2P > 3.0 deg (got %.2f)" % [cname, float(hr["p2p"])])
+
+	# Confirm DribbleTouch has full per-frame 50 fps keys (>= 14 keys in GLB; Godot importer may losslessly merge collinear keys on simpler tracks).
+	var dt_glb := _read_glb_json("res://assets/characters/player/animations/dribble_touch.glb")
+	var dt_glb_min_keys: int = 999999
+	if not dt_glb.is_empty():
+		var dt_anims: Array = dt_glb.get("animations", []) as Array
+		var dt_acc: Array = dt_glb.get("accessors", []) as Array
+		if not dt_anims.is_empty():
+			var dt_samplers: Array = (dt_anims[0] as Dictionary).get("samplers", []) as Array
+			for s_var: Variant in dt_samplers:
+				var s_dict: Dictionary = s_var as Dictionary
+				var acc_idx: int = int(s_dict.get("input", -1))
+				if acc_idx >= 0 and acc_idx < dt_acc.size():
+					dt_glb_min_keys = mini(dt_glb_min_keys, int((dt_acc[acc_idx] as Dictionary).get("count", 0)))
+	_assert(dt_glb_min_keys >= 14, "dribble_touch.glb has >= 14 keys on all samplers (min_keys=%d)" % dt_glb_min_keys)
+
+	var dt_anim := ap.get_animation(&"actions/DribbleTouch")
+	_assert(dt_anim != null, "actions/DribbleTouch loaded for smoothness check")
+	if dt_anim != null:
+		var rot_tracks: int = 0
+		var max_rot_keys: int = 0
+		for ti in dt_anim.get_track_count():
+			if dt_anim.track_get_type(ti) == Animation.TYPE_ROTATION_3D:
+				rot_tracks += 1
+				max_rot_keys = maxi(max_rot_keys, dt_anim.track_get_key_count(ti))
+		_assert(rot_tracks >= 21 and max_rot_keys >= 8, "DribbleTouch imported cleanly at 30fps from 50fps GLB (tracks=%d, max_keys=%d)" % [rot_tracks, max_rot_keys])
+
 	pv.queue_free()
 
 
@@ -508,6 +548,8 @@ func _test_contact_ik_spin_bias_and_reset() -> void:
 	_assert(pv.get_active_action_priority() == PlayerVisual.PRIORITY_NONE, "reset_to_start clears action priority")
 	_assert(not pv.is_kick_charge_active() and pv.get_kick_charge_blend() == 0.0, "reset_to_start zeroes KickCharge")
 	_assert(pv.get_foot_ik_weight() == 0.0 and pv.get_foot_ik_active_foot() == &"" and pv.get_foot_ik_mode() == &"", "reset_to_start clears Foot IK state")
+	_assert(pv.get_active_action_foot() == &"", "reset_to_start clears active action foot")
+	_assert(pv.get_last_arm_sync_abduction_l() == 0.0 and pv.get_last_arm_sync_abduction_r() == 0.0 and pv.get_last_arm_sync_pitch_l() == 0.0 and pv.get_last_arm_sync_pitch_r() == 0.0 and pv.get_last_chest_yaw_delta() == 0.0, "reset_to_start zeroes ArmSyncSolver state")
 	_assert(pv.get_procedural_lean() == Vector2.ZERO, "reset_to_start zeroes lean")
 	_assert(pv.get_current_locomotion_state() == &"Idle", "reset_to_start restores Idle")
 
@@ -577,3 +619,250 @@ func _test_live_solo_gameplay_regressions() -> void:
 
 	world.queue_free()
 	await process_frame
+
+
+func _sample_global_basis_dict(skel: Skeleton3D, anim: Animation, t: float) -> Dictionary:
+	var bc: int = skel.get_bone_count()
+	var order: Array[int] = []
+	var depths: Array[int] = []
+	order.resize(bc)
+	depths.resize(bc)
+	for b in bc:
+		var d: int = 0
+		var p: int = skel.get_bone_parent(b)
+		while p >= 0:
+			d += 1
+			p = skel.get_bone_parent(p)
+		depths[b] = d
+		order[b] = b
+	order.sort_custom(func(a: int, b: int) -> bool: return depths[a] < depths[b])
+
+	var rot_tracks: Dictionary = {}
+	for ti in anim.get_track_count():
+		if anim.track_get_type(ti) != Animation.TYPE_ROTATION_3D:
+			continue
+		var tp: String = String(anim.track_get_path(ti))
+		var leaf: String = tp.get_slice(":", 1) if tp.contains(":") else tp.get_file()
+		var idx: int = skel.find_bone(leaf)
+		if idx >= 0:
+			rot_tracks[idx] = ti
+
+	var globals: Array[Basis] = []
+	globals.resize(bc)
+	for b in order:
+		var p: int = skel.get_bone_parent(b)
+		var q: Quaternion = skel.get_bone_rest(b).basis.get_rotation_quaternion().normalized()
+		if rot_tracks.has(b):
+			q = anim.rotation_track_interpolate(int(rot_tracks[b]), t).normalized()
+		var local_b := Basis(q).orthonormalized()
+		globals[b] = ((globals[p] * local_b) if p >= 0 else local_b).orthonormalized()
+
+	var out: Dictionary = {}
+	for b in bc:
+		out[skel.get_bone_name(b)] = globals[b]
+	return out
+
+
+func _test_mirrored_action_clips_and_routing() -> void:
+	var pv_scene := load("res://src/visual/player_visual.tscn") as PackedScene
+	var pv := pv_scene.instantiate() as PlayerVisual
+	root.add_child(pv)
+
+	var ap := pv.get_animation_player()
+	var at := pv.get_animation_tree()
+	var skel := pv.get_skeleton()
+
+	# 1. All 5 mirrored *_L clips exist in &"actions" with LOOP_NONE.
+	for base_name in PlayerVisual.ONESHOT_ACTION_ORDER:
+		var l_key := StringName("actions/" + String(base_name) + "_L")
+		_assert(ap.has_animation(l_key), "actions library contains mirrored %s" % l_key)
+		if ap.has_animation(l_key):
+			var l_clip := ap.get_animation(l_key)
+			_assert(l_clip.loop_mode == Animation.LOOP_NONE, "%s loop_mode == LOOP_NONE" % l_key)
+
+	# 2. Live routing keeps canonical un-suffixed name while exposing foot side &'L' / &'R'.
+	pv.reset_visual()
+	pv.on_dribble_touched(Vector3(0.45, 0.20, -0.22), Vector3.RIGHT, 0.34)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() == &"DribbleTouch", "Left-foot dribble keeps canonical name DribbleTouch")
+	_assert(pv.get_active_action_foot() == &"L", "Left-foot dribble sets active_action_foot == &'L'")
+
+	pv.reset_visual()
+	pv.on_ball_received(Vector3(0.45, 0.20, -0.22), Vector3.LEFT, 4.0)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() == &"ReceiveCushion", "Left-foot receive keeps canonical name ReceiveCushion")
+	_assert(pv.get_active_action_foot() == &"L", "Left-foot receive sets active_action_foot == &'L'")
+
+	var route_cases := [
+		{"in": &"pass", "expect": &"KickPass"},
+		{"in": &"shot", "expect": &"KickShot"},
+		{"in": &"lob", "expect": &"KickLob"},
+	]
+	for rc_var: Variant in route_cases:
+		var rc: Dictionary = rc_var as Dictionary
+		pv.reset_visual()
+		pv.on_kick_executed(Vector3(0.45, 0.20, -0.22), Vector3.RIGHT, rc["in"] as StringName, Vector3(0.0, -2.5, 0.0))
+		at.advance(0.02)
+		_assert(pv.get_active_action_name() == rc["expect"], "Left-foot %s keeps canonical name %s" % [rc["in"], rc["expect"]])
+		_assert(pv.get_active_action_foot() == &"L", "Left-foot %s sets active_action_foot == &'L'" % rc["in"])
+
+	# 3. Exact sagittal mirror sanity check between KickShot and KickShot_L.
+	var ks_r := ap.get_animation(&"actions/KickShot")
+	var ks_l := ap.get_animation(&"actions/KickShot_L")
+	_assert(ks_r != null and ks_l != null, "KickShot and KickShot_L present for symmetry audit")
+	if ks_r != null and ks_l != null:
+		var m_sym := Basis(Vector3(-1.0, 0.0, 0.0), Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.0, 1.0))
+		var t_sample: float = ks_r.length * 0.45
+		var g_r: Dictionary = _sample_global_basis_dict(skel, ks_r, t_sample)
+		var g_l: Dictionary = _sample_global_basis_dict(skel, ks_l, t_sample)
+		var pairs := [
+			["UpperLeg.R", "UpperLeg.L"],
+			["LowerLeg.R", "LowerLeg.L"],
+			["UpperArm.L", "UpperArm.R"],
+			["LowerArm.L", "LowerArm.R"],
+		]
+		for pair_var: Variant in pairs:
+			var pair: Array = pair_var as Array
+			var src_name: String = String(pair[0])
+			var dst_name: String = String(pair[1])
+			var src_idx: int = skel.find_bone(src_name)
+			var dst_idx: int = skel.find_bone(dst_name)
+			var d_src: Basis = (g_r[src_name] as Basis) * skel.get_bone_global_rest(src_idx).basis.inverse()
+			var d_expected: Basis = m_sym * d_src * m_sym
+			var d_actual: Basis = (g_l[dst_name] as Basis) * skel.get_bone_global_rest(dst_idx).basis.inverse()
+			var q_err: float = d_expected.get_rotation_quaternion().angle_to(d_actual.get_rotation_quaternion())
+			_assert(q_err < 0.02, "KickShot_L %s mirrors KickShot %s (err=%.5f rad)" % [dst_name, src_name, q_err])
+			# Confirm mirrored clip is meaningfully different from un-mirrored same-side bone.
+			var same_d: Basis = (g_r[dst_name] as Basis) * skel.get_bone_global_rest(dst_idx).basis.inverse()
+			var asym_sep: float = d_actual.get_rotation_quaternion().angle_to(same_d.get_rotation_quaternion())
+			_assert(asym_sep > 0.05, "KickShot_L %s differs from un-mirrored KickShot %s (sep=%.3f rad)" % [dst_name, dst_name, asym_sep])
+
+	pv.queue_free()
+
+
+func _test_arm_sync_solver_live_coupling() -> void:
+	var pv_scene := load("res://src/visual/player_visual.tscn") as PackedScene
+	var pv := pv_scene.instantiate() as PlayerVisual
+	root.add_child(pv)
+	var at := pv.get_animation_tree()
+	var solver := pv.get_arm_sync_solver()
+	_assert(solver != null, "PlayerVisual exposes ArmSyncSolver instance")
+
+	# 1. High-ball IK (y=0.65m) produces wider abduction than low-ball IK (y=0.20m).
+	pv.reset_visual()
+	pv.on_kick_executed(Vector3(0.42, 0.20, 0.14), Vector3.RIGHT, &"pass", Vector3(0.0, 2.5, 0.0))
+	for _i in 10:
+		pv.step_ik_envelope(0.012)
+		at.advance(0.012)
+	var low_abd_l: float = pv.get_last_arm_sync_abduction_l()
+	var low_abd_r: float = pv.get_last_arm_sync_abduction_r()
+
+	pv.reset_visual()
+	pv.on_kick_executed(Vector3(0.42, 0.65, 0.14), Vector3.RIGHT, &"lob", Vector3(0.0, 2.5, 0.0))
+	for _i in 10:
+		pv.step_ik_envelope(0.012)
+		at.advance(0.012)
+	var high_abd_l: float = pv.get_last_arm_sync_abduction_l()
+	var high_abd_r: float = pv.get_last_arm_sync_abduction_r()
+	print("[ARM SYNC HIGH vs LOW] low=(%.3f, %.3f) rad | high=(%.3f, %.3f) rad" % [low_abd_l, low_abd_r, high_abd_l, high_abd_r])
+	_assert(high_abd_l > low_abd_l + 0.15, "High-ball IK abducts .L wider than low-ball (%.3f > %.3f)" % [high_abd_l, low_abd_l])
+	_assert(high_abd_r > low_abd_r + 0.15, "High-ball IK abducts .R wider than low-ball (%.3f > %.3f)" % [high_abd_r, low_abd_r])
+
+	# 2. Left-foot IK vs right-foot IK produces opposite-side arm pitch & chest yaw response.
+	pv.reset_visual()
+	pv.on_kick_executed(Vector3(0.45, 0.22, 0.14), Vector3.RIGHT, &"shot", Vector3(0.0, 2.5, 0.0))
+	for _i in 10:
+		pv.step_ik_envelope(0.012)
+		at.advance(0.012)
+	var r_pitch_l: float = pv.get_last_arm_sync_pitch_l()
+	var r_pitch_r: float = pv.get_last_arm_sync_pitch_r()
+	var r_yaw: float = pv.get_last_chest_yaw_delta()
+
+	pv.reset_visual()
+	pv.on_kick_executed(Vector3(0.45, 0.22, -0.14), Vector3.RIGHT, &"shot", Vector3(0.0, -2.5, 0.0))
+	for _i in 10:
+		pv.step_ik_envelope(0.012)
+		at.advance(0.012)
+	var l_pitch_l: float = pv.get_last_arm_sync_pitch_l()
+	var l_pitch_r: float = pv.get_last_arm_sync_pitch_r()
+	var l_yaw: float = pv.get_last_chest_yaw_delta()
+	print("[ARM SYNC L vs R] R_foot: pitch=(%.3f, %.3f) yaw=%.3f | L_foot: pitch=(%.3f, %.3f) yaw=%.3f" % [
+		r_pitch_l, r_pitch_r, r_yaw, l_pitch_l, l_pitch_r, l_yaw,
+	])
+	_assert(r_pitch_l > r_pitch_r, "Right-foot IK counter-swings .L arm back more than .R")
+	_assert(l_pitch_r > l_pitch_l, "Left-foot IK counter-swings .R arm back more than .L")
+	_assert(r_yaw * l_yaw < 0.0, "Left vs Right foot IK produces opposite chest counter-yaw (R=%.3f, L=%.3f)" % [r_yaw, l_yaw])
+
+	# 3. Sharp lateral cut produces asymmetric outside-vs-inside arm abduction.
+	pv.reset_visual()
+	pv.update_locomotion(Vector3(5.0, 0.0, 0.0), &"jog", Vector3.RIGHT, 0.016)
+	pv.update_locomotion(Vector3(5.0, 0.0, 3.0), &"jog", Vector3.RIGHT, 0.12)
+	for _i in 12:
+		pv.step_arm_sync(0.03)
+		at.advance(0.03)
+	var cut_abd_l: float = pv.get_last_arm_sync_abduction_l()
+	var cut_abd_r: float = pv.get_last_arm_sync_abduction_r()
+	print("[ARM SYNC CUT RIGHT] lean.y=%.3f rad | abd_l=%.3f rad, abd_r=%.3f rad" % [pv.get_procedural_lean().y, cut_abd_l, cut_abd_r])
+	_assert(cut_abd_l > cut_abd_r + 0.05, "Cutting right abducts outside (.L) wider than inside (.R)")
+
+	# 4. reset_visual() zeroes all ArmSyncSolver state cleanly.
+	pv.reset_visual()
+	_assert(
+		pv.get_last_arm_sync_abduction_l() == 0.0 and
+		pv.get_last_arm_sync_abduction_r() == 0.0 and
+		pv.get_last_arm_sync_pitch_l() == 0.0 and
+		pv.get_last_arm_sync_pitch_r() == 0.0 and
+		pv.get_last_chest_yaw_delta() == 0.0,
+		"reset_visual() zeroes all ArmSyncSolver outputs",
+	)
+
+	pv.queue_free()
+
+
+func _test_locomotion_arm_backswing_and_corridor() -> void:
+	var pv_scene := load("res://src/visual/player_visual.tscn") as PackedScene
+	var pv := pv_scene.instantiate() as PlayerVisual
+	root.add_child(pv)
+	var skel := pv.get_skeleton()
+	var ap := pv.get_animation_player()
+	var at := pv.get_animation_tree()
+
+	var hips_idx: int = skel.find_bone("Hips")
+	var el_l_idx: int = skel.find_bone("LowerArm.L")
+	var el_r_idx: int = skel.find_bone("LowerArm.R")
+	var ha_l_idx: int = skel.find_bone("Hand.L")
+	var ha_r_idx: int = skel.find_bone("Hand.R")
+
+	for spec_var: Variant in [
+		{"name": "Jog", "dur": 0.68, "max_elbow_req": -0.06},
+		{"name": "Sprint", "dur": 0.46, "max_elbow_req": -0.06},
+	]:
+		var spec: Dictionary = spec_var as Dictionary
+		var cname: String = String(spec["name"])
+		var anim := ap.get_animation(StringName("locomotion/" + cname))
+		_assert(anim != null, "locomotion/%s present for backswing audit" % cname)
+		if anim == null:
+			continue
+		at.active = false
+		var min_elbow_x: float = 999.0
+		var max_hand_z: float = 0.0
+		var steps: int = 34
+		for i in steps + 1:
+			var t: float = (float(i) / float(steps)) * anim.length
+			ap.play(StringName("locomotion/" + cname))
+			ap.seek(t, true)
+			ap.pause()
+			var hips_local: Vector3 = pv.to_local(skel.global_transform * skel.get_bone_global_pose(hips_idx).origin)
+			for el_idx in [el_l_idx, el_r_idx]:
+				var el_local: Vector3 = pv.to_local(skel.global_transform * skel.get_bone_global_pose(el_idx).origin)
+				min_elbow_x = minf(min_elbow_x, el_local.x - hips_local.x)
+			for ha_idx in [ha_l_idx, ha_r_idx]:
+				var ha_local: Vector3 = pv.to_local(skel.global_transform * skel.get_bone_global_pose(ha_idx).origin)
+				max_hand_z = maxf(max_hand_z, absf(ha_local.z))
+		ap.stop()
+		at.active = true
+		print("[CORRIDOR GODOT] %s min_elbow_x=%.3fm | max|hand.z|=%.3fm" % [cname, min_elbow_x, max_hand_z])
+		_assert(min_elbow_x < float(spec["max_elbow_req"]), "%s elbow sweeps behind torso (min_elbow_x=%.3f < %.2f)" % [cname, min_elbow_x, float(spec["max_elbow_req"])])
+		_assert(max_hand_z < 0.33, "%s hand stays inside athletic corridor (max|hand.z|=%.3f < 0.33)" % [cname, max_hand_z])
+
+	pv.queue_free()

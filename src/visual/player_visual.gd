@@ -140,6 +140,7 @@ var _kick_charge_base_length: float = 0.40
 var _last_dribble_touch_scale: float = 1.0
 
 var _active_action_name: StringName = &""
+var _active_action_foot: StringName = &""
 var _active_action_priority: int = PRIORITY_NONE
 var _action_fire_pending: bool = false
 var _kick_charge_active: bool = false
@@ -148,12 +149,14 @@ var _kick_charge_blend: float = 0.0
 
 var _prev_velocity: Vector3 = Vector3.ZERO
 var _has_prev_velocity: bool = false
+var _last_speed_ratio: float = 0.0
 var _lean_rad: Vector2 = Vector2.ZERO       # x = pitch (+fwd), y = roll (+right)
 var _target_lean_rad: Vector2 = Vector2.ZERO
 var _spine_bone_idx: int = -1
 var _chest_bone_idx: int = -1
 
 var _foot_ik := FootIKSolver.new()
+var _arm_sync := ArmSyncSolver.new()
 var _bound_ball: Node = null
 var _ball_radius: float = DEFAULT_BALL_RADIUS
 var _ik_active: bool = false
@@ -329,7 +332,12 @@ func _ensure_animation_setup() -> void:
 				_dribble_touch_base_length = maxf(0.05, action_clip.length)
 			elif action_key == String(ACTION_KICK_CHARGE):
 				_kick_charge_base_length = maxf(0.05, action_clip.length)
-			actions_lib.add_animation(StringName(action_key), action_clip)
+			var action_sn := StringName(action_key)
+			actions_lib.add_animation(action_sn, action_clip)
+			if ONESHOT_ACTION_ORDER.has(action_sn):
+				var mirrored_clip := _create_mirrored_clip(action_clip, skel_rel)
+				if mirrored_clip != null:
+					actions_lib.add_animation(StringName(action_key + "_L"), mirrored_clip)
 	if _anim_player.has_animation_library(ACTIONS_LIB_NAME):
 		_anim_player.remove_animation_library(ACTIONS_LIB_NAME)
 	_anim_player.add_animation_library(ACTIONS_LIB_NAME, actions_lib)
@@ -355,6 +363,7 @@ func _ensure_animation_setup() -> void:
 	_last_time_scale = 1.0
 	_last_dribble_touch_scale = 1.0
 	_active_action_name = &""
+	_active_action_foot = &""
 	_active_action_priority = PRIORITY_NONE
 	_action_fire_pending = false
 	_kick_charge_active = false
@@ -410,6 +419,184 @@ func _load_and_remap_clip(res_path: String, skel_rel: String, loop_mode: Animati
 	return dst
 
 
+func _mirror_bone_name(bone_name: String) -> String:
+	if bone_name.ends_with(".L"):
+		return bone_name.substr(0, bone_name.length() - 2) + ".R"
+	if bone_name.ends_with(".R"):
+		return bone_name.substr(0, bone_name.length() - 2) + ".L"
+	return bone_name
+
+
+func _create_mirrored_clip(src_anim: Animation, skel_rel: String) -> Animation:
+	if _skeleton == null or src_anim == null:
+		return null
+	var bone_count: int = _skeleton.get_bone_count()
+	if bone_count <= 0:
+		return null
+
+	# Reflection across the glTF sagittal YZ plane (+X <-> -X).
+	var m_sym := Basis(Vector3(-1.0, 0.0, 0.0), Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.0, 1.0))
+
+	var rest_local: Array[Transform3D] = []
+	var rest_global: Array[Transform3D] = []
+	var parent_indices: Array[int] = []
+	var paired_src: Array[int] = []
+	rest_local.resize(bone_count)
+	rest_global.resize(bone_count)
+	parent_indices.resize(bone_count)
+	paired_src.resize(bone_count)
+	for b in bone_count:
+		rest_local[b] = _skeleton.get_bone_rest(b)
+		rest_global[b] = _skeleton.get_bone_global_rest(b)
+		parent_indices[b] = _skeleton.get_bone_parent(b)
+		var m_name: String = _mirror_bone_name(_skeleton.get_bone_name(b))
+		var m_idx: int = _skeleton.find_bone(m_name)
+		paired_src[b] = m_idx if m_idx >= 0 else b
+
+	# Compute topological order (parent before child) for exact forward kinematics.
+	var bone_depth: Array[int] = []
+	bone_depth.resize(bone_count)
+	var bone_order: Array[int] = []
+	bone_order.resize(bone_count)
+	for b in bone_count:
+		var d: int = 0
+		var p: int = parent_indices[b]
+		while p >= 0:
+			d += 1
+			p = parent_indices[p]
+		bone_depth[b] = d
+		bone_order[b] = b
+	bone_order.sort_custom(func(a: int, b: int) -> bool: return bone_depth[a] < bone_depth[b])
+
+	var rot_tracks: Dictionary = {}
+	var pos_tracks: Dictionary = {}
+	var scale_tracks: Dictionary = {}
+	var key_times: Array[float] = []
+	for ti in src_anim.get_track_count():
+		var ttype: Animation.TrackType = src_anim.track_get_type(ti)
+		var tp: String = String(src_anim.track_get_path(ti))
+		var bone_name: String = tp.get_slice(":", 1) if tp.contains(":") else tp.get_file()
+		var b_idx: int = _skeleton.find_bone(bone_name)
+		if b_idx < 0:
+			continue
+		if ttype == Animation.TYPE_ROTATION_3D:
+			rot_tracks[b_idx] = ti
+		elif ttype == Animation.TYPE_POSITION_3D:
+			pos_tracks[b_idx] = ti
+		elif ttype == Animation.TYPE_SCALE_3D:
+			scale_tracks[b_idx] = ti
+		for ki in src_anim.track_get_key_count(ti):
+			key_times.append(src_anim.track_get_key_time(ti, ki))
+	key_times.sort()
+	var unique_times: Array[float] = []
+	for kt in key_times:
+		if unique_times.is_empty() or absf(kt - unique_times[unique_times.size() - 1]) > 0.00001:
+			unique_times.append(kt)
+	if unique_times.is_empty():
+		unique_times.append(0.0)
+
+	var dst := Animation.new()
+	dst.length = src_anim.length
+	dst.loop_mode = Animation.LOOP_NONE
+	dst.step = src_anim.step
+
+	var dst_rot_tracks: Dictionary = {}
+	var dst_pos_tracks: Dictionary = {}
+	var dst_scale_tracks: Dictionary = {}
+	for b in bone_order:
+		var sb: int = paired_src[b]
+		var track_path := NodePath(skel_rel + ":" + _skeleton.get_bone_name(b))
+		if rot_tracks.has(sb):
+			var ri: int = dst.add_track(Animation.TYPE_ROTATION_3D)
+			dst.track_set_path(ri, track_path)
+			dst.track_set_interpolation_type(ri, src_anim.track_get_interpolation_type(int(rot_tracks[sb])))
+			dst_rot_tracks[b] = ri
+		if pos_tracks.has(sb):
+			var pi: int = dst.add_track(Animation.TYPE_POSITION_3D)
+			dst.track_set_path(pi, track_path)
+			dst.track_set_interpolation_type(pi, src_anim.track_get_interpolation_type(int(pos_tracks[sb])))
+			dst_pos_tracks[b] = pi
+		if scale_tracks.has(sb):
+			var si: int = dst.add_track(Animation.TYPE_SCALE_3D)
+			dst.track_set_path(si, track_path)
+			dst.track_set_interpolation_type(si, src_anim.track_get_interpolation_type(int(scale_tracks[sb])))
+			dst_scale_tracks[b] = si
+
+	var pose_rot_src: Array[Quaternion] = []
+	var pose_pos_src: Array[Vector3] = []
+	var g_src: Array[Transform3D] = []
+	var g_dst: Array[Transform3D] = []
+	var prev_q: Array[Quaternion] = []
+	var has_prev_q: Array[bool] = []
+	pose_rot_src.resize(bone_count)
+	pose_pos_src.resize(bone_count)
+	g_src.resize(bone_count)
+	g_dst.resize(bone_count)
+	prev_q.resize(bone_count)
+	has_prev_q.resize(bone_count)
+	has_prev_q.fill(false)
+
+	for t in unique_times:
+		for b in bone_order:
+			var p: int = parent_indices[b]
+			var q_src: Quaternion = rest_local[b].basis.get_rotation_quaternion().normalized()
+			if rot_tracks.has(b):
+				q_src = src_anim.rotation_track_interpolate(int(rot_tracks[b]), t).normalized()
+			var p_src: Vector3 = rest_local[b].origin
+			if pos_tracks.has(b):
+				p_src = src_anim.position_track_interpolate(int(pos_tracks[b]), t)
+			pose_rot_src[b] = q_src
+			pose_pos_src[b] = p_src
+
+			if p >= 0:
+				g_src[b] = Transform3D(
+					(g_src[p].basis * Basis(q_src)).orthonormalized(),
+					g_src[p] * p_src,
+				)
+			else:
+				g_src[b] = Transform3D(Basis(q_src).orthonormalized(), p_src)
+
+		for b in bone_order:
+			var p: int = parent_indices[b]
+			var sb: int = paired_src[b]
+			var d_world_src: Basis = g_src[sb].basis * rest_global[sb].basis.inverse()
+			var d_world_dst: Basis = m_sym * d_world_src * m_sym
+			var dst_global_basis: Basis = (d_world_dst * rest_global[b].basis).orthonormalized()
+
+			var local_pos_dst: Vector3 = rest_local[b].origin
+			var dst_global_origin: Vector3 = g_dst[p] * local_pos_dst if p >= 0 else local_pos_dst
+			if pos_tracks.has(sb):
+				var delta_src: Vector3 = g_src[sb].origin - rest_global[sb].origin
+				dst_global_origin = rest_global[b].origin + Vector3(-delta_src.x, delta_src.y, delta_src.z)
+				local_pos_dst = g_dst[p].affine_inverse() * dst_global_origin if p >= 0 else dst_global_origin
+			g_dst[b] = Transform3D(dst_global_basis, dst_global_origin)
+
+			var parent_basis: Basis = g_dst[p].basis if p >= 0 else Basis.IDENTITY
+			var local_rot_dst: Quaternion = (parent_basis.inverse() * dst_global_basis).orthonormalized().get_rotation_quaternion().normalized()
+			if has_prev_q[b] and prev_q[b].dot(local_rot_dst) < 0.0:
+				local_rot_dst = -local_rot_dst
+			prev_q[b] = local_rot_dst
+			has_prev_q[b] = true
+
+			if dst_rot_tracks.has(b):
+				dst.rotation_track_insert_key(int(dst_rot_tracks[b]), t, local_rot_dst)
+			if dst_pos_tracks.has(b):
+				dst.position_track_insert_key(int(dst_pos_tracks[b]), t, local_pos_dst)
+			if dst_scale_tracks.has(b):
+				var s_val: Vector3 = src_anim.scale_track_interpolate(int(scale_tracks[sb]), t)
+				dst.scale_track_insert_key(int(dst_scale_tracks[b]), t, s_val)
+
+	return dst
+
+
+func _get_oneshot_input_names() -> Array[StringName]:
+	var names: Array[StringName] = []
+	for action_name in ONESHOT_ACTION_ORDER:
+		names.append(action_name)
+		names.append(StringName(String(action_name) + "_L"))
+	return names
+
+
 func _resolve_skeleton_bone_name(raw_name: String) -> String:
 	if _skeleton == null:
 		return ""
@@ -456,11 +643,12 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 	var charge_blend := AnimationNodeBlend2.new()
 	charge_blend.sync = false
 
+	var oneshot_inputs: Array[StringName] = _get_oneshot_input_names()
 	var action_trans := AnimationNodeTransition.new()
-	action_trans.input_count = ONESHOT_ACTION_ORDER.size()
+	action_trans.input_count = oneshot_inputs.size()
 	action_trans.xfade_time = 0.0
-	for i in ONESHOT_ACTION_ORDER.size():
-		action_trans.set_input_name(i, String(ONESHOT_ACTION_ORDER[i]))
+	for i in oneshot_inputs.size():
+		action_trans.set_input_name(i, String(oneshot_inputs[i]))
 	var action_scale := AnimationNodeTimeScale.new()
 	var action_oneshot := AnimationNodeOneShot.new()
 	action_oneshot.fadein_time = ACTION_FADE_IN
@@ -476,12 +664,12 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 	bt.add_node(&"KickChargeHold", charge_hold, Vector2(-220, 140))
 	bt.add_node(&"KickChargeBlend", charge_blend, Vector2(-20, 0))
 
-	for i in ONESHOT_ACTION_ORDER.size():
-		var action_name: StringName = ONESHOT_ACTION_ORDER[i]
+	for i in oneshot_inputs.size():
+		var action_name: StringName = oneshot_inputs[i]
 		var anim_node := AnimationNodeAnimation.new()
 		anim_node.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + String(action_name))
 		var node_name := StringName(String(action_name) + "Anim")
-		bt.add_node(node_name, anim_node, Vector2(-640, 320 + i * 110))
+		bt.add_node(node_name, anim_node, Vector2(-640, 320 + i * 90))
 
 	bt.add_node(&"ActionTransition", action_trans, Vector2(-340, 440))
 	bt.add_node(&"ActionTimeScale", action_scale, Vector2(-120, 440))
@@ -492,8 +680,8 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 	bt.connect_node(&"KickChargeHold", 0, &"KickChargeSeek")
 	bt.connect_node(&"KickChargeBlend", 0, &"TimeScale")
 	bt.connect_node(&"KickChargeBlend", 1, &"KickChargeHold")
-	for i in ONESHOT_ACTION_ORDER.size():
-		var node_name := StringName(String(ONESHOT_ACTION_ORDER[i]) + "Anim")
+	for i in oneshot_inputs.size():
+		var node_name := StringName(String(oneshot_inputs[i]) + "Anim")
 		bt.connect_node(&"ActionTransition", i, node_name)
 	bt.connect_node(&"ActionTimeScale", 0, &"ActionTransition")
 	bt.connect_node(&"ActionOneShot", 0, &"KickChargeBlend")
@@ -542,7 +730,29 @@ func _band_to_state(band: StringName) -> StringName:
 
 func _on_mixer_applied() -> void:
 	_apply_procedural_lean()
+	var pre_ik_foot_l: Vector3 = Vector3.ZERO
+	var pre_ik_foot_r: Vector3 = Vector3.ZERO
+	if _skeleton != null:
+		var fl_idx: int = _skeleton.find_bone("Foot.L")
+		var fr_idx: int = _skeleton.find_bone("Foot.R")
+		if fl_idx >= 0:
+			pre_ik_foot_l = _skeleton.get_bone_global_pose(fl_idx).origin
+		if fr_idx >= 0:
+			pre_ik_foot_r = _skeleton.get_bone_global_pose(fr_idx).origin
 	_apply_foot_ik()
+	if _skeleton != null:
+		var pre_ik_active_pos: Vector3 = pre_ik_foot_l if _ik_active_foot == FootIKSolver.SIDE_LEFT else pre_ik_foot_r
+		_arm_sync.apply_sync(_skeleton, {
+			"ik_active": _ik_active,
+			"ik_foot": _ik_active_foot,
+			"ik_weight": _ik_weight,
+			"ik_mode": _ik_mode,
+			"pre_ik_foot_pos": pre_ik_active_pos,
+			"lean_rad": _lean_rad,
+			"lateral_ratio": _lateral_ratio,
+			"speed_ratio": _last_speed_ratio,
+			"is_moving": _current_state != STATE_IDLE,
+		})
 
 
 func _apply_foot_ik() -> void:
@@ -554,6 +764,8 @@ func _apply_foot_ik() -> void:
 
 
 func _advance_ik_envelope(delta: float) -> void:
+	# Advance ArmSyncSolver temporal smoothing once per tick (both _process and step_ik_envelope route here).
+	_arm_sync.update(delta)
 	if not _ik_active:
 		_ik_weight = 0.0
 		return
@@ -635,6 +847,7 @@ func update_locomotion(
 	if speed < MIN_MOVE_SPEED:
 		_facing_travel_angle = 0.0
 		_lateral_ratio = 0.0
+		_last_speed_ratio = 0.0
 		_last_time_scale = 1.0
 		if _current_state != STATE_IDLE:
 			_current_state = STATE_IDLE
@@ -642,6 +855,7 @@ func update_locomotion(
 		_anim_tree.set(TIME_SCALE_PARAM, 1.0)
 		return
 
+	_last_speed_ratio = clampf(speed / NOMINAL_SPEED_SPRINT, 0.0, 1.0)
 	var vel_dir: Vector3 = vel / speed
 	var dot_fwd: float = vel_dir.dot(fwd)
 	var dot_right: float = vel_dir.dot(right)
@@ -674,6 +888,7 @@ func _sync_action_state() -> void:
 		_action_fire_pending = false
 	elif not _action_fire_pending and _active_action_name != &"":
 		_active_action_name = &""
+		_active_action_foot = &""
 		_active_action_priority = PRIORITY_NONE
 
 
@@ -684,16 +899,19 @@ func _can_trigger_action(priority: int) -> bool:
 	return priority >= _active_action_priority
 
 
-func _fire_action(action_name: StringName, priority: int, time_scale: float = 1.0) -> bool:
+func _fire_action(action_name: StringName, priority: int, time_scale: float = 1.0, foot_side: StringName = &"R") -> bool:
 	_ensure_animation_setup()
 	if not _anim_initialized or _anim_tree == null:
 		return false
 	if not _can_trigger_action(priority):
 		return false
+	var resolved_foot: StringName = FootIKSolver.SIDE_LEFT if foot_side == FootIKSolver.SIDE_LEFT else FootIKSolver.SIDE_RIGHT
+	var clip_request: String = String(action_name) + ("_L" if resolved_foot == FootIKSolver.SIDE_LEFT else "")
 	_active_action_name = action_name
+	_active_action_foot = resolved_foot
 	_active_action_priority = priority
 	_action_fire_pending = true
-	_anim_tree.set(ACTION_TRANS_REQ_PARAM, String(action_name))
+	_anim_tree.set(ACTION_TRANS_REQ_PARAM, clip_request)
 	_anim_tree.set(ACTION_SCALE_PARAM, clampf(time_scale, 0.25, 3.0))
 	_anim_tree.set(ACTION_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
 	return true
@@ -771,7 +989,7 @@ func _kick_type_to_action(kick_type: StringName) -> StringName:
 			return ACTION_KICK_SHOT
 
 
-func trigger_dribble_touch(touch_interval: float) -> void:
+func trigger_dribble_touch(touch_interval: float, foot_side: StringName = &"R") -> void:
 	_ensure_animation_setup()
 	if not _anim_initialized or _anim_tree == null:
 		return
@@ -779,7 +997,7 @@ func trigger_dribble_touch(touch_interval: float) -> void:
 	var target_duration: float = safe_interval * DRIBBLE_TOUCH_INTERVAL_FACTOR
 	var scale: float = clampf(_dribble_touch_base_length / maxf(0.05, target_duration), DRIBBLE_TOUCH_SCALE_MIN, DRIBBLE_TOUCH_SCALE_MAX)
 	_last_dribble_touch_scale = scale
-	_fire_action(ACTION_DRIBBLE_TOUCH, PRIORITY_DRIBBLE, scale)
+	_fire_action(ACTION_DRIBBLE_TOUCH, PRIORITY_DRIBBLE, scale, foot_side)
 
 
 func is_dribble_touch_active() -> bool:
@@ -795,7 +1013,6 @@ func on_dribble_touched(contact_world_pos: Vector3, push_dir: Vector3, touch_int
 	_ensure_animation_setup()
 	if not _can_trigger_action(PRIORITY_DRIBBLE):
 		return
-	trigger_dribble_touch(touch_interval)
 
 	var refs: Array = _get_player_pose_refs()
 	var player_pos: Vector3 = refs[0] as Vector3
@@ -806,8 +1023,10 @@ func on_dribble_touched(contact_world_pos: Vector3, push_dir: Vector3, touch_int
 	# Pull back only by small boot clearance so the boot kisses the ball shell without clipping in.
 	var target: Vector3 = contact_world_pos - flat_push * IK_BOOT_CLEARANCE
 	target.y = maxf(0.0, target.y)
+	var selected_foot: StringName = _foot_ik.select_foot_for_ball(player_pos, facing_fwd, contact_world_pos, IK_FOOT_DEADZONE)
+	_ik_active_foot = selected_foot
 	_ik_target_world = target
-	_ik_active_foot = _foot_ik.select_foot_for_ball(player_pos, facing_fwd, contact_world_pos, IK_FOOT_DEADZONE)
+	trigger_dribble_touch(touch_interval, _ik_active_foot)
 
 	var safe_interval: float = clampf(touch_interval, 0.14, 0.80)
 	var total_dur: float = safe_interval * DRIBBLE_TOUCH_INTERVAL_FACTOR
@@ -823,18 +1042,21 @@ func on_dribble_touched(contact_world_pos: Vector3, push_dir: Vector3, touch_int
 
 func on_ball_received(contact_world_pos: Vector3, out_dir: Vector3, _receive_speed: float) -> void:
 	_ensure_animation_setup()
-	if not _fire_action(ACTION_RECEIVE_CUSHION, PRIORITY_RECEIVE, 1.0):
+	if not _can_trigger_action(PRIORITY_RECEIVE):
 		return
 
 	var refs: Array = _get_player_pose_refs()
 	var player_pos: Vector3 = refs[0] as Vector3
 	var facing_fwd: Vector3 = refs[1] as Vector3
 	var flat_out: Vector3 = _resolve_flat_dir(out_dir, facing_fwd)
+	var selected_foot: StringName = _foot_ik.select_foot_for_ball(player_pos, facing_fwd, contact_world_pos, IK_FOOT_DEADZONE)
+	if not _fire_action(ACTION_RECEIVE_CUSHION, PRIORITY_RECEIVE, 1.0, selected_foot):
+		return
 
 	var target: Vector3 = contact_world_pos - flat_out * IK_BOOT_CLEARANCE
 	target.y = maxf(0.0, target.y)
 	_ik_target_world = target
-	_ik_active_foot = _foot_ik.select_foot_for_ball(player_pos, facing_fwd, contact_world_pos, IK_FOOT_DEADZONE)
+	_ik_active_foot = selected_foot
 	_ik_mode = IK_MODE_RECEIVE
 	_ik_peak_weight = IK_ACTION_PEAK_WEIGHT
 	_ik_attack_dur = IK_RECEIVE_ATTACK_DUR
@@ -848,27 +1070,31 @@ func on_ball_received(contact_world_pos: Vector3, out_dir: Vector3, _receive_spe
 func on_kick_executed(contact_world_pos: Vector3, kick_dir: Vector3, kick_type: StringName, spin_vec: Vector3) -> void:
 	_ensure_animation_setup()
 	_abort_kick_charge()
-	var action_name: StringName = _kick_type_to_action(kick_type)
-	if not _fire_action(action_name, PRIORITY_KICK, 1.0):
+	if not _can_trigger_action(PRIORITY_KICK):
 		return
+	var action_name: StringName = _kick_type_to_action(kick_type)
 
 	var refs: Array = _get_player_pose_refs()
 	var player_pos: Vector3 = refs[0] as Vector3
 	var facing_fwd: Vector3 = refs[1] as Vector3
 	var flat_kick: Vector3 = _resolve_flat_dir(kick_dir, facing_fwd)
 
+	# Spin-side foot bias: left curl (+Y spin > 1.0) -> R foot; right curl (<-1.0) -> L foot.
+	var selected_foot: StringName
+	if spin_vec.y > IK_SPIN_BIAS_THRESHOLD:
+		selected_foot = FootIKSolver.SIDE_RIGHT
+	elif spin_vec.y < -IK_SPIN_BIAS_THRESHOLD:
+		selected_foot = FootIKSolver.SIDE_LEFT
+	else:
+		selected_foot = _foot_ik.select_foot_for_ball(player_pos, facing_fwd, contact_world_pos, IK_FOOT_DEADZONE)
+
+	if not _fire_action(action_name, PRIORITY_KICK, 1.0, selected_foot):
+		return
+
 	var target: Vector3 = contact_world_pos - flat_kick * IK_KICK_BOOT_CLEARANCE
 	target.y = maxf(0.0, target.y)
 	_ik_target_world = target
-
-	# Spin-side foot bias: left curl (+Y spin > 1.0) -> R foot; right curl (<-1.0) -> L foot.
-	if spin_vec.y > IK_SPIN_BIAS_THRESHOLD:
-		_ik_active_foot = FootIKSolver.SIDE_RIGHT
-	elif spin_vec.y < -IK_SPIN_BIAS_THRESHOLD:
-		_ik_active_foot = FootIKSolver.SIDE_LEFT
-	else:
-		_ik_active_foot = _foot_ik.select_foot_for_ball(player_pos, facing_fwd, contact_world_pos, IK_FOOT_DEADZONE)
-
+	_ik_active_foot = selected_foot
 	_ik_mode = IK_MODE_KICK
 	_ik_peak_weight = IK_ACTION_PEAK_WEIGHT
 	_ik_attack_dur = IK_KICK_ATTACK_DUR
@@ -882,6 +1108,11 @@ func on_kick_executed(contact_world_pos: Vector3, kick_dir: Vector3, kick_type: 
 func get_active_action_name() -> StringName:
 	_sync_action_state()
 	return _active_action_name
+
+
+func get_active_action_foot() -> StringName:
+	_sync_action_state()
+	return _active_action_foot
 
 
 func get_active_action_priority() -> int:
@@ -914,6 +1145,34 @@ func get_foot_ik_mode() -> StringName:
 
 func step_ik_envelope(delta: float) -> void:
 	_advance_ik_envelope(delta)
+
+
+func step_arm_sync(delta: float) -> void:
+	_arm_sync.update(delta)
+
+
+func get_arm_sync_solver() -> ArmSyncSolver:
+	return _arm_sync
+
+
+func get_last_arm_sync_abduction_l() -> float:
+	return _arm_sync.get_last_abduction_l()
+
+
+func get_last_arm_sync_abduction_r() -> float:
+	return _arm_sync.get_last_abduction_r()
+
+
+func get_last_arm_sync_pitch_l() -> float:
+	return _arm_sync.get_last_pitch_l()
+
+
+func get_last_arm_sync_pitch_r() -> float:
+	return _arm_sync.get_last_pitch_r()
+
+
+func get_last_chest_yaw_delta() -> float:
+	return _arm_sync.get_last_chest_yaw_delta()
 
 
 func get_foot_ik_weight() -> float:
@@ -1010,6 +1269,7 @@ func reset_visual() -> void:
 	_last_time_scale = 1.0
 	_last_dribble_touch_scale = 1.0
 	_active_action_name = &""
+	_active_action_foot = &""
 	_active_action_priority = PRIORITY_NONE
 	_action_fire_pending = false
 	_kick_charge_active = false
@@ -1017,6 +1277,7 @@ func reset_visual() -> void:
 	_kick_charge_blend = 0.0
 	_prev_velocity = Vector3.ZERO
 	_has_prev_velocity = false
+	_last_speed_ratio = 0.0
 	_lean_rad = Vector2.ZERO
 	_target_lean_rad = Vector2.ZERO
 	_ik_active = false
@@ -1027,6 +1288,7 @@ func reset_visual() -> void:
 	_ik_active_foot = &""
 	_ik_target_world = Vector3.ZERO
 	_foot_ik.reset()
+	_arm_sync.reset()
 	if _anim_initialized and _anim_tree != null and _sm_playback != null:
 		_anim_tree.set(KICK_CHARGE_BLEND_PARAM, 0.0)
 		_anim_tree.set(KICK_CHARGE_SEEK_PARAM, 0.0)

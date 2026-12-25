@@ -380,6 +380,10 @@ def audit_pose_clip(
     max_hips_z = -999.0
     contra_samples = 0
     contra_matches = 0
+    foot_y_hist: Dict[str, List[float]] = {"L": [], "R": []}
+    knee_flex_deg_hist: Dict[str, List[float]] = {"L": [], "R": []}
+    hand_quats: Dict[str, List[Quaternion]] = {"L": [], "R": []}
+    ua_quats: Dict[str, List[Quaternion]] = {"L": [], "R": []}
 
     start_snapshot: Dict[str, Tuple[Vector, Quaternion]] = {}
     end_snapshot: Dict[str, Tuple[Vector, Quaternion]] = {}
@@ -434,6 +438,12 @@ def audit_pose_clip(
             min_knee_back_y_offset = min(min_knee_back_y_offset, knee_flex_signed)
             max_knee_back_y_offset = max(max_knee_back_y_offset, knee_flex_signed)
 
+            knee_angle_deg = math.degrees(math.asin(max(-1.0, min(1.0, knee_flex_signed))))
+            knee_flex_deg_hist[side].append(knee_angle_deg)
+            foot_y_hist[side].append(arm_obj.pose.bones[f"Foot.{side}"].head.y)
+            hand_quats[side].append(arm_obj.pose.bones[f"Hand.{side}"].rotation_quaternion.copy())
+            ua_quats[side].append(arm_obj.pose.bones[f"UpperArm.{side}"].rotation_quaternion.copy())
+
         foot_l = arm_obj.pose.bones["Foot.L"]
         foot_r = arm_obj.pose.bones["Foot.R"]
         hand_l = arm_obj.pose.bones["Hand.L"]
@@ -459,6 +469,36 @@ def audit_pose_clip(
         rot_err = 2.0 * math.acos(min(1.0, dq))
         max_loop_rot_err = max(max_loop_rot_err, rot_err)
 
+    def _quat_p2p_deg(qs: Sequence[Quaternion]) -> float:
+        max_sep = 0.0
+        for i in range(len(qs)):
+            qi = qs[i]
+            for j in range(i + 1, len(qs)):
+                dq = abs(qi.dot(qs[j]))
+                max_sep = max(max_sep, 2.0 * math.acos(min(1.0, dq)))
+        return math.degrees(max_sep)
+
+    hand_l_p2p = _quat_p2p_deg(hand_quats["L"])
+    hand_r_p2p = _quat_p2p_deg(hand_quats["R"])
+    ua_l_p2p = _quat_p2p_deg(ua_quats["L"])
+    ua_r_p2p = _quat_p2p_deg(ua_quats["R"])
+
+    # Compute mean swing-phase vs stance-phase knee flexion from sagittal foot velocity.
+    swing_knees: List[float] = []
+    stance_knees: List[float] = []
+    for side in ("L", "R"):
+        ys = foot_y_hist[side]
+        ks = knee_flex_deg_hist[side]
+        for i in range(len(ys) - 1):
+            dy = ys[i + 1] - ys[i]
+            k_mid = 0.5 * (ks[i] + ks[i + 1])
+            if dy < -0.002:
+                swing_knees.append(k_mid)
+            elif dy > 0.002:
+                stance_knees.append(k_mid)
+    mean_swing_knee = sum(swing_knees) / len(swing_knees) if swing_knees else 0.0
+    mean_stance_knee = sum(stance_knees) / len(stance_knees) if stance_knees else 0.0
+
     contra_ratio = (contra_matches / contra_samples) if contra_samples > 0 else 1.0
 
     assert max_root_pos_err <= 1e-5, f"{action_name}: Root moved {max_root_pos_err:.6f} m"
@@ -473,8 +513,15 @@ def audit_pose_clip(
         f"{action_name}: stride sweep {max_foot_lead_sweep:.4f} < {min_stride_sweep_m:.4f}"
     )
     if require_contralateral:
-        assert contra_samples > 0 and contra_ratio >= 0.85, (
+        assert contra_samples > 0 and contra_ratio >= 0.90, (
             f"{action_name}: contralateral ratio too low ({contra_matches}/{contra_samples} = {contra_ratio:.2f})"
+        )
+        assert swing_knees and stance_knees and mean_swing_knee > mean_stance_knee, (
+            f"{action_name}: inverted gait knee flexion! mean swing={mean_swing_knee:.1f}deg <= stance={mean_stance_knee:.1f}deg"
+        )
+    if action_name in ("Jog", "Sprint"):
+        assert hand_l_p2p > 3.0 and hand_r_p2p > 3.0, (
+            f"{action_name}: hands too static! P2P L={hand_l_p2p:.2f}deg, R={hand_r_p2p:.2f}deg (need > 3.0)"
         )
 
     metrics = {
@@ -483,18 +530,26 @@ def audit_pose_clip(
         "max_boot_z": max_boot_z,
         "min_knee_flex": min_knee_back_y_offset,
         "max_knee_flex": max_knee_back_y_offset,
+        "mean_swing_knee_deg": mean_swing_knee,
+        "mean_stance_knee_deg": mean_stance_knee,
         "max_foot_sweep_m": max_foot_lead_sweep,
         "max_torso_lean_deg": max_torso_lean_deg,
         "hips_bob_m": max_hips_z - min_hips_z,
         "contra_ratio": contra_ratio,
+        "ua_l_p2p_deg": ua_l_p2p,
+        "ua_r_p2p_deg": ua_r_p2p,
+        "hand_l_p2p_deg": hand_l_p2p,
+        "hand_r_p2p_deg": hand_r_p2p,
         "max_loop_loc_err": max_loop_loc_err,
         "max_loop_rot_err": max_loop_rot_err,
     }
     print(
         f"[AUDIT PASS] {action_name:<12} dur={duration_s:.2f}s | bootZ=[{min_boot_z:.4f}, {max_boot_z:.4f}]m | "
-        f"kneeFlex=[{min_knee_back_y_offset:.3f}, {max_knee_back_y_offset:.3f}] | "
+        f"kneeFlex=[{min_knee_back_y_offset:.3f}, {max_knee_back_y_offset:.3f}] "
+        f"(sw={mean_swing_knee:.1f}/st={mean_stance_knee:.1f}deg) | "
         f"sweep={max_foot_lead_sweep:.3f}m | lean={max_torso_lean_deg:.1f}deg | "
         f"bob={metrics['hips_bob_m']:.3f}m | contra={contra_ratio:.2f} | "
+        f"uaP2P=({ua_l_p2p:.1f},{ua_r_p2p:.1f})deg | handP2P=({hand_l_p2p:.1f},{hand_r_p2p:.1f})deg | "
         f"loopErr=({max_loop_loc_err:.5f}m, {max_loop_rot_err:.5f}rad)"
     )
     return metrics

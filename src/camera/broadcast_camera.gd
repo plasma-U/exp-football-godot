@@ -1,10 +1,10 @@
 extends Camera3D
 
 @export var target: Node3D
-@export var follow_offset: Vector3 = Vector3(0.0, 26.0, 38.0)
-@export var max_focus_x: float = 8.0
-@export var max_focus_z: float = 4.5
-@export var smooth_speed: float = 5.5
+@export var follow_offset: Vector3 = Vector3(0.0, 6.5, 10.5)
+@export var max_focus_x: float = 17.5
+@export var max_focus_z: float = 10.5
+@export var smooth_speed: float = 8.0
 
 var _fixed_basis: Basis
 

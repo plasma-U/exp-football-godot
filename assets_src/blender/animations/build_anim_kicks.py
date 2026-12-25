@@ -207,24 +207,33 @@ def _author_kick_clip(
         hyaw = ev("hips_yaw", t)
         hroll = ev("hips_roll", t)
         hrx = ev("hips_rx", t)
+        srx = ev("spine_rx", t)
+        crx = ev("chest_rx", t)
+        crz = ev("chest_rz", t)
         hz = ev("hips_z", t)
+        torso_lean_rx = hrx + srx + crx
+        arm_comp = -0.85 * torso_lean_rx
+        sh_rz = 0.32 * crz
+        t_hand = max(0.0, t - 0.06)
 
         rot("Hips", rx=hrx, ry=hroll, rz=hyaw)
-        rot("Spine", rx=ev("spine_rx", t), ry=ev("spine_ry", t), rz=ev("spine_rz", t))
-        rot("Chest", rx=ev("chest_rx", t), ry=ev("chest_ry", t), rz=ev("chest_rz", t))
-        rot("Neck", rx=ev("neck_rx", t), ry=0.0, rz=-0.35 * ev("chest_rz", t))
-        rot("Head", rx=ev("head_rx", t), ry=0.0, rz=-0.25 * ev("chest_rz", t))
+        rot("Spine", rx=srx, ry=ev("spine_ry", t), rz=ev("spine_rz", t))
+        rot("Chest", rx=crx, ry=ev("chest_ry", t), rz=crz)
+        rot("Neck", rx=ev("neck_rx", t), ry=0.0, rz=-0.35 * crz)
+        rot("Head", rx=ev("head_rx", t), ry=0.0, rz=-0.25 * crz)
 
-        # Restrained athletic counterbalance arms.
-        rot("Shoulder.L", rx=ev("sh_l_rx", t), ry=2.5, rz=ev("sh_l_rz", t))
-        rot("UpperArm.L", rx=ev("ua_l_rx", t), ry=ev("ua_l_ry", t), rz=6.0)
+        # Restrained athletic counterbalance arms compensated for torso pitch lean, with shared shoulder protraction & wrist lag.
+        ua_l_dyn = ev("ua_l_rx", t_hand)
+        ua_r_dyn = ev("ua_r_rx", t_hand)
+        rot("Shoulder.L", rx=ev("sh_l_rx", t), ry=2.5, rz=sh_rz)
+        rot("UpperArm.L", rx=arm_comp + ev("ua_l_rx", t), ry=ev("ua_l_ry", t), rz=5.0)
         rot("LowerArm.L", rx=ev("la_l_rx", t), ry=4.0, rz=-6.0)
-        rot("Hand.L", rx=-4.0, ry=0.0, rz=0.0)
+        rot("Hand.L", rx=-4.0 + 0.30 * ua_l_dyn, ry=0.0, rz=-2.5 + 0.12 * ua_l_dyn)
 
-        rot("Shoulder.R", rx=ev("sh_r_rx", t), ry=-2.5, rz=ev("sh_r_rz", t))
-        rot("UpperArm.R", rx=ev("ua_r_rx", t), ry=ev("ua_r_ry", t), rz=-6.0)
+        rot("Shoulder.R", rx=ev("sh_r_rx", t), ry=-2.5, rz=sh_rz)
+        rot("UpperArm.R", rx=arm_comp + ev("ua_r_rx", t), ry=ev("ua_r_ry", t), rz=-5.0)
         rot("LowerArm.R", rx=ev("la_r_rx", t), ry=-4.0, rz=6.0)
-        rot("Hand.R", rx=-4.0, ry=0.0, rz=0.0)
+        rot("Hand.R", rx=-4.0 + 0.30 * ua_r_dyn, ry=0.0, rz=2.5 - 0.12 * ua_r_dyn)
 
         # Plant leg (.L) grounded firmly.
         lh = ev("l_hip_rx", t)
