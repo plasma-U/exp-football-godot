@@ -12,6 +12,8 @@ const MIN_LINE_LENGTH: float = 0.01
 @export var line_y: float = 0.035
 
 var aim_world_position: Vector3 = Vector3.ZERO
+var _aim_override_active: bool = false
+var _aim_override_world: Vector3 = Vector3.ZERO
 
 func _ready() -> void:
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
@@ -20,7 +22,27 @@ func _ready() -> void:
 	update_aim(get_viewport().get_mouse_position())
 
 func _process(_delta: float) -> void:
+	if _aim_override_active:
+		_apply_aim_override()
+		return
 	update_aim(get_viewport().get_mouse_position())
+
+func set_aim_override(world_pos: Vector3) -> void:
+	_aim_override_active = true
+	_aim_override_world = world_pos
+	_apply_aim_override()
+
+func clear_aim_override() -> void:
+	_aim_override_active = false
+
+func _apply_aim_override() -> void:
+	aim_world_position = Vector3(
+		clampf(_aim_override_world.x, -half_pitch_x, half_pitch_x),
+		0.0,
+		clampf(_aim_override_world.z, -half_pitch_z, half_pitch_z)
+	)
+	global_position = Vector3(aim_world_position.x, reticle_y, aim_world_position.z)
+	_update_aim_line()
 
 func update_aim(screen_position: Vector2) -> void:
 	if camera == null:
