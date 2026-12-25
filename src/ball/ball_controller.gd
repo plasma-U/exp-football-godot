@@ -6,6 +6,9 @@ signal kick_executed(contact_world_pos: Vector3, kick_dir: Vector3, kick_type: S
 signal actor_dribble_touched(actor: Node3D, contact_world_pos: Vector3, push_dir: Vector3, touch_interval: float)
 signal actor_ball_received(actor: Node3D, contact_world_pos: Vector3, out_dir: Vector3, receive_speed: float)
 signal actor_kick_executed(actor: Node3D, contact_world_pos: Vector3, kick_dir: Vector3, kick_type: StringName, spin_vec: Vector3)
+signal gk_ball_caught(keeper: Node3D, contact_world_pos: Vector3)
+signal gk_ball_parried(keeper: Node3D, contact_world_pos: Vector3, deflect_dir: Vector3)
+signal gk_ball_distributed(keeper: Node3D, release_world_pos: Vector3, launch_dir: Vector3, dist_type: StringName)
 
 @export var player: Node3D
 @export var west_goal_enabled: bool = false
@@ -94,6 +97,20 @@ var _pending_serve_pos: Vector3 = Vector3.ZERO
 var _pending_serve_vel: Vector3 = Vector3.ZERO
 var _pending_serve_ang_vel: Vector3 = Vector3.ZERO
 var _pending_serve_is_lob: bool = false
+var _gk_holder: Node3D = null
+var _pending_gk_catch: bool = false
+var _pending_gk_catch_keeper: Node3D = null
+var _pending_gk_release: bool = false
+var _pending_gk_release_keeper: Node3D = null
+var _pending_gk_release_pos: Vector3 = Vector3.ZERO
+var _pending_gk_release_vel: Vector3 = Vector3.ZERO
+var _pending_gk_release_ang_vel: Vector3 = Vector3.ZERO
+var _pending_gk_release_is_lob: bool = false
+var _pending_gk_release_type: StringName = &"throw"
+var _pending_gk_parry: bool = false
+var _pending_gk_parry_keeper: Node3D = null
+var _pending_gk_parry_vel: Vector3 = Vector3.ZERO
+var _pending_gk_parry_ang_vel: Vector3 = Vector3.ZERO
 var _lob_soft_bounce_armed: bool = false
 var _lob_has_left_ground: bool = false
 var _prev_vel_y: float = 0.0
@@ -146,6 +163,8 @@ func get_last_touch_age() -> float:
 	return _last_touch_age
 
 func get_possession_actor(max_dist: float = 1.6) -> Node3D:
+	if is_held_by_gk():
+		return _gk_holder
 	if is_instance_valid(_last_touch_actor) and _last_touch_age <= 1.2:
 		var last_dx: float = global_position.x - _last_touch_actor.global_position.x
 		var last_dz: float = global_position.z - _last_touch_actor.global_position.z
@@ -187,6 +206,7 @@ func request_reset() -> void:
 	_last_touch_actor = null
 	_last_touch_age = 999.0
 	_pending_serve = false
+	_clear_gk_state()
 	_lob_soft_bounce_armed = false
 	_lob_has_left_ground = false
 	_prev_vel_y = 0.0
@@ -245,6 +265,70 @@ func request_serve(spawn_pos: Vector3, launch_vel: Vector3, launch_ang_vel: Vect
 	_pending_serve_is_lob = is_lob
 	sleeping = false
 
+func is_held_by_gk() -> bool:
+	return is_instance_valid(_gk_holder)
+
+func get_gk_holder() -> Node3D:
+	return _gk_holder if is_instance_valid(_gk_holder) else null
+
+func request_gk_catch(keeper: Node3D) -> void:
+	if keeper == null or not is_instance_valid(keeper):
+		return
+	_pending_gk_catch = true
+	_pending_gk_catch_keeper = keeper
+	_pending_kick = false
+	_pending_tackle = false
+	_pending_gk_release = false
+	_pending_gk_parry = false
+	sleeping = false
+
+func request_gk_release(keeper: Node3D, release_pos: Vector3, launch_vel: Vector3, launch_ang_vel: Vector3 = Vector3.ZERO, is_lob: bool = false, dist_type: StringName = &"throw") -> void:
+	_pending_gk_release = true
+	_pending_gk_release_keeper = keeper
+	_pending_gk_release_pos = release_pos
+	_pending_gk_release_vel = launch_vel
+	_pending_gk_release_ang_vel = launch_ang_vel
+	_pending_gk_release_is_lob = is_lob
+	_pending_gk_release_type = dist_type
+	_pending_gk_catch = false
+	sleeping = false
+
+func request_gk_parry(keeper: Node3D, deflect_vel: Vector3, deflect_ang_vel: Vector3 = Vector3.ZERO) -> void:
+	_pending_gk_parry = true
+	_pending_gk_parry_keeper = keeper
+	_pending_gk_parry_vel = deflect_vel
+	_pending_gk_parry_ang_vel = deflect_ang_vel
+	_pending_gk_catch = false
+	_pending_kick = false
+	_pending_tackle = false
+	sleeping = false
+
+func _clear_gk_state() -> void:
+	_gk_holder = null
+	_pending_gk_catch = false
+	_pending_gk_catch_keeper = null
+	_pending_gk_release = false
+	_pending_gk_release_keeper = null
+	_pending_gk_release_pos = Vector3.ZERO
+	_pending_gk_release_vel = Vector3.ZERO
+	_pending_gk_release_ang_vel = Vector3.ZERO
+	_pending_gk_release_is_lob = false
+	_pending_gk_release_type = &"throw"
+	_pending_gk_parry = false
+	_pending_gk_parry_keeper = null
+	_pending_gk_parry_vel = Vector3.ZERO
+	_pending_gk_parry_ang_vel = Vector3.ZERO
+	gravity_scale = 1.0
+
+func _get_gk_hold_pos(keeper: Node3D, fallback_pos: Vector3) -> Vector3:
+	if keeper != null and is_instance_valid(keeper) and keeper.has_method("get_ball_hold_world_position"):
+		var p: Variant = keeper.call("get_ball_hold_world_position")
+		if p is Vector3:
+			return p as Vector3
+	if keeper != null and is_instance_valid(keeper):
+		return keeper.global_position + keeper.global_transform.basis.x * 0.42 + Vector3(0.0, 1.15, 0.0)
+	return fallback_pos
+
 func get_ball_radius() -> float:
 	return ball_radius
 
@@ -275,6 +359,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_last_touch_actor = null
 		_last_touch_age = 999.0
 		_pending_serve = false
+		_clear_gk_state()
 		_lob_soft_bounce_armed = false
 		_lob_has_left_ground = false
 		_prev_vel_y = 0.0
@@ -289,6 +374,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 
 	if _pending_serve:
 		_pending_serve = false
+		_clear_gk_state()
 		_touch_cooldown_timer = 0.0
 		_kick_grace_timer = 0.0
 		_pending_kick = false
@@ -311,6 +397,98 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_grounded = _pending_serve_pos.y <= ball_radius + grounded_height_tolerance and absf(_pending_serve_vel.y) <= grounded_max_vy
 		reset_physics_interpolation()
 		return
+
+	if _pending_gk_release:
+		var release_keeper: Node3D = _pending_gk_release_keeper if is_instance_valid(_pending_gk_release_keeper) else (_gk_holder if is_instance_valid(_gk_holder) else null)
+		var release_pos: Vector3 = _pending_gk_release_pos
+		var release_vel: Vector3 = _pending_gk_release_vel
+		var release_ang_vel: Vector3 = _pending_gk_release_ang_vel
+		var release_is_lob: bool = _pending_gk_release_is_lob
+		var release_type: StringName = _pending_gk_release_type
+		_pending_gk_release = false
+		_pending_gk_release_keeper = null
+		_pending_gk_catch = false
+		_pending_gk_catch_keeper = null
+		_gk_holder = null
+		gravity_scale = 1.0
+		_pending_kick = false
+		_pending_tackle = false
+		_lob_soft_bounce_armed = release_is_lob
+		_lob_has_left_ground = false
+		_touch_cooldown_timer = 0.18
+		_kick_grace_timer = 0.18
+		if release_keeper != null:
+			set_actor_touch_lockout(release_keeper, 0.25)
+		_last_touch_actor = release_keeper
+		_last_touch_age = 0.0
+		state.transform = Transform3D(Basis.IDENTITY, release_pos)
+		state.linear_velocity = release_vel
+		state.angular_velocity = release_ang_vel
+		_prev_vel_y = release_vel.y
+		_prev_ball_pos = release_pos
+		_has_prev_ball_pos = false
+		_grounded = release_pos.y <= ball_radius + grounded_height_tolerance and absf(release_vel.y) <= grounded_max_vy
+		reset_physics_interpolation()
+		var launch_dir_flat := Vector3(release_vel.x, 0.0, release_vel.z)
+		if launch_dir_flat.length_squared() > 0.0001:
+			launch_dir_flat = launch_dir_flat.normalized()
+		elif release_vel.length_squared() > 0.0001:
+			launch_dir_flat = release_vel.normalized()
+		else:
+			launch_dir_flat = Vector3.RIGHT
+		gk_ball_distributed.emit(release_keeper, release_pos, launch_dir_flat, release_type)
+		return
+
+	if _pending_gk_catch:
+		_pending_gk_catch = false
+		var catch_keeper: Node3D = _pending_gk_catch_keeper
+		_pending_gk_catch_keeper = null
+		if is_instance_valid(catch_keeper):
+			_gk_holder = catch_keeper
+			_pending_kick = false
+			_pending_tackle = false
+			_lob_soft_bounce_armed = false
+			_lob_has_left_ground = false
+			gravity_scale = 0.0
+			var catch_hold_pos: Vector3 = _get_gk_hold_pos(_gk_holder, state.transform.origin)
+			_last_touch_actor = _gk_holder
+			_last_touch_age = 0.0
+			state.transform = Transform3D(state.transform.basis, catch_hold_pos)
+			state.linear_velocity = Vector3.ZERO
+			state.angular_velocity = Vector3.ZERO
+			_prev_vel_y = 0.0
+			_prev_ball_pos = catch_hold_pos
+			_has_prev_ball_pos = true
+			_grounded = false
+			reset_physics_interpolation()
+			gk_ball_caught.emit(_gk_holder, catch_hold_pos)
+			return
+
+	if is_instance_valid(_gk_holder):
+		var hold_dt: float = state.step
+		_last_touch_age += hold_dt
+		if not _actor_lockout_timers.is_empty():
+			var expired_hold_ids: Array = []
+			for actor_id: Variant in _actor_lockout_timers:
+				var remaining_hold: float = float(_actor_lockout_timers[actor_id]) - hold_dt
+				if remaining_hold <= 0.0:
+					expired_hold_ids.append(actor_id)
+				else:
+					_actor_lockout_timers[actor_id] = remaining_hold
+			for expired_hold_id: Variant in expired_hold_ids:
+				_actor_lockout_timers.erase(expired_hold_id)
+		var hold_pos: Vector3 = _get_gk_hold_pos(_gk_holder, state.transform.origin)
+		state.transform = Transform3D(state.transform.basis, hold_pos)
+		state.linear_velocity = Vector3.ZERO
+		state.angular_velocity = Vector3.ZERO
+		gravity_scale = 0.0
+		_prev_vel_y = 0.0
+		_prev_ball_pos = hold_pos
+		_has_prev_ball_pos = true
+		_grounded = false
+		return
+	elif _gk_holder != null:
+		_clear_gk_state()
 
 	var pos: Vector3 = state.transform.origin
 	var vel: Vector3 = state.linear_velocity
@@ -524,6 +702,31 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			kick_executed.emit(tackle_contact_pos, tackle_dir_flat, &"tackle", ang_vel)
 		_pending_tackle_actor = null
 		_pending_tackle_victim = null
+
+	if _pending_gk_parry:
+		_pending_gk_parry = false
+		var parry_keeper: Node3D = _pending_gk_parry_keeper if is_instance_valid(_pending_gk_parry_keeper) else null
+		_pending_gk_parry_keeper = null
+		vel = _pending_gk_parry_vel
+		ang_vel = _pending_gk_parry_ang_vel
+		_lob_soft_bounce_armed = false
+		_lob_has_left_ground = false
+		_touch_cooldown_timer = 0.16
+		_kick_grace_timer = 0.16
+		gravity_scale = 1.0
+		_grounded = pos.y <= ball_radius + grounded_height_tolerance and absf(vel.y) <= grounded_max_vy
+		if parry_keeper != null:
+			set_actor_touch_lockout(parry_keeper, 0.22)
+		_last_touch_actor = parry_keeper
+		_last_touch_age = 0.0
+		var deflect_dir := Vector3(vel.x, 0.0, vel.z)
+		if deflect_dir.length_squared() > 0.0001:
+			deflect_dir = deflect_dir.normalized()
+		elif vel.length_squared() > 0.0001:
+			deflect_dir = vel.normalized()
+		else:
+			deflect_dir = Vector3.RIGHT
+		gk_ball_parried.emit(parry_keeper, pos, deflect_dir)
 
 	var actors: Array[CharacterBody3D] = _collect_actors()
 

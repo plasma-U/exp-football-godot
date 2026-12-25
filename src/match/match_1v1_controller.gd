@@ -5,6 +5,8 @@ enum MatchState { PLAYING, GOAL_PAUSE }
 
 @export var player_path: NodePath
 @export var opponent_path: NodePath
+@export var home_gk_path: NodePath
+@export var away_gk_path: NodePath
 @export var ball_path: NodePath
 @export var east_goal_zone_path: NodePath
 @export var west_goal_zone_path: NodePath
@@ -13,12 +15,17 @@ enum MatchState { PLAYING, GOAL_PAUSE }
 
 @export var goal_pause_duration: float = 1.4
 @export var kickoff_banner_duration: float = 1.0
+@export var save_banner_duration: float = 0.85
 @export var player_kickoff_pos: Vector3 = Vector3(-6.0, 0.0, 0.0)
 @export var opponent_kickoff_pos: Vector3 = Vector3(6.0, 0.0, 0.0)
+@export var home_gk_kickoff_pos: Vector3 = Vector3(-18.6, 0.0, 0.0)
+@export var away_gk_kickoff_pos: Vector3 = Vector3(18.6, 0.0, 0.0)
 @export var ball_kickoff_pos: Vector3 = Vector3(0.0, 0.20, 0.0)
 
 var _player: Node3D = null
 var _opponent: Node3D = null
+var _home_gk: Node3D = null
+var _away_gk: Node3D = null
 var _ball: Node3D = null
 var _east_goal_zone: Area3D = null
 var _west_goal_zone: Area3D = null
@@ -35,6 +42,8 @@ var _banner_timer: float = 0.0
 func _ready() -> void:
 	_player = _resolve_node(player_path, "../Player") as Node3D
 	_opponent = _resolve_node(opponent_path, "../Opponent") as Node3D
+	_home_gk = _resolve_node(home_gk_path, "../HomeGK") as Node3D
+	_away_gk = _resolve_node(away_gk_path, "../AwayGK") as Node3D
 	_ball = _resolve_node(ball_path, "../Ball") as Node3D
 	_east_goal_zone = _resolve_node(east_goal_zone_path, "../EastGoal/GoalZone") as Area3D
 	_west_goal_zone = _resolve_node(west_goal_zone_path, "../WestGoal/GoalZone") as Area3D
@@ -47,8 +56,18 @@ func _ready() -> void:
 	if _opponent != null:
 		_opponent.set("spawn_position", opponent_kickoff_pos)
 		_opponent.set("spawn_yaw_rad", PI)
+	if _home_gk != null:
+		_home_gk.set("spawn_position", home_gk_kickoff_pos)
+		_home_gk.set("spawn_yaw_rad", 0.0)
+	if _away_gk != null:
+		_away_gk.set("spawn_position", away_gk_kickoff_pos)
+		_away_gk.set("spawn_yaw_rad", PI)
 	if _ball != null:
 		_ball.set("spawn_position", ball_kickoff_pos)
+		if _ball.has_signal(&"gk_ball_parried"):
+			_ball.connect(&"gk_ball_parried", Callable(self, "_on_gk_ball_parried"))
+		if _ball.has_signal(&"gk_ball_caught"):
+			_ball.connect(&"gk_ball_caught", Callable(self, "_on_gk_ball_caught"))
 
 	if _east_goal_zone != null and _east_goal_zone.has_signal(&"goal_scored"):
 		_east_goal_zone.connect(&"goal_scored", Callable(self, "_on_goal_scored"))
@@ -95,9 +114,23 @@ func _on_goal_scored(scoring_side: StringName) -> void:
 	_pause_timer = maxf(0.0, goal_pause_duration)
 	if _opponent != null and _opponent.has_method("set_ai_enabled"):
 		_opponent.call("set_ai_enabled", false)
+	if _home_gk != null and _home_gk.has_method("set_ai_enabled"):
+		_home_gk.call("set_ai_enabled", false)
+	if _away_gk != null and _away_gk.has_method("set_ai_enabled"):
+		_away_gk.call("set_ai_enabled", false)
 
 	_update_score_label()
 	_show_banner(banner_text, 0.0)
+
+
+func _on_gk_ball_parried(_keeper: Node3D, _contact_world_pos: Vector3, _deflect_dir: Vector3) -> void:
+	if _state == MatchState.PLAYING:
+		_show_banner("SAVE!", save_banner_duration)
+
+
+func _on_gk_ball_caught(_keeper: Node3D, _contact_world_pos: Vector3) -> void:
+	if _state == MatchState.PLAYING:
+		_show_banner("SAVE!", save_banner_duration)
 
 
 func reset_for_kickoff() -> void:
@@ -111,6 +144,16 @@ func reset_for_kickoff() -> void:
 			_opponent.call("reset_to_start")
 		if _opponent.has_method("set_ai_enabled"):
 			_opponent.call("set_ai_enabled", true)
+	if _home_gk != null:
+		if _home_gk.has_method("reset_to_start"):
+			_home_gk.call("reset_to_start")
+		if _home_gk.has_method("set_ai_enabled"):
+			_home_gk.call("set_ai_enabled", true)
+	if _away_gk != null:
+		if _away_gk.has_method("reset_to_start"):
+			_away_gk.call("reset_to_start")
+		if _away_gk.has_method("set_ai_enabled"):
+			_away_gk.call("set_ai_enabled", true)
 	if _ball != null and _ball.has_method("request_reset"):
 		_ball.call("request_reset")
 

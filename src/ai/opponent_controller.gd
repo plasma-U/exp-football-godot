@@ -11,6 +11,7 @@ enum AIState {
 	CHASE_LOOSE,
 	ATTACK_DRIBBLE,
 	ATTACK_SHOOT,
+	SUPPORT_GK_BUILDUP,
 }
 
 const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.60]
@@ -41,6 +42,8 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 
 @export var player_path: NodePath
 @export var ball_path: NodePath
+@export var home_gk_path: NodePath
+@export var away_gk_path: NodePath
 @export var spawn_position: Vector3 = Vector3(6.0, 0.0, 0.0)
 @export var spawn_yaw_rad: float = PI
 @export var attack_goal_x: float = -20.0
@@ -91,6 +94,8 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 
 var _player: CharacterBody3D = null
 var _ball: RigidBody3D = null
+var _home_gk: CharacterBody3D = null
+var _away_gk: CharacterBody3D = null
 var _charge_bar: MeshInstance3D = null
 var _charge_bar_mat: StandardMaterial3D = null
 
@@ -107,6 +112,7 @@ var _tackle_hit_ball: bool = false
 var _tackle_dir: Vector3 = Vector3.LEFT
 
 var _shot_charging: bool = false
+var _shot_is_lob: bool = false
 var _kick_charge: float = 0.0
 var _shot_charge_target: float = 0.30
 var _shot_target_pos: Vector3 = Vector3(-20.0, 0.0, 0.0)
@@ -131,6 +137,16 @@ func _ready() -> void:
 	elif get_parent() != null:
 		_ball = get_parent().get_node_or_null("Ball") as RigidBody3D
 
+	if not home_gk_path.is_empty():
+		_home_gk = get_node_or_null(home_gk_path) as CharacterBody3D
+	elif get_parent() != null:
+		_home_gk = get_parent().get_node_or_null("HomeGK") as CharacterBody3D
+
+	if not away_gk_path.is_empty():
+		_away_gk = get_node_or_null(away_gk_path) as CharacterBody3D
+	elif get_parent() != null:
+		_away_gk = get_parent().get_node_or_null("AwayGK") as CharacterBody3D
+
 	_charge_bar = get_node_or_null("ChargeBar") as MeshInstance3D
 	if _charge_bar != null:
 		var bar_source: Material = _charge_bar.get_active_material(0)
@@ -145,6 +161,14 @@ func _ready() -> void:
 
 func set_player(node: CharacterBody3D) -> void:
 	_player = node
+
+
+func set_home_gk(node: CharacterBody3D) -> void:
+	_home_gk = node
+
+
+func set_away_gk(node: CharacterBody3D) -> void:
+	_away_gk = node
 
 
 func set_ball(node: RigidBody3D) -> void:
@@ -202,7 +226,9 @@ func get_kick_charge() -> float:
 
 
 func get_active_kick_type() -> StringName:
-	return &"shot" if _shot_charging else &""
+	if not _shot_charging:
+		return &""
+	return &"lob" if _shot_is_lob else &"shot"
 
 
 func is_tackling() -> bool:
@@ -241,6 +267,8 @@ func get_ai_state_name() -> StringName:
 			return &"ATTACK_DRIBBLE"
 		AIState.ATTACK_SHOOT:
 			return &"ATTACK_SHOOT"
+		AIState.SUPPORT_GK_BUILDUP:
+			return &"SUPPORT_GK_BUILDUP"
 	return &"DEFEND_JOCKEY"
 
 
@@ -295,6 +323,7 @@ func reset_to_start() -> void:
 	_wrap_side = 1.0
 	_wrap_commit_timer = 0.0
 	_is_beaten_recovering = false
+	_shot_is_lob = false
 	_cancel_shot_charge()
 	var player_visual: Node = get_node_or_null("PlayerVisual")
 	if player_visual != null and player_visual.has_method("reset_visual"):
@@ -369,6 +398,51 @@ func _physics_process(delta: float) -> void:
 	var to_ball_flat := Vector3(ball_pos.x - global_position.x, 0.0, ball_pos.z - global_position.z)
 	var ai_ball_dist: float = to_ball_flat.length()
 	var to_ball_dir: Vector3 = to_ball_flat / ai_ball_dist if ai_ball_dist > 0.0001 else get_facing_direction()
+
+	var held_by_gk: bool = _ball.has_method("is_held_by_gk") and bool(_ball.call("is_held_by_gk"))
+	if held_by_gk:
+		_cancel_shot_charge()
+		_tackle_reaction_timer = 0.0
+		var holder: Node3D = _ball.call("get_gk_holder") as Node3D if _ball.has_method("get_gk_holder") else null
+		if is_instance_valid(_away_gk) and holder == _away_gk:
+			_ai_state = AIState.SUPPORT_GK_BUILDUP
+			var open_side: float = -1.0 if (is_instance_valid(_player) and _player.global_position.z >= 0.0) else 1.0
+			var target_x: float = clampf(7.5, 4.0, 10.5)
+			var target_z: float = clampf(open_side * 5.8, -7.5, 7.5)
+			if is_instance_valid(_player):
+				var cand := Vector3(target_x, 0.0, target_z)
+				var from_p := Vector3(cand.x - _player.global_position.x, 0.0, cand.z - _player.global_position.z)
+				if from_p.length() < 4.5:
+					var push_dir: Vector3 = from_p.normalized() if from_p.length_squared() > 0.001 else Vector3(1.0, 0.0, open_side).normalized()
+					cand = _player.global_position + push_dir * 4.8
+					target_x = clampf(cand.x, 4.0, 10.5)
+					target_z = clampf(cand.z, -7.5, 7.5)
+			var pocket := Vector3(target_x, 0.0, target_z)
+			var to_pocket := Vector3(pocket.x - global_position.x, 0.0, pocket.z - global_position.z)
+			var p_dist: float = to_pocket.length()
+			var b_dir: Vector3 = to_pocket / p_dist if p_dist > 0.35 else Vector3.ZERO
+			var b_band: StringName = &"jog" if p_dist > 1.2 else &"close_control"
+			_apply_locomotion(b_dir, b_band, 1.0, delta)
+			_face_direction(to_ball_dir, delta)
+		else:
+			_ai_state = AIState.DEFEND_JOCKEY
+			var mid_pocket := Vector3(3.5, 0.0, clampf(ball_pos.z * 0.4, -3.5, 3.5))
+			var to_mid := Vector3(mid_pocket.x - global_position.x, 0.0, mid_pocket.z - global_position.z)
+			var m_dist: float = to_mid.length()
+			var d_dir: Vector3 = to_mid / m_dist if m_dist > 0.35 else Vector3.ZERO
+			var d_band: StringName = &"jog" if m_dist > 1.5 else &"close_control"
+			_apply_locomotion(d_dir, d_band, 1.0, delta)
+			_face_direction(to_ball_dir, delta)
+		return
+
+	if is_instance_valid(_away_gk) and _away_gk.has_method("is_sweeping") and bool(_away_gk.call("is_sweeping")) and ai_ball_dist < 4.0:
+		_cancel_shot_charge()
+		_tackle_reaction_timer = 0.0
+		_ai_state = AIState.DEFEND_JOCKEY
+		var away_dir: Vector3 = (-to_ball_dir + Vector3.LEFT * 0.35).normalized()
+		_apply_locomotion(away_dir, &"jog", 0.85, delta)
+		_face_direction(to_ball_dir, delta)
+		return
 
 	var player_valid: bool = is_instance_valid(_player)
 	var player_ball_dist: float = INF
@@ -541,14 +615,24 @@ func _start_shot_charge(ball_pos: Vector3) -> void:
 	_ai_state = AIState.ATTACK_SHOOT
 	_current_band = &"close_control"
 	_shot_charging = true
+	_shot_is_lob = false
 	_kick_charge = 0.0
-	var base_side: float = 1.0
-	if is_instance_valid(_player):
-		base_side = -1.0 if _player.global_position.z >= 0.0 else 1.0
-	var base_z: float = base_side * (goal_mouth_half_z * 0.52)
-	var variance_offset: float = SHOT_VARIANCE_PATTERN[_shot_variance_idx % SHOT_VARIANCE_PATTERN.size()] * shot_aim_variance_z
-	var target_z: float = clampf(base_z + variance_offset, -goal_mouth_half_z, goal_mouth_half_z)
-	_shot_target_pos = Vector3(attack_goal_x, 0.0, target_z)
+	if is_instance_valid(_home_gk):
+		var open_side: float = -1.0 if _home_gk.global_position.z >= 0.0 else 1.0
+		var base_z: float = open_side * (goal_mouth_half_z * 0.68)
+		var variance_offset: float = SHOT_VARIANCE_PATTERN[_shot_variance_idx % SHOT_VARIANCE_PATTERN.size()] * (shot_aim_variance_z * 0.45)
+		var target_z: float = clampf(base_z + variance_offset, -goal_mouth_half_z, goal_mouth_half_z)
+		_shot_target_pos = Vector3(attack_goal_x, 0.0, target_z)
+		if _home_gk.global_position.x > -15.5 and ball_pos.x >= -14.0 and ball_pos.x <= -4.5:
+			_shot_is_lob = true
+	else:
+		var base_side: float = 1.0
+		if is_instance_valid(_player):
+			base_side = -1.0 if _player.global_position.z >= 0.0 else 1.0
+		var base_z: float = base_side * (goal_mouth_half_z * 0.52)
+		var variance_offset: float = SHOT_VARIANCE_PATTERN[_shot_variance_idx % SHOT_VARIANCE_PATTERN.size()] * shot_aim_variance_z
+		var target_z: float = clampf(base_z + variance_offset, -goal_mouth_half_z, goal_mouth_half_z)
+		_shot_target_pos = Vector3(attack_goal_x, 0.0, target_z)
 	var charge_t: float = 0.25 if (_shot_variance_idx % 2 == 0) else 0.78
 	_shot_charge_target = lerpf(shot_charge_min, shot_charge_max, charge_t)
 	_shot_variance_idx += 1
@@ -565,17 +649,24 @@ func _fire_shot(shot_dir: Vector3) -> void:
 			0.0,
 			1.0
 		)
-		var horiz_speed: float = lerpf(shot_min_speed, shot_max_speed, charge_t)
-		var vertical_vel: float = lerpf(shot_min_vy, shot_max_vy, charge_t)
 		var right_axis: Vector3 = shot_dir.cross(Vector3.UP).normalized()
-		var topspin_ang_vel: Vector3 = -right_axis * lerpf(shot_topspin_min, shot_topspin_max, charge_t)
-		_ball.call("request_kick", shot_dir, horiz_speed, vertical_vel, false, 0.28, topspin_ang_vel, &"shot", self)
+		if _shot_is_lob:
+			var horiz_speed: float = lerpf(9.0, 11.2, charge_t)
+			var vertical_vel: float = lerpf(7.6, 9.6, charge_t)
+			var backspin_ang_vel: Vector3 = right_axis * lerpf(6.0, 11.0, charge_t)
+			_ball.call("request_kick", shot_dir, horiz_speed, vertical_vel, true, 0.32, backspin_ang_vel, &"lob", self)
+		else:
+			var horiz_speed: float = lerpf(shot_min_speed, shot_max_speed, charge_t)
+			var vertical_vel: float = lerpf(shot_min_vy, shot_max_vy, charge_t)
+			var topspin_ang_vel: Vector3 = -right_axis * lerpf(shot_topspin_min, shot_topspin_max, charge_t)
+			_ball.call("request_kick", shot_dir, horiz_speed, vertical_vel, false, 0.28, topspin_ang_vel, &"shot", self)
 	_cancel_shot_charge()
 	_shot_cooldown_timer = shot_cooldown_duration
 
 
 func _cancel_shot_charge() -> void:
 	_shot_charging = false
+	_shot_is_lob = false
 	_kick_charge = 0.0
 	_update_charge_bar()
 

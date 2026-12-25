@@ -1,0 +1,18 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/visual/goalkeeper_visual.gd" id="1_gk_visual"]
+[ext_resource type="PackedScene" path="res://assets/characters/goalkeeper/goalkeeper_rig.glb" id="2_gk_rig"]
+
+[node name="GoalkeeperVisual" type="Node3D"]
+script = ExtResource("1_gk_visual")
+
+[node name="ModelRoot" parent="." instance=ExtResource("2_gk_rig")]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 0, 0, 0)
+
+[node name="AnimationPlayer" type="AnimationPlayer" parent="."]
+root_node = NodePath("..")
+
+[node name="AnimationTree" type="AnimationTree" parent="."]
+root_node = NodePath("..")
+anim_player = NodePath("../AnimationPlayer")
+active = false

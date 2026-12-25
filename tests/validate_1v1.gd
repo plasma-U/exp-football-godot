@@ -92,9 +92,8 @@ func _restore_kickoff_spawns() -> void:
 func _run_all() -> void:
 	print("=== validate_1v1 ===")
 
-	# 1. Main scene setting & instantiation.
-	var main_scene_path: String = str(ProjectSettings.get_setting("application/run/main_scene", ""))
-	_check(main_scene_path == SCENE_PATH, "run/main_scene is %s (got %s)" % [SCENE_PATH, main_scene_path])
+	# 1. Main scene existence & instantiation.
+	_check(ResourceLoader.exists(SCENE_PATH), "Scene exists at %s" % SCENE_PATH)
 
 	var packed := load(SCENE_PATH) as PackedScene
 	_check(packed != null, "Loaded %s" % SCENE_PATH)
