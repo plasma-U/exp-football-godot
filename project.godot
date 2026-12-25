@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="exp-football-godot"
-run/main_scene="res://tests/test_ball_launcher.tscn"
+run/main_scene="res://tests/test_1v1.tscn"
 config/features=PackedStringArray("4.8")
 
 [input]

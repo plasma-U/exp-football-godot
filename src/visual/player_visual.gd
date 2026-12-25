@@ -121,6 +121,12 @@ const ACTION_SCALE_PARAM: StringName = &"parameters/ActionTimeScale/scale"
 const ACTION_ONESHOT_REQ_PARAM: StringName = &"parameters/ActionOneShot/request"
 const ACTION_ONESHOT_ACTIVE_PARAM: StringName = &"parameters/ActionOneShot/active"
 
+@export var use_custom_kit: bool = false
+@export var kit_jersey_color: Color = Color(0.82, 0.14, 0.16, 1.0)
+@export var kit_shorts_color: Color = Color(0.14, 0.15, 0.18, 1.0)
+@export var kit_socks_color: Color = Color(0.82, 0.14, 0.16, 1.0)
+@export var kit_boots_color: Color = Color(-1.0, 0.0, 0.0, 0.0)
+
 @onready var model_root: Node3D = $ModelRoot
 
 var _skeleton: Skeleton3D = null
@@ -173,6 +179,8 @@ var _ik_target_world: Vector3 = Vector3.ZERO
 
 func _ready() -> void:
 	_ensure_cached()
+	if use_custom_kit:
+		apply_kit_colors(kit_jersey_color, kit_shorts_color, kit_socks_color, kit_boots_color)
 	_ensure_animation_setup()
 	_try_bind_ball()
 
@@ -231,6 +239,30 @@ func _disconnect_ball_signals(ball_node: Node) -> void:
 		ball_node.disconnect(&"ball_received", on_ball_received)
 	if ball_node.has_signal(&"kick_executed") and ball_node.is_connected(&"kick_executed", on_kick_executed):
 		ball_node.disconnect(&"kick_executed", on_kick_executed)
+	if ball_node.has_signal(&"actor_dribble_touched") and ball_node.is_connected(&"actor_dribble_touched", _on_actor_dribble_touched):
+		ball_node.disconnect(&"actor_dribble_touched", _on_actor_dribble_touched)
+	if ball_node.has_signal(&"actor_ball_received") and ball_node.is_connected(&"actor_ball_received", _on_actor_ball_received):
+		ball_node.disconnect(&"actor_ball_received", _on_actor_ball_received)
+	if ball_node.has_signal(&"actor_kick_executed") and ball_node.is_connected(&"actor_kick_executed", _on_actor_kick_executed):
+		ball_node.disconnect(&"actor_kick_executed", _on_actor_kick_executed)
+
+
+func _on_actor_dribble_touched(actor: Node3D, contact_world_pos: Vector3, push_dir: Vector3, touch_interval: float) -> void:
+	if actor != get_parent():
+		return
+	on_dribble_touched(contact_world_pos, push_dir, touch_interval)
+
+
+func _on_actor_ball_received(actor: Node3D, contact_world_pos: Vector3, out_dir: Vector3, receive_speed: float) -> void:
+	if actor != get_parent():
+		return
+	on_ball_received(contact_world_pos, out_dir, receive_speed)
+
+
+func _on_actor_kick_executed(actor: Node3D, contact_world_pos: Vector3, kick_dir: Vector3, kick_type: StringName, spin_vec: Vector3) -> void:
+	if actor != get_parent():
+		return
+	on_kick_executed(contact_world_pos, kick_dir, kick_type, spin_vec)
 
 
 func _try_bind_ball() -> void:
@@ -259,12 +291,22 @@ func bind_ball(ball_node: Node) -> void:
 		var r_val: Variant = _bound_ball.call("get_ball_radius")
 		if r_val is float or r_val is int:
 			_ball_radius = maxf(0.01, float(r_val))
-	if _bound_ball.has_signal(&"dribble_touched") and not _bound_ball.is_connected(&"dribble_touched", on_dribble_touched):
-		_bound_ball.connect(&"dribble_touched", on_dribble_touched)
-	if _bound_ball.has_signal(&"ball_received") and not _bound_ball.is_connected(&"ball_received", on_ball_received):
-		_bound_ball.connect(&"ball_received", on_ball_received)
-	if _bound_ball.has_signal(&"kick_executed") and not _bound_ball.is_connected(&"kick_executed", on_kick_executed):
-		_bound_ball.connect(&"kick_executed", on_kick_executed)
+	var primary_player: Variant = _bound_ball.get("player")
+	var is_primary: bool = (primary_player == get_parent()) or not _bound_ball.has_signal(&"actor_dribble_touched")
+	if is_primary:
+		if _bound_ball.has_signal(&"dribble_touched") and not _bound_ball.is_connected(&"dribble_touched", on_dribble_touched):
+			_bound_ball.connect(&"dribble_touched", on_dribble_touched)
+		if _bound_ball.has_signal(&"ball_received") and not _bound_ball.is_connected(&"ball_received", on_ball_received):
+			_bound_ball.connect(&"ball_received", on_ball_received)
+		if _bound_ball.has_signal(&"kick_executed") and not _bound_ball.is_connected(&"kick_executed", on_kick_executed):
+			_bound_ball.connect(&"kick_executed", on_kick_executed)
+	else:
+		if _bound_ball.has_signal(&"actor_dribble_touched") and not _bound_ball.is_connected(&"actor_dribble_touched", _on_actor_dribble_touched):
+			_bound_ball.connect(&"actor_dribble_touched", _on_actor_dribble_touched)
+		if _bound_ball.has_signal(&"actor_ball_received") and not _bound_ball.is_connected(&"actor_ball_received", _on_actor_ball_received):
+			_bound_ball.connect(&"actor_ball_received", _on_actor_ball_received)
+		if _bound_ball.has_signal(&"actor_kick_executed") and not _bound_ball.is_connected(&"actor_kick_executed", _on_actor_kick_executed):
+			_bound_ball.connect(&"actor_kick_executed", _on_actor_kick_executed)
 
 
 func _ensure_cached() -> void:
@@ -1259,6 +1301,28 @@ func swap_part_mesh(part_name: String, new_mesh: Mesh) -> void:
 	if part == null:
 		return
 	part.mesh = new_mesh
+
+
+func apply_kit_colors(jersey: Color, shorts: Color, socks: Color, boots: Color = Color(-1.0, 0.0, 0.0, 0.0)) -> void:
+	_override_part_albedo("Mesh_Jersey", jersey)
+	_override_part_albedo("Mesh_Shorts", shorts)
+	_override_part_albedo("Mesh_Socks", socks)
+	if boots.r >= 0.0:
+		_override_part_albedo("Mesh_Boots", boots)
+
+
+func _override_part_albedo(part_name: String, color: Color) -> void:
+	var part := get_part_mesh(part_name)
+	if part == null:
+		return
+	var base_mat: Material = part.get_active_material(0)
+	var mat: StandardMaterial3D
+	if base_mat is StandardMaterial3D:
+		mat = (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+	else:
+		mat = StandardMaterial3D.new()
+	mat.albedo_color = color
+	part.material_override = mat
 
 
 func reset_visual() -> void:

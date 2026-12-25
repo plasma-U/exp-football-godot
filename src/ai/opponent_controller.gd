@@ -1,0 +1,688 @@
+extends CharacterBody3D
+class_name OpponentController
+
+enum AIState {
+	DEFEND_JOCKEY,
+	PRESS_CONTEST,
+	TACKLE_LUNGE,
+	RECOVER,
+	CHASE_LOOSE,
+	ATTACK_DRIBBLE,
+	ATTACK_SHOOT,
+}
+
+const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.60]
+
+@export var jog_speed: float = 5.2
+@export var jog_accel: float = 18.0
+@export var jog_decel: float = 16.0
+@export var jog_turn_rate_high: float = 7.5
+
+@export var sprint_speed: float = 8.0
+@export var sprint_accel: float = 15.0
+@export var sprint_decel: float = 11.5
+@export var sprint_turn_rate_high: float = 4.6
+
+@export var close_control_speed: float = 3.3
+@export var close_control_accel: float = 24.0
+@export var close_control_decel: float = 26.0
+@export var close_control_turn_rate_high: float = 14.0
+
+@export var turn_brake_factor: float = 0.55
+@export var turn_rate_low_speed: float = 16.0
+@export var facing_turn_speed: float = 14.0
+
+@export var pitch_half_extents: Vector2 = Vector2(20.0, 12.5)
+@export var body_radius: float = 0.35
+
+@export var player_path: NodePath
+@export var ball_path: NodePath
+@export var spawn_position: Vector3 = Vector3(6.0, 0.0, 0.0)
+@export var spawn_yaw_rad: float = PI
+@export var attack_goal_x: float = -20.0
+@export var defend_goal_x: float = 20.0
+@export var goal_mouth_half_z: float = 3.1
+
+@export var tackle_reach: float = 1.45
+@export var tackle_max_height: float = 0.85
+@export var tackle_cone_cos: float = 0.25
+@export var tackle_lunge_speed: float = 6.8
+@export var tackle_active_duration: float = 0.16
+@export var tackle_hit_push_speed: float = 6.2
+@export var tackle_victim_lockout: float = 0.45
+@export var tackle_victim_stagger: float = 0.38
+@export var tackle_hit_cooldown: float = 0.25
+@export var tackle_miss_recovery_duration: float = 0.45
+@export var tackle_miss_cooldown: float = 0.40
+@export var tackle_miss_speed_scale: float = 0.40
+@export var stagger_speed_scale: float = 0.45
+@export var tackle_trigger_dist: float = 1.38
+@export var tackle_reaction_delay: float = 0.20
+
+@export var shoot_range_x: float = -3.5
+@export var shoot_open_range_x: float = 2.0
+@export var shoot_max_abs_z: float = 9.5
+@export var kick_reach: float = 1.25
+@export var kick_max_height: float = 0.95
+@export var shot_min_speed: float = 15.5
+@export var shot_max_speed: float = 21.5
+@export var shot_min_vy: float = 1.0
+@export var shot_max_vy: float = 3.2
+@export var shot_topspin_min: float = 8.0
+@export var shot_topspin_max: float = 18.0
+@export var shot_aim_variance_z: float = 0.70
+@export var shot_charge_min: float = 0.22
+@export var shot_charge_max: float = 0.38
+@export var shot_cooldown_duration: float = 0.65
+@export var jockey_standoff_dist: float = 2.0
+@export var jockey_danger_standoff: float = 1.35
+@export var press_trigger_x: float = -4.0
+@export var avoid_player_dist: float = 4.6
+
+@export var charge_bar_base_y: float = 2.05
+@export var charge_bar_max_height: float = 1.0
+@export var charge_color_low: Color = Color(1.0, 0.92, 0.12, 1.0)
+@export var charge_color_mid: Color = Color(1.0, 0.52, 0.08, 1.0)
+@export var charge_color_high: Color = Color(0.95, 0.14, 0.12, 1.0)
+
+var _player: CharacterBody3D = null
+var _ball: RigidBody3D = null
+var _charge_bar: MeshInstance3D = null
+var _charge_bar_mat: StandardMaterial3D = null
+
+var _ai_enabled: bool = true
+var _ai_state: AIState = AIState.DEFEND_JOCKEY
+var _current_band: StringName = &"jog"
+
+var _tackle_active_timer: float = 0.0
+var _tackle_recovery_timer: float = 0.0
+var _tackle_cooldown_timer: float = 0.0
+var _tackle_reaction_timer: float = 0.0
+var _stagger_timer: float = 0.0
+var _tackle_hit_ball: bool = false
+var _tackle_dir: Vector3 = Vector3.LEFT
+
+var _shot_charging: bool = false
+var _kick_charge: float = 0.0
+var _shot_charge_target: float = 0.30
+var _shot_target_pos: Vector3 = Vector3(-20.0, 0.0, 0.0)
+var _shot_cooldown_timer: float = 0.0
+var _shot_variance_idx: int = 0
+
+
+func _ready() -> void:
+	if not player_path.is_empty():
+		_player = get_node_or_null(player_path) as CharacterBody3D
+	elif get_parent() != null:
+		_player = get_parent().get_node_or_null("Player") as CharacterBody3D
+
+	if not ball_path.is_empty():
+		_ball = get_node_or_null(ball_path) as RigidBody3D
+	elif get_parent() != null:
+		_ball = get_parent().get_node_or_null("Ball") as RigidBody3D
+
+	_charge_bar = get_node_or_null("ChargeBar") as MeshInstance3D
+	if _charge_bar != null:
+		var bar_source: Material = _charge_bar.get_active_material(0)
+		if bar_source is StandardMaterial3D:
+			_charge_bar_mat = (bar_source as StandardMaterial3D).duplicate() as StandardMaterial3D
+			_charge_bar.material_override = _charge_bar_mat
+		_charge_bar.visible = false
+
+	if _ball != null and _ball.has_method("register_actor"):
+		_ball.call("register_actor", self)
+
+
+func set_player(node: CharacterBody3D) -> void:
+	_player = node
+
+
+func set_ball(node: RigidBody3D) -> void:
+	if _ball == node:
+		return
+	if is_instance_valid(_ball) and _ball.has_method("unregister_actor"):
+		_ball.call("unregister_actor", self)
+	_ball = node
+	if is_instance_valid(_ball) and _ball.has_method("register_actor"):
+		_ball.call("register_actor", self)
+	var player_visual: Node = get_node_or_null("PlayerVisual")
+	if player_visual != null and player_visual.has_method("bind_ball"):
+		player_visual.call("bind_ball", _ball)
+
+
+func set_ai_enabled(enabled: bool) -> void:
+	_ai_enabled = enabled
+	if not _ai_enabled:
+		_cancel_shot_charge()
+		_tackle_reaction_timer = 0.0
+
+
+func is_ai_enabled() -> bool:
+	return _ai_enabled
+
+
+func get_speed_band() -> StringName:
+	return _current_band
+
+
+func get_locomotion_velocity() -> Vector3:
+	return Vector3(velocity.x, 0.0, velocity.z)
+
+
+func get_facing_direction() -> Vector3:
+	var fwd: Vector3 = global_transform.basis.x
+	fwd.y = 0.0
+	return fwd.normalized() if fwd.length_squared() > 0.0001 else Vector3.LEFT
+
+
+func is_close_control_active() -> bool:
+	return _current_band == &"close_control"
+
+
+func is_sprint_active() -> bool:
+	return _current_band == &"sprint"
+
+
+func is_charging_kick() -> bool:
+	return _shot_charging
+
+
+func get_kick_charge() -> float:
+	return _kick_charge
+
+
+func get_active_kick_type() -> StringName:
+	return &"shot" if _shot_charging else &""
+
+
+func is_tackling() -> bool:
+	return _tackle_active_timer > 0.0
+
+
+func is_tackle_recovering() -> bool:
+	return _tackle_recovery_timer > 0.0
+
+
+func is_staggered() -> bool:
+	return _stagger_timer > 0.0
+
+
+func can_start_tackle() -> bool:
+	return _tackle_active_timer <= 0.0 and _tackle_recovery_timer <= 0.0 and _tackle_cooldown_timer <= 0.0 and _stagger_timer <= 0.0
+
+
+func get_ai_state() -> AIState:
+	return _ai_state
+
+
+func get_ai_state_name() -> StringName:
+	match _ai_state:
+		AIState.DEFEND_JOCKEY:
+			return &"DEFEND_JOCKEY"
+		AIState.PRESS_CONTEST:
+			return &"PRESS_CONTEST"
+		AIState.TACKLE_LUNGE:
+			return &"TACKLE_LUNGE"
+		AIState.RECOVER:
+			return &"RECOVER"
+		AIState.CHASE_LOOSE:
+			return &"CHASE_LOOSE"
+		AIState.ATTACK_DRIBBLE:
+			return &"ATTACK_DRIBBLE"
+		AIState.ATTACK_SHOOT:
+			return &"ATTACK_SHOOT"
+	return &"DEFEND_JOCKEY"
+
+
+func try_standing_tackle() -> bool:
+	if not can_start_tackle():
+		return false
+	var dir: Vector3 = get_facing_direction()
+	if is_instance_valid(_ball):
+		var to_ball := Vector3(_ball.global_position.x - global_position.x, 0.0, _ball.global_position.z - global_position.z)
+		var dist: float = to_ball.length()
+		if dist <= tackle_reach + 1.2 and dist >= 0.01:
+			dir = to_ball / dist
+	_cancel_shot_charge()
+	_tackle_reaction_timer = 0.0
+	_tackle_active_timer = tackle_active_duration
+	_tackle_hit_ball = false
+	_tackle_dir = dir
+	_ai_state = AIState.TACKLE_LUNGE
+	_current_band = &"sprint"
+	rotation.y = atan2(-_tackle_dir.z, _tackle_dir.x)
+	_check_tackle_hit()
+	return true
+
+
+func apply_tackle_stagger(duration: float = 0.38) -> void:
+	_stagger_timer = maxf(_stagger_timer, maxf(0.0, duration))
+	_cancel_shot_charge()
+	_tackle_reaction_timer = 0.0
+	velocity *= 0.5
+	velocity.y = 0.0
+
+
+func reset_to_start() -> void:
+	position = spawn_position
+	velocity = Vector3.ZERO
+	rotation = Vector3(0.0, spawn_yaw_rad, 0.0)
+	_ai_state = AIState.DEFEND_JOCKEY
+	_current_band = &"jog"
+	_tackle_active_timer = 0.0
+	_tackle_recovery_timer = 0.0
+	_tackle_cooldown_timer = 0.0
+	_tackle_reaction_timer = 0.0
+	_stagger_timer = 0.0
+	_tackle_hit_ball = false
+	_tackle_dir = Vector3.LEFT
+	_shot_cooldown_timer = 0.0
+	_shot_variance_idx = 0
+	_shot_target_pos = Vector3(attack_goal_x, 0.0, 0.0)
+	_cancel_shot_charge()
+	var player_visual: Node = get_node_or_null("PlayerVisual")
+	if player_visual != null and player_visual.has_method("reset_visual"):
+		player_visual.call("reset_visual")
+	reset_physics_interpolation()
+
+
+func _physics_process(delta: float) -> void:
+	if not _ai_enabled:
+		_cancel_shot_charge()
+		var stop_vel := Vector3(velocity.x, 0.0, velocity.z).move_toward(Vector3.ZERO, jog_decel * delta)
+		velocity = stop_vel
+		move_and_slide()
+		_clamp_to_pitch()
+		return
+
+	_tackle_cooldown_timer = maxf(0.0, _tackle_cooldown_timer - delta)
+	_tackle_recovery_timer = maxf(0.0, _tackle_recovery_timer - delta)
+	_stagger_timer = maxf(0.0, _stagger_timer - delta)
+	_shot_cooldown_timer = maxf(0.0, _shot_cooldown_timer - delta)
+
+	if _tackle_active_timer > 0.0:
+		_ai_state = AIState.TACKLE_LUNGE
+		_current_band = &"sprint"
+		var t_ratio: float = clampf(_tackle_active_timer / maxf(0.01, tackle_active_duration), 0.0, 1.0)
+		var lunge_speed: float = tackle_lunge_speed * lerpf(0.65, 1.0, t_ratio)
+		velocity = Vector3(_tackle_dir.x * lunge_speed, 0.0, _tackle_dir.z * lunge_speed)
+		move_and_slide()
+		_clamp_to_pitch()
+		_face_direction(_tackle_dir, delta)
+		_check_tackle_hit()
+		_tackle_active_timer = maxf(0.0, _tackle_active_timer - delta)
+		if _tackle_active_timer <= 0.0 and not _tackle_hit_ball:
+			_tackle_recovery_timer = tackle_miss_recovery_duration
+			_tackle_cooldown_timer = tackle_miss_recovery_duration + tackle_miss_cooldown
+			var cap_speed: float = jog_speed * tackle_miss_speed_scale
+			var horiz := Vector3(velocity.x, 0.0, velocity.z)
+			if horiz.length() > cap_speed:
+				velocity = horiz.normalized() * cap_speed
+		return
+
+	if _tackle_recovery_timer > 0.0 or _stagger_timer > 0.0:
+		_ai_state = AIState.RECOVER
+		_cancel_shot_charge()
+		_tackle_reaction_timer = 0.0
+		_current_band = &"close_control"
+		var scale_factor: float = tackle_miss_speed_scale if _tackle_recovery_timer > 0.0 else stagger_speed_scale
+		var retreat_target := Vector3(defend_goal_x, 0.0, position.z)
+		var to_goal := Vector3(retreat_target.x - position.x, 0.0, retreat_target.z - position.z)
+		var move_dir: Vector3 = to_goal.normalized() if to_goal.length_squared() > 0.01 else Vector3.RIGHT
+		var face_dir: Vector3 = get_facing_direction()
+		if is_instance_valid(_ball):
+			var to_ball := Vector3(_ball.global_position.x - global_position.x, 0.0, _ball.global_position.z - global_position.z)
+			if to_ball.length_squared() > 0.001:
+				face_dir = to_ball.normalized()
+		_apply_locomotion(move_dir, &"jog", scale_factor, delta)
+		_face_direction(face_dir, delta)
+		return
+
+	if not is_instance_valid(_ball):
+		_cancel_shot_charge()
+		_apply_locomotion(Vector3.ZERO, &"jog", 1.0, delta)
+		return
+
+	var ball_pos: Vector3 = _ball.global_position
+	var to_ball_flat := Vector3(ball_pos.x - global_position.x, 0.0, ball_pos.z - global_position.z)
+	var ai_ball_dist: float = to_ball_flat.length()
+	var to_ball_dir: Vector3 = to_ball_flat / ai_ball_dist if ai_ball_dist > 0.0001 else get_facing_direction()
+
+	var player_valid: bool = is_instance_valid(_player)
+	var player_ball_dist: float = INF
+	var player_speed: float = 0.0
+	if player_valid:
+		var p_to_ball := Vector2(ball_pos.x - _player.global_position.x, ball_pos.z - _player.global_position.z)
+		player_ball_dist = p_to_ball.length()
+		player_speed = Vector2(_player.velocity.x, _player.velocity.z).length()
+
+	var poss_actor: Node3D = _ball.call("get_possession_actor") as Node3D if _ball.has_method("get_possession_actor") else null
+	var ai_locked: bool = bool(_ball.call("is_actor_touch_locked", self)) if _ball.has_method("is_actor_touch_locked") else false
+
+	if _shot_charging:
+		_ai_state = AIState.ATTACK_SHOOT
+		_current_band = &"close_control"
+		var abort: bool = ai_ball_dist > 1.65 or (player_valid and poss_actor == _player and player_ball_dist < 1.15)
+		if abort:
+			_cancel_shot_charge()
+		else:
+			_kick_charge = clampf(_kick_charge + delta / 0.85, 0.0, 1.0)
+			_update_charge_bar()
+			var to_target := Vector3(_shot_target_pos.x - ball_pos.x, 0.0, _shot_target_pos.z - ball_pos.z)
+			var shot_dir: Vector3 = to_target.normalized() if to_target.length_squared() > 0.0001 else Vector3.LEFT
+			_apply_locomotion(Vector3.ZERO, &"close_control", 1.0, delta)
+			_face_direction(shot_dir, delta)
+			if _kick_charge >= _shot_charge_target and ai_ball_dist <= kick_reach and ball_pos.y <= kick_max_height:
+				_fire_shot(shot_dir)
+			return
+
+	var ai_has_ball: bool = not ai_locked and (
+		(poss_actor == self and ai_ball_dist <= 1.55)
+		or (ai_ball_dist <= 1.15 and ai_ball_dist + 0.12 < player_ball_dist)
+	)
+	var player_has_ball: bool = not ai_has_ball and player_valid and (
+		poss_actor == _player
+		or (player_ball_dist <= 1.45 and player_ball_dist + 0.15 < ai_ball_dist)
+	)
+
+	var desired_dir: Vector3 = Vector3.ZERO
+	var desired_band: StringName = &"jog"
+	var face_dir: Vector3 = to_ball_dir
+
+	if ai_has_ball:
+		_tackle_reaction_timer = 0.0
+		var in_close_range: bool = ball_pos.x <= shoot_range_x and absf(ball_pos.z) <= shoot_max_abs_z
+		var in_open_lane: bool = ball_pos.x <= shoot_open_range_x and absf(ball_pos.z) <= 6.5 and not _is_player_blocking_west_lane(ball_pos)
+		if (in_close_range or in_open_lane) and _shot_cooldown_timer <= 0.0 and ai_ball_dist <= kick_reach and ball_pos.y <= kick_max_height:
+			_start_shot_charge(ball_pos)
+			var start_dir := Vector3(_shot_target_pos.x - ball_pos.x, 0.0, _shot_target_pos.z - ball_pos.z)
+			face_dir = start_dir.normalized() if start_dir.length_squared() > 0.0001 else Vector3.LEFT
+			_apply_locomotion(Vector3.ZERO, &"close_control", 1.0, delta)
+			_face_direction(face_dir, delta)
+			return
+
+		_ai_state = AIState.ATTACK_DRIBBLE
+		var move_target := Vector3(attack_goal_x + 1.0, 0.0, 0.0)
+		var player_dist: float = INF
+		if player_valid:
+			var p_offset := Vector3(_player.global_position.x - ball_pos.x, 0.0, _player.global_position.z - ball_pos.z)
+			player_dist = p_offset.length()
+			if p_offset.x < 0.8 and player_dist < avoid_player_dist:
+				var safe_max_z: float = pitch_half_extents.y - 2.2
+				var room_pos_z: float = safe_max_z - ball_pos.z
+				var room_neg_z: float = ball_pos.z - (-safe_max_z)
+				var side: float = 1.0 if room_pos_z >= room_neg_z else -1.0
+				if absf(p_offset.z) >= 0.75:
+					var away_side: float = -1.0 if p_offset.z > 0.0 else 1.0
+					var away_room: float = room_pos_z if away_side > 0.0 else room_neg_z
+					if away_room >= 2.0:
+						side = away_side
+				move_target.z = clampf(ball_pos.z + side * 3.8, -safe_max_z, safe_max_z)
+
+		var dribble_vec := Vector3(move_target.x - ball_pos.x, 0.0, move_target.z - ball_pos.z)
+		var dribble_dir: Vector3 = dribble_vec.normalized() if dribble_vec.length_squared() > 0.0001 else Vector3.LEFT
+		if ai_ball_dist > 0.65:
+			var approach_pt: Vector3 = ball_pos - dribble_dir * 0.25
+			if global_position.x < ball_pos.x - 0.15:
+				var side_sign: float = 1.0 if global_position.z >= ball_pos.z else -1.0
+				approach_pt = Vector3(ball_pos.x + 0.55, 0.0, ball_pos.z + side_sign * 0.75)
+			var to_approach := Vector3(approach_pt.x - global_position.x, 0.0, approach_pt.z - global_position.z)
+			desired_dir = to_approach.normalized() if to_approach.length_squared() > 0.0001 else to_ball_dir
+		else:
+			desired_dir = dribble_dir
+
+		if player_dist > 4.2:
+			desired_band = &"sprint"
+		elif player_dist >= 2.2:
+			desired_band = &"jog"
+		else:
+			desired_band = &"close_control"
+		face_dir = desired_dir
+	elif player_has_ball:
+		var goal_vec := Vector3(defend_goal_x - ball_pos.x, 0.0, -ball_pos.z)
+		var to_goal_dir: Vector3 = goal_vec.normalized() if goal_vec.length_squared() > 0.0001 else Vector3.RIGHT
+		var standoff: float = jockey_danger_standoff if ball_pos.x > press_trigger_x else jockey_standoff_dist
+		var jockey_pt: Vector3 = _clamp_point_to_pitch(ball_pos + to_goal_dir * standoff)
+		var to_jockey := Vector3(jockey_pt.x - global_position.x, 0.0, jockey_pt.z - global_position.z)
+		var jockey_dist: float = to_jockey.length()
+
+		if global_position.x < ball_pos.x + 0.2:
+			_ai_state = AIState.DEFEND_JOCKEY
+			desired_dir = to_jockey.normalized() if jockey_dist > 0.05 else Vector3.ZERO
+			desired_band = &"sprint"
+			_tackle_reaction_timer = 0.0
+		elif ball_pos.x > press_trigger_x or ai_ball_dist <= 3.0 or (player_speed < 2.2 and ai_ball_dist <= 5.5):
+			_ai_state = AIState.PRESS_CONTEST
+			var press_target: Vector3 = ball_pos
+			if global_position.x < ball_pos.x + 0.25:
+				press_target = jockey_pt
+			var to_press := Vector3(press_target.x - global_position.x, 0.0, press_target.z - global_position.z)
+			desired_dir = to_press.normalized() if to_press.length_squared() > 0.0025 else Vector3.ZERO
+			if ai_ball_dist > 4.2:
+				desired_band = &"sprint"
+			elif ai_ball_dist > 1.9:
+				desired_band = &"jog"
+			else:
+				desired_band = &"close_control"
+
+			if can_start_tackle() and ai_ball_dist <= tackle_trigger_dist and ball_pos.y <= tackle_max_height and get_facing_direction().dot(to_ball_dir) >= 0.45:
+				if ai_ball_dist <= 1.15:
+					desired_dir = Vector3.ZERO
+				_tackle_reaction_timer += delta
+				if _tackle_reaction_timer >= tackle_reaction_delay:
+					_tackle_reaction_timer = 0.0
+					if try_standing_tackle():
+						return
+			else:
+				_tackle_reaction_timer = maxf(0.0, _tackle_reaction_timer - delta * 2.0)
+		else:
+			_ai_state = AIState.DEFEND_JOCKEY
+			desired_dir = to_jockey.normalized() if jockey_dist > 0.12 else Vector3.ZERO
+			desired_band = &"close_control" if jockey_dist <= 1.2 else &"jog"
+			_tackle_reaction_timer = 0.0
+		face_dir = to_ball_dir
+	else:
+		_ai_state = AIState.CHASE_LOOSE
+		_tackle_reaction_timer = 0.0
+		var ball_horiz_vel := Vector3(_ball.linear_velocity.x, 0.0, _ball.linear_velocity.z)
+		var lead_time: float = clampf(ai_ball_dist / 10.0, 0.0, 0.45)
+		var intercept_pt: Vector3 = _clamp_point_to_pitch(ball_pos + ball_horiz_vel * lead_time)
+		var to_intercept := Vector3(intercept_pt.x - global_position.x, 0.0, intercept_pt.z - global_position.z)
+		var intercept_dist: float = to_intercept.length()
+		desired_dir = to_intercept.normalized() if intercept_dist > 0.05 else to_ball_dir
+		if ai_ball_dist > 3.5:
+			desired_band = &"sprint"
+		elif ai_ball_dist >= 1.5:
+			desired_band = &"jog"
+		else:
+			desired_band = &"close_control"
+		face_dir = desired_dir if intercept_dist > 0.3 else to_ball_dir
+
+	_apply_locomotion(desired_dir, desired_band, 1.0, delta)
+	_face_direction(face_dir, delta)
+
+
+func _start_shot_charge(ball_pos: Vector3) -> void:
+	_ai_state = AIState.ATTACK_SHOOT
+	_current_band = &"close_control"
+	_shot_charging = true
+	_kick_charge = 0.0
+	var base_side: float = 1.0
+	if is_instance_valid(_player):
+		base_side = -1.0 if _player.global_position.z >= 0.0 else 1.0
+	var base_z: float = base_side * (goal_mouth_half_z * 0.52)
+	var variance_offset: float = SHOT_VARIANCE_PATTERN[_shot_variance_idx % SHOT_VARIANCE_PATTERN.size()] * shot_aim_variance_z
+	var target_z: float = clampf(base_z + variance_offset, -goal_mouth_half_z, goal_mouth_half_z)
+	_shot_target_pos = Vector3(attack_goal_x, 0.0, target_z)
+	var charge_t: float = 0.25 if (_shot_variance_idx % 2 == 0) else 0.78
+	_shot_charge_target = lerpf(shot_charge_min, shot_charge_max, charge_t)
+	_shot_variance_idx += 1
+	_update_charge_bar()
+	var to_target := Vector3(_shot_target_pos.x - ball_pos.x, 0.0, _shot_target_pos.z - ball_pos.z)
+	if to_target.length_squared() > 0.0001:
+		rotation.y = atan2(-to_target.z, to_target.x)
+
+
+func _fire_shot(shot_dir: Vector3) -> void:
+	if is_instance_valid(_ball) and _ball.has_method("request_kick"):
+		var charge_t: float = clampf(
+			(_kick_charge - shot_charge_min) / maxf(0.05, shot_charge_max - shot_charge_min),
+			0.0,
+			1.0
+		)
+		var horiz_speed: float = lerpf(shot_min_speed, shot_max_speed, charge_t)
+		var vertical_vel: float = lerpf(shot_min_vy, shot_max_vy, charge_t)
+		var right_axis: Vector3 = shot_dir.cross(Vector3.UP).normalized()
+		var topspin_ang_vel: Vector3 = -right_axis * lerpf(shot_topspin_min, shot_topspin_max, charge_t)
+		_ball.call("request_kick", shot_dir, horiz_speed, vertical_vel, false, 0.28, topspin_ang_vel, &"shot", self)
+	_cancel_shot_charge()
+	_shot_cooldown_timer = shot_cooldown_duration
+
+
+func _cancel_shot_charge() -> void:
+	_shot_charging = false
+	_kick_charge = 0.0
+	_update_charge_bar()
+
+
+func _update_charge_bar() -> void:
+	if _charge_bar == null:
+		return
+	if not _shot_charging:
+		_charge_bar.visible = false
+		return
+	_charge_bar.visible = true
+	var bar_height: float = maxf(0.06, _kick_charge * charge_bar_max_height)
+	_charge_bar.scale = Vector3(1.0, bar_height, 1.0)
+	_charge_bar.position = Vector3(0.0, charge_bar_base_y + bar_height * 0.5, 0.0)
+	if _charge_bar_mat != null:
+		var tint: Color = (
+			charge_color_low.lerp(charge_color_mid, _kick_charge * 2.0)
+			if _kick_charge <= 0.5
+			else charge_color_mid.lerp(charge_color_high, (_kick_charge - 0.5) * 2.0)
+		)
+		_charge_bar_mat.albedo_color = tint
+
+
+func _is_player_blocking_west_lane(ball_pos: Vector3) -> bool:
+	if not is_instance_valid(_player):
+		return false
+	var p_pos: Vector3 = _player.global_position
+	if p_pos.x >= ball_pos.x + 0.15 or p_pos.x <= attack_goal_x - 0.5:
+		return false
+	var seg_a := Vector2(ball_pos.x, ball_pos.z)
+	var seg_b := Vector2(attack_goal_x, 0.0)
+	var ab: Vector2 = seg_b - seg_a
+	var ab_len_sq: float = ab.length_squared()
+	if ab_len_sq < 0.0001:
+		return false
+	var t: float = clampf((Vector2(p_pos.x, p_pos.z) - seg_a).dot(ab) / ab_len_sq, 0.0, 1.0)
+	var closest: Vector2 = seg_a + ab * t
+	return Vector2(p_pos.x, p_pos.z).distance_to(closest) < 1.65
+
+
+func _check_tackle_hit() -> bool:
+	if _tackle_hit_ball or not is_instance_valid(_ball) or not _ball.has_method("request_tackle_impulse"):
+		return false
+	var ball_pos: Vector3 = _ball.global_position
+	var rel_y: float = ball_pos.y - global_position.y
+	if rel_y < 0.0 or rel_y > tackle_max_height:
+		return false
+	var to_ball := Vector3(ball_pos.x - global_position.x, 0.0, ball_pos.z - global_position.z)
+	var dist: float = to_ball.length()
+	if dist <= tackle_reach and (dist < 0.05 or (to_ball / dist).dot(_tackle_dir) >= tackle_cone_cos):
+		_tackle_hit_ball = true
+		_tackle_active_timer = minf(_tackle_active_timer, 0.04)
+		_tackle_cooldown_timer = tackle_hit_cooldown
+		_ball.call("request_tackle_impulse", self, _tackle_dir, tackle_hit_push_speed, _player, tackle_victim_lockout)
+		if is_instance_valid(_player) and _player.has_method("apply_tackle_stagger"):
+			var bp_dx: float = ball_pos.x - _player.global_position.x
+			var bp_dz: float = ball_pos.z - _player.global_position.z
+			var op_dx: float = global_position.x - _player.global_position.x
+			var op_dz: float = global_position.z - _player.global_position.z
+			if sqrt(bp_dx * bp_dx + bp_dz * bp_dz) <= 1.75 or sqrt(op_dx * op_dx + op_dz * op_dz) <= 1.95:
+				_player.call("apply_tackle_stagger", tackle_victim_stagger)
+		return true
+	return false
+
+
+func _apply_locomotion(desired_dir: Vector3, band: StringName, speed_scale: float, delta: float) -> void:
+	_current_band = band
+	var active_speed: float = jog_speed
+	var active_accel: float = jog_accel
+	var active_decel: float = jog_decel
+	var active_turn_high: float = jog_turn_rate_high
+
+	if band == &"close_control":
+		active_speed = close_control_speed
+		active_accel = close_control_accel
+		active_decel = close_control_decel
+		active_turn_high = close_control_turn_rate_high
+	elif band == &"sprint":
+		active_speed = sprint_speed
+		active_accel = sprint_accel
+		active_decel = sprint_decel
+		active_turn_high = sprint_turn_rate_high
+
+	active_speed *= speed_scale
+
+	var horiz_vel := Vector3(velocity.x, 0.0, velocity.z)
+	var speed: float = horiz_vel.length()
+
+	if desired_dir.length_squared() < 0.0001:
+		horiz_vel = horiz_vel.move_toward(Vector3.ZERO, active_decel * delta)
+	elif speed < 0.25:
+		horiz_vel = horiz_vel.move_toward(desired_dir * active_speed, active_accel * delta)
+	else:
+		var cur_dir: Vector3 = horiz_vel / speed
+		var alignment: float = cur_dir.dot(desired_dir)
+		var angle_diff: float = cur_dir.angle_to(desired_dir)
+		var speed_ratio: float = clampf(speed / maxf(0.01, active_speed), 0.0, 1.0)
+
+		if alignment < -0.5:
+			var brake_rate: float = active_decel * (1.0 + turn_brake_factor)
+			horiz_vel = horiz_vel.move_toward(desired_dir * active_speed, brake_rate * delta)
+		else:
+			var max_turn: float = lerpf(turn_rate_low_speed, active_turn_high, speed_ratio) * delta
+			var new_dir: Vector3 = cur_dir
+			if angle_diff > 0.0001:
+				var rot_t: float = minf(1.0, max_turn / angle_diff)
+				var turn_sign: float = 1.0 if cur_dir.cross(desired_dir).y >= 0.0 else -1.0
+				new_dir = cur_dir.rotated(Vector3.UP, turn_sign * angle_diff * rot_t).normalized()
+
+			var cut_factor: float = clampf(angle_diff / (PI * 0.5), 0.0, 1.0)
+			var target_speed: float = active_speed * (1.0 - turn_brake_factor * 0.45 * cut_factor * speed_ratio)
+			var speed_rate: float = active_accel if target_speed >= speed else active_decel
+			var new_speed: float = move_toward(speed, target_speed, speed_rate * delta)
+			horiz_vel = new_dir * new_speed
+
+	velocity = Vector3(horiz_vel.x, 0.0, horiz_vel.z)
+	move_and_slide()
+	_clamp_to_pitch()
+
+
+func _face_direction(face_dir: Vector3, delta: float) -> void:
+	var flat := Vector3(face_dir.x, 0.0, face_dir.z)
+	if flat.length_squared() <= 0.001:
+		return
+	var target_yaw: float = atan2(-flat.z, flat.x)
+	var yaw_weight: float = 1.0 - exp(-facing_turn_speed * delta)
+	rotation.y = lerp_angle(rotation.y, target_yaw, yaw_weight)
+
+
+func _clamp_point_to_pitch(pt: Vector3) -> Vector3:
+	var max_x: float = pitch_half_extents.x - body_radius
+	var max_z: float = pitch_half_extents.y - body_radius
+	return Vector3(clampf(pt.x, -max_x, max_x), 0.0, clampf(pt.z, -max_z, max_z))
+
+
+func _clamp_to_pitch() -> void:
+	var max_x: float = pitch_half_extents.x - body_radius
+	var max_z: float = pitch_half_extents.y - body_radius
+	var clamped_x: float = clampf(position.x, -max_x, max_x)
+	var clamped_z: float = clampf(position.z, -max_z, max_z)
+	if clamped_x != position.x:
+		velocity.x = 0.0
+	if clamped_z != position.z:
+		velocity.z = 0.0
+	position = Vector3(clamped_x, 0.0, clamped_z)

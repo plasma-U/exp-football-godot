@@ -1,8 +1,12 @@
 extends Area3D
 
+signal goal_scored(scoring_side: StringName)
+
 @export var flash_color: Color = Color(0.15, 1.0, 0.25, 0.65)
 @export var flash_duration: float = 0.9
 @export var goal_line_x: float = 20.0
+@export var goal_side: int = 1
+@export var scoring_side: StringName = &"player"
 @export var ball_radius: float = 0.2
 @export var inner_post_z: float = 3.57
 @export var crossbar_bottom_y: float = 2.44
@@ -68,14 +72,16 @@ func _trigger_flash() -> void:
 	_goal_latched = true
 	_flash_timer = flash_duration
 	_apply_color(flash_color)
+	goal_scored.emit(scoring_side)
 
 func _is_ball_body(body: Node3D) -> bool:
 	return body != null and (body is RigidBody3D or body.name == "Ball")
 
 func _is_whole_ball_in_goal(body: Node3D) -> bool:
 	var pos: Vector3 = body.global_position
+	var past_line: bool = pos.x >= goal_line_x + ball_radius if goal_side >= 0 else pos.x <= -goal_line_x - ball_radius
 	return (
-		pos.x >= goal_line_x + ball_radius
+		past_line
 		and absf(pos.z) <= inner_post_z
 		and pos.y <= crossbar_bottom_y
 	)
