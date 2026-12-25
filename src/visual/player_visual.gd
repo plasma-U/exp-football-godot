@@ -28,6 +28,16 @@ const ACTION_KICK_CHARGE: StringName = &"KickCharge"
 const ACTION_KICK_PASS: StringName = &"KickPass"
 const ACTION_KICK_SHOT: StringName = &"KickShot"
 const ACTION_KICK_LOB: StringName = &"KickLob"
+const ACTION_STANDING_TACKLE: StringName = &"StandingTackle"
+const ACTION_TURN_KICK: StringName = &"TurnKick"
+const ACTION_SIDE_VOLLEY: StringName = &"SideVolley"
+const ACTION_PIVOT_TURN: StringName = &"PivotTurn"
+
+const SIDE_VOLLEY_MIN_REL_Y: float = 0.42
+const TURN_KICK_MIN_ANGLE_RAD: float = 0.6632251 # 38 deg
+const PIVOT_TURN_MIN_SPEED: float = 2.2
+const PIVOT_TURN_MAX_DOT: float = -0.25
+const PIVOT_TURN_COOLDOWN: float = 0.45
 
 const PRIORITY_NONE: int = 0
 const PRIORITY_DRIBBLE: int = 1
@@ -47,6 +57,10 @@ const ACTION_CLIP_PATHS: Dictionary = {
 	"KickPass": "res://assets/characters/player/animations/kick_pass.glb",
 	"KickShot": "res://assets/characters/player/animations/kick_shot.glb",
 	"KickLob": "res://assets/characters/player/animations/kick_lob.glb",
+	"StandingTackle": "res://assets/characters/player/animations/standing_tackle.glb",
+	"TurnKick": "res://assets/characters/player/animations/turn_kick.glb",
+	"SideVolley": "res://assets/characters/player/animations/side_volley.glb",
+	"PivotTurn": "res://assets/characters/player/animations/pivot_turn.glb",
 }
 const ONESHOT_ACTION_ORDER: Array[StringName] = [
 	ACTION_DRIBBLE_TOUCH,
@@ -54,6 +68,10 @@ const ONESHOT_ACTION_ORDER: Array[StringName] = [
 	ACTION_KICK_PASS,
 	ACTION_KICK_SHOT,
 	ACTION_KICK_LOB,
+	ACTION_STANDING_TACKLE,
+	ACTION_TURN_KICK,
+	ACTION_SIDE_VOLLEY,
+	ACTION_PIVOT_TURN,
 ]
 
 const BAND_CLOSE: StringName = &"close_control"
@@ -155,6 +173,9 @@ var _kick_charge_blend: float = 0.0
 
 var _prev_velocity: Vector3 = Vector3.ZERO
 var _has_prev_velocity: bool = false
+var _prev_travel_dir: Vector3 = Vector3.RIGHT
+var _has_prev_travel_dir: bool = false
+var _pivot_turn_cooldown: float = 0.0
 var _last_speed_ratio: float = 0.0
 var _lean_rad: Vector2 = Vector2.ZERO       # x = pitch (+fwd), y = roll (+right)
 var _target_lean_rad: Vector2 = Vector2.ZERO
@@ -163,6 +184,7 @@ var _chest_bone_idx: int = -1
 
 var _foot_ik := FootIKSolver.new()
 var _arm_sync := ArmSyncSolver.new()
+var _bound_actor: Node = null
 var _bound_ball: Node = null
 var _ball_radius: float = DEFAULT_BALL_RADIUS
 var _ik_active: bool = false
@@ -182,12 +204,32 @@ func _ready() -> void:
 	if use_custom_kit:
 		apply_kit_colors(kit_jersey_color, kit_shorts_color, kit_socks_color, kit_boots_color)
 	_ensure_animation_setup()
+	_bind_parent_actor()
 	_try_bind_ball()
 
 
 func _exit_tree() -> void:
+	_disconnect_parent_actor()
 	_disconnect_ball_signals(_bound_ball)
 	_bound_ball = null
+
+
+func _bind_parent_actor() -> void:
+	var parent_node := get_parent()
+	if parent_node == _bound_actor:
+		return
+	_disconnect_parent_actor()
+	_bound_actor = parent_node
+	if _bound_actor != null and _bound_actor.has_signal(&"standing_tackle_started"):
+		if not _bound_actor.is_connected(&"standing_tackle_started", on_standing_tackle_started):
+			_bound_actor.connect(&"standing_tackle_started", on_standing_tackle_started)
+
+
+func _disconnect_parent_actor() -> void:
+	if _bound_actor != null and is_instance_valid(_bound_actor):
+		if _bound_actor.has_signal(&"standing_tackle_started") and _bound_actor.is_connected(&"standing_tackle_started", on_standing_tackle_started):
+			_bound_actor.disconnect(&"standing_tackle_started", on_standing_tackle_started)
+	_bound_actor = null
 
 
 func _process(delta: float) -> void:
@@ -885,6 +927,7 @@ func update_locomotion(
 		_lean_rad = _lean_rad.lerp(_target_lean_rad, smooth_w)
 		_prev_velocity = vel
 
+	_pivot_turn_cooldown = maxf(0.0, _pivot_turn_cooldown - maxf(0.0, delta))
 	var speed: float = vel.length()
 	if speed < MIN_MOVE_SPEED:
 		_facing_travel_angle = 0.0
@@ -899,6 +942,13 @@ func update_locomotion(
 
 	_last_speed_ratio = clampf(speed / NOMINAL_SPEED_SPRINT, 0.0, 1.0)
 	var vel_dir: Vector3 = vel / speed
+	if speed >= PIVOT_TURN_MIN_SPEED:
+		if _has_prev_travel_dir and _pivot_turn_cooldown <= 0.0 and vel_dir.dot(_prev_travel_dir) <= PIVOT_TURN_MAX_DOT:
+			var pivot_foot: StringName = FootIKSolver.SIDE_LEFT if _prev_travel_dir.cross(vel_dir).y >= 0.0 else FootIKSolver.SIDE_RIGHT
+			_fire_action(ACTION_PIVOT_TURN, PRIORITY_DRIBBLE, 1.0, pivot_foot)
+			_pivot_turn_cooldown = PIVOT_TURN_COOLDOWN
+		_prev_travel_dir = vel_dir
+		_has_prev_travel_dir = true
 	var dot_fwd: float = vel_dir.dot(fwd)
 	var dot_right: float = vel_dir.dot(right)
 	_facing_travel_angle = atan2(dot_right, dot_fwd)
@@ -1027,6 +1077,8 @@ func _kick_type_to_action(kick_type: StringName) -> StringName:
 			return ACTION_KICK_PASS
 		&"lob":
 			return ACTION_KICK_LOB
+		&"tackle":
+			return ACTION_STANDING_TACKLE
 		_:
 			return ACTION_KICK_SHOT
 
@@ -1109,29 +1161,71 @@ func on_ball_received(contact_world_pos: Vector3, out_dir: Vector3, _receive_spe
 	_ik_active = true
 
 
+func on_standing_tackle_started(lunge_dir: Vector3) -> void:
+	_ensure_animation_setup()
+	_abort_kick_charge()
+	var refs: Array = _get_player_pose_refs()
+	var player_pos: Vector3 = refs[0] as Vector3
+	var facing_fwd: Vector3 = refs[1] as Vector3
+	var flat_lunge: Vector3 = _resolve_flat_dir(lunge_dir, facing_fwd)
+	var foot_side: StringName = FootIKSolver.SIDE_RIGHT
+	if _bound_ball != null and is_instance_valid(_bound_ball) and _bound_ball is Node3D:
+		foot_side = _foot_ik.select_foot_for_ball(player_pos, flat_lunge, (_bound_ball as Node3D).global_position, IK_FOOT_DEADZONE)
+	_fire_action(ACTION_STANDING_TACKLE, PRIORITY_KICK, 1.0, foot_side)
+
+
 func on_kick_executed(contact_world_pos: Vector3, kick_dir: Vector3, kick_type: StringName, spin_vec: Vector3) -> void:
 	_ensure_animation_setup()
 	_abort_kick_charge()
-	if not _can_trigger_action(PRIORITY_KICK):
-		return
-	var action_name: StringName = _kick_type_to_action(kick_type)
+	_sync_action_state()
 
 	var refs: Array = _get_player_pose_refs()
 	var player_pos: Vector3 = refs[0] as Vector3
 	var facing_fwd: Vector3 = refs[1] as Vector3
 	var flat_kick: Vector3 = _resolve_flat_dir(kick_dir, facing_fwd)
 
-	# Spin-side foot bias: left curl (+Y spin > 1.0) -> R foot; right curl (<-1.0) -> L foot.
+	var keep_playing_tackle: bool = (
+		kick_type == &"tackle"
+		and _active_action_name == ACTION_STANDING_TACKLE
+		and (is_action_active() or _action_fire_pending)
+	)
 	var selected_foot: StringName
-	if spin_vec.y > IK_SPIN_BIAS_THRESHOLD:
-		selected_foot = FootIKSolver.SIDE_RIGHT
-	elif spin_vec.y < -IK_SPIN_BIAS_THRESHOLD:
-		selected_foot = FootIKSolver.SIDE_LEFT
+	if keep_playing_tackle:
+		if _active_action_foot != &"":
+			selected_foot = _active_action_foot
+		elif spin_vec.y > IK_SPIN_BIAS_THRESHOLD:
+			selected_foot = FootIKSolver.SIDE_RIGHT
+		elif spin_vec.y < -IK_SPIN_BIAS_THRESHOLD:
+			selected_foot = FootIKSolver.SIDE_LEFT
+		else:
+			selected_foot = _foot_ik.select_foot_for_ball(player_pos, facing_fwd, contact_world_pos, IK_FOOT_DEADZONE)
 	else:
-		selected_foot = _foot_ik.select_foot_for_ball(player_pos, facing_fwd, contact_world_pos, IK_FOOT_DEADZONE)
-
-	if not _fire_action(action_name, PRIORITY_KICK, 1.0, selected_foot):
-		return
+		if not _can_trigger_action(PRIORITY_KICK):
+			return
+		var action_name: StringName
+		var facing_flat: Vector3 = _resolve_flat_dir(facing_fwd, Vector3.RIGHT)
+		var right := Vector3(-facing_flat.z, 0.0, facing_flat.x)
+		var rel_y: float = contact_world_pos.y - player_pos.y
+		var kick_angle: float = atan2(flat_kick.dot(right), flat_kick.dot(facing_flat))
+		if kick_type == &"tackle":
+			action_name = ACTION_STANDING_TACKLE
+		elif rel_y >= SIDE_VOLLEY_MIN_REL_Y:
+			action_name = ACTION_SIDE_VOLLEY
+		elif absf(kick_angle) >= TURN_KICK_MIN_ANGLE_RAD:
+			action_name = ACTION_TURN_KICK
+		else:
+			action_name = _kick_type_to_action(kick_type)
+		# Spin-side foot bias: left curl (+Y spin > 1.0) -> R foot; right curl (<-1.0) -> L foot.
+		if spin_vec.y > IK_SPIN_BIAS_THRESHOLD:
+			selected_foot = FootIKSolver.SIDE_RIGHT
+		elif spin_vec.y < -IK_SPIN_BIAS_THRESHOLD:
+			selected_foot = FootIKSolver.SIDE_LEFT
+		elif action_name == ACTION_TURN_KICK:
+			selected_foot = FootIKSolver.SIDE_RIGHT if kick_angle >= 0.0 else FootIKSolver.SIDE_LEFT
+		else:
+			selected_foot = _foot_ik.select_foot_for_ball(player_pos, facing_fwd, contact_world_pos, IK_FOOT_DEADZONE)
+		if not _fire_action(action_name, PRIORITY_KICK, 1.0, selected_foot):
+			return
 
 	var target: Vector3 = contact_world_pos - flat_kick * IK_KICK_BOOT_CLEARANCE
 	target.y = maxf(0.0, target.y)
@@ -1341,6 +1435,9 @@ func reset_visual() -> void:
 	_kick_charge_blend = 0.0
 	_prev_velocity = Vector3.ZERO
 	_has_prev_velocity = false
+	_prev_travel_dir = Vector3.RIGHT
+	_has_prev_travel_dir = false
+	_pivot_turn_cooldown = 0.0
 	_last_speed_ratio = 0.0
 	_lean_rad = Vector2.ZERO
 	_target_lean_rad = Vector2.ZERO

@@ -1,5 +1,7 @@
 extends CharacterBody3D
 
+signal standing_tackle_started(lunge_dir: Vector3)
+
 @export var jog_speed: float = 5.2
 @export var jog_accel: float = 18.0
 @export var jog_decel: float = 16.0
@@ -49,6 +51,7 @@ extends CharacterBody3D
 @export var post_kick_cooldown: float = 0.28
 @export var kick_buffer_duration: float = 0.28
 @export var kick_min_aim_dist: float = 0.05
+@export var kick_face_align_duration: float = 0.22
 
 @export var charge_bar_base_y: float = 2.05
 @export var charge_bar_max_height: float = 1.0
@@ -112,6 +115,8 @@ var _tackle_cooldown_timer: float = 0.0
 var _stagger_timer: float = 0.0
 var _tackle_hit_ball: bool = false
 var _tackle_dir: Vector3 = Vector3.RIGHT
+var _kick_face_dir: Vector3 = Vector3.ZERO
+var _kick_face_timer: float = 0.0
 
 func _ready() -> void:
 	_coast_decel = jog_decel
@@ -147,6 +152,7 @@ func _physics_process(delta: float) -> void:
 	_tackle_cooldown_timer = maxf(0.0, _tackle_cooldown_timer - delta)
 	_tackle_recovery_timer = maxf(0.0, _tackle_recovery_timer - delta)
 	_stagger_timer = maxf(0.0, _stagger_timer - delta)
+	_kick_face_timer = maxf(0.0, _kick_face_timer - delta)
 
 	if _tackle_active_timer > 0.0:
 		var t_ratio: float = clampf(_tackle_active_timer / maxf(0.01, tackle_active_duration), 0.0, 1.0)
@@ -261,6 +267,9 @@ func _physics_process(delta: float) -> void:
 		if to_reticle.length() >= close_control_facing_min_dist:
 			face_dir = to_reticle
 			has_face_dir = true
+	elif _kick_face_timer > 0.0 and _kick_face_dir.length_squared() > 0.001:
+		face_dir = _kick_face_dir
+		has_face_dir = true
 	else:
 		face_dir = desired_dir if desired_dir.length_squared() >= 0.0001 else Vector3(velocity.x, 0.0, velocity.z)
 		has_face_dir = face_dir.length_squared() > 0.001
@@ -372,6 +381,7 @@ func try_standing_tackle() -> bool:
 	_tackle_hit_ball = false
 	_tackle_dir = dir
 	rotation.y = atan2(-_tackle_dir.z, _tackle_dir.x)
+	standing_tackle_started.emit(_tackle_dir)
 	_check_tackle_hit()
 	return true
 
@@ -423,6 +433,8 @@ func reset_to_start() -> void:
 	_stagger_timer = 0.0
 	_tackle_hit_ball = false
 	_tackle_dir = Vector3.RIGHT
+	_kick_face_timer = 0.0
+	_kick_face_dir = Vector3.ZERO
 	if _body_mat != null:
 		_body_mat.albedo_color = color_jog
 	var player_visual: Node = get_node_or_null("PlayerVisual")
@@ -628,4 +640,6 @@ func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0) 
 				initial_ang_vel += Vector3.UP * (spin_dir * lerpf(lob_curl_spin_min, lob_curl_spin_max, c))
 		_:
 			return
+	_kick_face_dir = dir
+	_kick_face_timer = kick_face_align_duration
 	_ball.call("request_kick", dir, horiz_speed, vertical_vel, is_lob, post_kick_cooldown, initial_ang_vel, kick_type)

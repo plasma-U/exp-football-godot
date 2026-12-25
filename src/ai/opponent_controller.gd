@@ -1,6 +1,8 @@
 extends CharacterBody3D
 class_name OpponentController
 
+signal standing_tackle_started(lunge_dir: Vector3)
+
 enum AIState {
 	DEFEND_JOCKEY,
 	PRESS_CONTEST,
@@ -31,6 +33,8 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 @export var turn_brake_factor: float = 0.55
 @export var turn_rate_low_speed: float = 16.0
 @export var facing_turn_speed: float = 14.0
+@export var max_yaw_rate_moving: float = 7.5
+@export var max_yaw_rate_idle: float = 5.0
 
 @export var pitch_half_extents: Vector2 = Vector2(20.0, 12.5)
 @export var body_radius: float = 0.35
@@ -108,6 +112,12 @@ var _shot_charge_target: float = 0.30
 var _shot_target_pos: Vector3 = Vector3(-20.0, 0.0, 0.0)
 var _shot_cooldown_timer: float = 0.0
 var _shot_variance_idx: int = 0
+
+var _evade_side: float = 1.0
+var _evade_commit_timer: float = 0.0
+var _wrap_side: float = 1.0
+var _wrap_commit_timer: float = 0.0
+var _is_beaten_recovering: bool = false
 
 
 func _ready() -> void:
@@ -251,6 +261,7 @@ func try_standing_tackle() -> bool:
 	_ai_state = AIState.TACKLE_LUNGE
 	_current_band = &"sprint"
 	rotation.y = atan2(-_tackle_dir.z, _tackle_dir.x)
+	standing_tackle_started.emit(_tackle_dir)
 	_check_tackle_hit()
 	return true
 
@@ -279,6 +290,11 @@ func reset_to_start() -> void:
 	_shot_cooldown_timer = 0.0
 	_shot_variance_idx = 0
 	_shot_target_pos = Vector3(attack_goal_x, 0.0, 0.0)
+	_evade_side = 1.0
+	_evade_commit_timer = 0.0
+	_wrap_side = 1.0
+	_wrap_commit_timer = 0.0
+	_is_beaten_recovering = false
 	_cancel_shot_charge()
 	var player_visual: Node = get_node_or_null("PlayerVisual")
 	if player_visual != null and player_visual.has_method("reset_visual"):
@@ -299,6 +315,8 @@ func _physics_process(delta: float) -> void:
 	_tackle_recovery_timer = maxf(0.0, _tackle_recovery_timer - delta)
 	_stagger_timer = maxf(0.0, _stagger_timer - delta)
 	_shot_cooldown_timer = maxf(0.0, _shot_cooldown_timer - delta)
+	_evade_commit_timer = maxf(0.0, _evade_commit_timer - delta)
+	_wrap_commit_timer = maxf(0.0, _wrap_commit_timer - delta)
 
 	if _tackle_active_timer > 0.0:
 		_ai_state = AIState.TACKLE_LUNGE
@@ -330,12 +348,16 @@ func _physics_process(delta: float) -> void:
 		var to_goal := Vector3(retreat_target.x - position.x, 0.0, retreat_target.z - position.z)
 		var move_dir: Vector3 = to_goal.normalized() if to_goal.length_squared() > 0.01 else Vector3.RIGHT
 		var face_dir: Vector3 = get_facing_direction()
+		var skip_recover_face: bool = false
 		if is_instance_valid(_ball):
 			var to_ball := Vector3(_ball.global_position.x - global_position.x, 0.0, _ball.global_position.z - global_position.z)
-			if to_ball.length_squared() > 0.001:
+			if to_ball.length() < 0.35:
+				skip_recover_face = true
+			elif to_ball.length_squared() > 0.001:
 				face_dir = to_ball.normalized()
 		_apply_locomotion(move_dir, &"jog", scale_factor, delta)
-		_face_direction(face_dir, delta)
+		if not skip_recover_face:
+			_face_direction(face_dir, delta)
 		return
 
 	if not is_instance_valid(_ball):
@@ -411,25 +433,30 @@ func _physics_process(delta: float) -> void:
 				var safe_max_z: float = pitch_half_extents.y - 2.2
 				var room_pos_z: float = safe_max_z - ball_pos.z
 				var room_neg_z: float = ball_pos.z - (-safe_max_z)
-				var side: float = 1.0 if room_pos_z >= room_neg_z else -1.0
-				if absf(p_offset.z) >= 0.75:
-					var away_side: float = -1.0 if p_offset.z > 0.0 else 1.0
-					var away_room: float = room_pos_z if away_side > 0.0 else room_neg_z
-					if away_room >= 2.0:
-						side = away_side
-				move_target.z = clampf(ball_pos.z + side * 3.8, -safe_max_z, safe_max_z)
+				if _evade_commit_timer <= 0.0:
+					var side: float = 1.0 if room_pos_z >= room_neg_z else -1.0
+					if absf(p_offset.z) >= 0.75:
+						var away_side: float = -1.0 if p_offset.z > 0.0 else 1.0
+						var away_room: float = room_pos_z if away_side > 0.0 else room_neg_z
+						if away_room >= 2.0:
+							side = away_side
+					_evade_side = side
+					_evade_commit_timer = 0.55
+				move_target.z = clampf(ball_pos.z + _evade_side * 3.8, -safe_max_z, safe_max_z)
 
 		var dribble_vec := Vector3(move_target.x - ball_pos.x, 0.0, move_target.z - ball_pos.z)
 		var dribble_dir: Vector3 = dribble_vec.normalized() if dribble_vec.length_squared() > 0.0001 else Vector3.LEFT
-		if ai_ball_dist > 0.65:
-			var approach_pt: Vector3 = ball_pos - dribble_dir * 0.25
-			if global_position.x < ball_pos.x - 0.15:
-				var side_sign: float = 1.0 if global_position.z >= ball_pos.z else -1.0
-				approach_pt = Vector3(ball_pos.x + 0.55, 0.0, ball_pos.z + side_sign * 0.75)
+		if global_position.x < ball_pos.x - 0.35:
+			if _wrap_commit_timer <= 0.0:
+				_wrap_side = 1.0 if global_position.z >= ball_pos.z else -1.0
+				_wrap_commit_timer = 0.45
+			var approach_pt := Vector3(ball_pos.x + 0.55, 0.0, ball_pos.z + _wrap_side * 0.75)
 			var to_approach := Vector3(approach_pt.x - global_position.x, 0.0, approach_pt.z - global_position.z)
 			desired_dir = to_approach.normalized() if to_approach.length_squared() > 0.0001 else to_ball_dir
 		else:
-			desired_dir = dribble_dir
+			var blend_t: float = clampf((ai_ball_dist - 0.45) / 0.65, 0.0, 1.0)
+			var blended_dir: Vector3 = dribble_dir.lerp(to_ball_dir, blend_t)
+			desired_dir = blended_dir.normalized() if blended_dir.length_squared() > 0.0001 else dribble_dir
 
 		if player_dist > 4.2:
 			desired_band = &"sprint"
@@ -437,7 +464,8 @@ func _physics_process(delta: float) -> void:
 			desired_band = &"jog"
 		else:
 			desired_band = &"close_control"
-		face_dir = desired_dir
+		var horiz_speed: float = Vector2(velocity.x, velocity.z).length()
+		face_dir = Vector3(velocity.x, 0.0, velocity.z) if horiz_speed > 0.6 else dribble_dir
 	elif player_has_ball:
 		var goal_vec := Vector3(defend_goal_x - ball_pos.x, 0.0, -ball_pos.z)
 		var to_goal_dir: Vector3 = goal_vec.normalized() if goal_vec.length_squared() > 0.0001 else Vector3.RIGHT
@@ -446,9 +474,14 @@ func _physics_process(delta: float) -> void:
 		var to_jockey := Vector3(jockey_pt.x - global_position.x, 0.0, jockey_pt.z - global_position.z)
 		var jockey_dist: float = to_jockey.length()
 
-		if global_position.x < ball_pos.x + 0.2:
+		if global_position.x < ball_pos.x - 0.15:
+			_is_beaten_recovering = true
+		elif global_position.x >= ball_pos.x + 0.15:
+			_is_beaten_recovering = false
+
+		if _is_beaten_recovering:
 			_ai_state = AIState.DEFEND_JOCKEY
-			desired_dir = to_jockey.normalized() if jockey_dist > 0.05 else Vector3.ZERO
+			desired_dir = to_jockey.normalized() if jockey_dist > 0.32 else Vector3.ZERO
 			desired_band = &"sprint"
 			_tackle_reaction_timer = 0.0
 		elif ball_pos.x > press_trigger_x or ai_ball_dist <= 3.0 or (player_speed < 2.2 and ai_ball_dist <= 5.5):
@@ -477,7 +510,7 @@ func _physics_process(delta: float) -> void:
 				_tackle_reaction_timer = maxf(0.0, _tackle_reaction_timer - delta * 2.0)
 		else:
 			_ai_state = AIState.DEFEND_JOCKEY
-			desired_dir = to_jockey.normalized() if jockey_dist > 0.12 else Vector3.ZERO
+			desired_dir = to_jockey.normalized() if jockey_dist > 0.32 else Vector3.ZERO
 			desired_band = &"close_control" if jockey_dist <= 1.2 else &"jog"
 			_tackle_reaction_timer = 0.0
 		face_dir = to_ball_dir
@@ -496,10 +529,12 @@ func _physics_process(delta: float) -> void:
 			desired_band = &"jog"
 		else:
 			desired_band = &"close_control"
-		face_dir = desired_dir if intercept_dist > 0.3 else to_ball_dir
+		face_dir = desired_dir if intercept_dist > 0.6 else to_ball_dir
 
 	_apply_locomotion(desired_dir, desired_band, 1.0, delta)
-	_face_direction(face_dir, delta)
+	var using_to_ball_facing: bool = _ai_state != AIState.ATTACK_DRIBBLE and face_dir.is_equal_approx(to_ball_dir)
+	if not (ai_ball_dist < 0.35 and using_to_ball_facing):
+		_face_direction(face_dir, delta)
 
 
 func _start_shot_charge(ball_pos: Vector3) -> void:
@@ -666,8 +701,14 @@ func _face_direction(face_dir: Vector3, delta: float) -> void:
 	if flat.length_squared() <= 0.001:
 		return
 	var target_yaw: float = atan2(-flat.z, flat.x)
-	var yaw_weight: float = 1.0 - exp(-facing_turn_speed * delta)
-	rotation.y = lerp_angle(rotation.y, target_yaw, yaw_weight)
+	var diff: float = angle_difference(rotation.y, target_yaw)
+	if absf(diff) < 0.04:
+		return
+	var horiz_speed: float = Vector2(velocity.x, velocity.z).length()
+	var max_rate: float = max_yaw_rate_idle if horiz_speed < 0.8 else max_yaw_rate_moving
+	var smooth_step: float = diff * (1.0 - exp(-facing_turn_speed * delta))
+	var max_step: float = max_rate * delta
+	rotation.y += clampf(smooth_step, -max_step, max_step)
 
 
 func _clamp_point_to_pitch(pt: Vector3) -> Vector3:

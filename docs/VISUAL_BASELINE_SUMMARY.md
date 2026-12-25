@@ -1,6 +1,6 @@
-# Visual Design Baseline Summary (Phases V1–V5 + Arm Sync)
+# Visual Design Baseline Summary (Phases V1–V7 + Arm Sync)
 
-All core Visual/3D Design Track assets, animations, procedural IK, bilateral left-foot mirroring, live foot-to-arm synchronization, and multi-actor kit/signal support are implemented and verified in Blender 5.3 and Godot 4.8. Core gameplay physics remain completely untouched.
+All core Visual/3D Design Track assets, animations, procedural IK, bilateral left-foot mirroring, live foot-to-arm synchronization, dedicated `StandingTackle`, `TurnKick`, `SideVolley`, and `PivotTurn` animations/routing, and multi-actor kit/signal support are implemented in Blender 5.3 and Godot 4.8. Core gameplay physics remain completely untouched.
 
 ## Blender 5.3 Pipeline & Modular Source Files
 - `assets_src/.gdignore` — prevents Godot from importing `.blend`/`.py` source files.
@@ -8,7 +8,7 @@ All core Visual/3D Design Track assets, animations, procedural IK, bilateral lef
 - `assets_src/blender/player_modular.blend` — canonical humanoid `Armature` + 6 separate modular mesh objects (`build_player_modular.py`, `apply_player_uv_materials.py`, `build_player_rig.py`, `skin_player_modular.py`).
 - `assets_src/blender/football.blend` — 3D football source (`build_football.py`).
 - `assets_src/blender/animations/export_anim_glb.py` — reusable animation-only exporter (`50 fps`, Blender 5.3 slotted-action safe `LINEAR` FCurves, `0` meshes, `0` skins, `22` canonical bones, `Root` pinned at `(0, 0, 0)`, biomechanical gait/arm/hand audits).
-- Animation generator scripts: `build_anim_idle_close_control.py`, `build_anim_jog_sprint.py`, `build_anim_dribble_touch.py`, `build_anim_receive_kick_charge.py`, `build_anim_kicks.py`.
+- Animation generator scripts: `build_anim_idle_close_control.py`, `build_anim_jog_sprint.py`, `build_anim_dribble_touch.py`, `build_anim_receive_kick_charge.py`, `build_anim_kicks.py`, `build_anim_standing_tackle.py`, `build_anim_turn_strikes.py`.
 
 ## Canonical Rig & 3D Football Exports
 - **`assets/characters/player/player_rig.glb`** (`233,920 B`, **0 animations**, 1 `Skeleton3D`, height `1.8000 m`, soles at `0.0000 m`, mirror error `0.000000 m`):
@@ -23,7 +23,7 @@ All core Visual/3D Design Track assets, animations, procedural IK, bilateral lef
   - Clean normalized weights (`max_inf <= 3`, `0` unweighted, `0` `Root` weight, `0` cross-region bleed).
 - **`assets/props/ball/football.glb`** (`48,920 B`, **0 animations**): `Mesh_Ball` (`1,800` tris, `0.20 m` radius, centered at `(0, 0, 0)`, `Mat_BallPrimary` / `Mat_BallSecondary` spin pattern).
 
-## Separate Animation-Only Clips (10 Clips)
+## Separate Animation-Only Clips (14 Clips)
 All clips reside as armature-only `.blend` sources under `assets_src/blender/animations/` and animation-only `.glb` files under `assets/characters/player/animations/` (`50 fps`, `0` meshes, `0` skins, `22` canonical bones, `Root` pinned at `(0, 0, 0)`). Gait clips passed upgraded biomechanical audits (`mean_swing_knee > mean_stance_knee`, `contra_ratio = 1.00`, natural elbow backswing, tucked athletic hand corridor, active wrist/hand follow-through):
 
 | Clip | Library | Loop | Duration | Key Verified Characteristics |
@@ -38,13 +38,20 @@ All clips reside as armature-only `.blend` sources under `assets_src/blender/ani
 | `KickPass` | `&"actions"` | `LOOP_NONE` | `0.38 s` | Side-foot controlled push (`46.7°` external yaw, strike lean `11.1°`) |
 | `KickShot` | `&"actions"` | `LOOP_NONE` | `0.44 s` | Forward-leaning (`23.8°`) instep power drive |
 | `KickLob` | `&"actions"` | `LOOP_NONE` | `0.46 s` | Backward-leaning (`-17.9°`) lofted chip, high follow-through (`0.489 m`) |
+| `StandingTackle` | `&"actions"` | `LOOP_NONE` | `0.36 s` | Low lunging medial block (`hipsDrop=0.099 m`, `rFootSweep=0.932 m`, `peakFootRZ=0.160 m`, `peakYaw=34.4°`, `bootMinZ=-0.0021 m`, `handP2P=(16.5°,13.7°)`) |
+| `TurnKick` | `&"actions"` | `LOOP_NONE` | `0.44 s` | Side-turning hook/drive (`hipsYawSweep=55.8° [-23.8°,32.0°]`, `hipsDrop=0.058 m`, `peakFootRZ=0.515 m`, `bootMinZ=-0.0009 m`, `minKneeFlex=0.249`, `handP2P=(22.4°,19.0°)`) |
+| `SideVolley` | `&"actions"` | `LOOP_NONE` | `0.46 s` | High side-on volley (`peakFootRZ=0.704 m`, `hipsYawSweep=45.2° [-19.5°,25.7°]`, `hipsDrop=0.089 m`, `bootMinZ=-0.0099 m`, `minKneeFlex=0.179`, `handP2P=(17.9°,17.9°)`) |
+| `PivotTurn` | `&"actions"` | `LOOP_NONE` | `0.34 s` | Sharp-cut 180° reversal pivot (`hipsDrop=0.071 m`, `hipsYawSweep=47.6° [-19.7°,27.9°]`, `peakFootRZ=0.178 m`, `bootMinZ=0.0003 m`, `minKneeFlex=0.284`, `handP2P=(17.9°,17.9°)`) |
 
-All 5 one-shot action clips (`DribbleTouch`, `ReceiveCushion`, `KickPass`, `KickShot`, `KickLob`) also generate exact sagittal-plane mirrored left-foot variants (`*_L`) inside Godot's `&"actions"` library at runtime.
+All 9 one-shot action clips (`DribbleTouch`, `ReceiveCushion`, `KickPass`, `KickShot`, `KickLob`, `StandingTackle`, `TurnKick`, `SideVolley`, `PivotTurn`) also generate exact sagittal-plane mirrored left-foot variants (`*_L`) inside Godot's `&"actions"` library at runtime.
 
 ## Godot Visual Layer (`src/visual/`)
 - **`player_visual.tscn` + `player_visual.gd` (`class_name PlayerVisual`):**
   - `ModelRoot` rotated `+90°` around `+Y` (glTF `+Z` forward -> `Player` local `+X`, `.L -> -Z`, `.R -> +Z`, soles at `Y = 0.0`).
-  - `AnimationNodeBlendTree`: `StateMachine -> TimeScale` (speed-scaled, negative `TimeScale` backpedal) `-> KickChargeBlend` (`KickChargeSeek -> KickChargeHold scale=0.0`) `-> ActionOneShot` (`ActionTransition` with 10 right/left inputs, priority `Kick* (3) > ReceiveCushion (2) > DribbleTouch (1)`).
+  - `AnimationNodeBlendTree`: `StateMachine -> TimeScale` (speed-scaled, negative `TimeScale` backpedal) `-> KickChargeBlend` (`KickChargeSeek -> KickChargeHold scale=0.0`) `-> ActionOneShot` (`ActionTransition` with 18 right/left inputs, priority `Kick*/StandingTackle/TurnKick/SideVolley (3) > ReceiveCushion (2) > DribbleTouch/PivotTurn (1)`).
+  - Angle/height kick routing: non-tackle kicks at `rel_y >= 0.42 m` route to `SideVolley`; kicks with `|kick_angle| >= 38°` route to `TurnKick` (selecting foot by turn direction unless spin bias overrides); straight low kicks route to `KickPass`/`KickShot`/`KickLob`.
+  - Velocity reversal routing: `update_locomotion()` triggers `PivotTurn` at `PRIORITY_DRIBBLE` when `speed >= 2.2 m/s`, `vel_dir.dot(prev_travel_dir) <= -0.25`, and cooldown (`0.45 s`) is ready.
+  - Read-only Controlled Bridge hooks: `Player` and `Opponent` emit `standing_tackle_started(lunge_dir)` on tackle start (triggering `StandingTackle` on miss or hit); `Ball` tags tackle emits with `&"tackle"` so `PlayerVisual` locks Foot IK + `ArmSyncSolver` without restarting the already-playing lunge clip.
   - Canonical action getter (`get_active_action_name()`) returns un-suffixed names; `get_active_action_foot()` reports `&"L"`/`&"R"`/`&""`.
   - Procedural upper-body lean (`Spine` 45% / `Chest` 55%, pitch `[-8°, +10°]`, roll `[-8°, +8°]`).
   - Modular away-kit support: `use_custom_kit`, `kit_*_color` exports, and `apply_kit_colors(jersey, shorts, socks, boots)` using per-instance `material_override` duplicates.
@@ -54,5 +61,6 @@ All 5 one-shot action clips (`DribbleTouch`, `ReceiveCushion`, `KickPass`, `Kick
 - **`arm_sync_solver.gd` (`class_name ArmSyncSolver`):** Live post-IK foot-to-arm counterbalance in glTF `Skeleton3D` space: opposite-arm backswing/abduction, elbow opening, hand extension, shoulder follow, chest counter-yaw, bilateral high-ball arm flare, live foot-stride differential bias, sharp-cut outside/inside banking, and `CloseControl` strafe guard, with exponential smoothing and clean `reset()`.
 
 ## Verification Baseline
-- `tests/validate_visual_v5.gd`: **290 checks, 0 failures** (`EXIT=0`).
-- Covers `player_rig.glb` (`0` animations, 22 bones, 6 modular meshes), `football.glb`, all 10 animation-only `.glb` files, mirrored `*_L` action symmetry, `ArmSyncSolver` responses, locomotion elbow backswing & tucked corridor, Foot IK invariants, kick charge hold, action priority, reset, and live solo gameplay regressions.
+- `tests/validate_visual_v5.gd`: **387 checks, 0 failures** (`EXIT=0`), covering all 14 animation-only clips, `TurnKick`/`SideVolley`/`PivotTurn` (+ `*_L` mirrors), angle/height kick routing, and reversal `PivotTurn` cooldown/reset.
+- `tests/validate_1v1.gd`: **70 checks, 0 failures** (`EXIT=0`), including standing tackle HIT/MISS `PlayerVisual` assertions expecting `&"StandingTackle"` and AI anti-spin stability checks (`max_frame_yaw_step=0.1250`, `yaw_sign_reversals=0`, jockey `max_frame_yaw_step=0.0274`).
+- Covers `player_rig.glb` (`0` animations, 22 bones, 6 modular meshes), `football.glb`, all 14 animation-only `.glb` files, mirrored `*_L` action symmetry, `ArmSyncSolver` responses, locomotion elbow backswing & tucked corridor, Foot IK invariants, kick charge hold, action priority, `StandingTackle` start/hit bridge, `TurnKick`/`SideVolley`/`PivotTurn` routing & mirroring, reset, and live solo gameplay regressions.

@@ -1,9 +1,10 @@
 extends SceneTree
 
-## Phase V5 automated validation suite (headless Godot 4.8).
-## Covers all 10 separate animation-only .glb files, locomotion arm-swing polish,
+## Phase V5–V7 automated validation suite (headless Godot 4.8).
+## Covers all 14 separate animation-only .glb files, locomotion arm-swing polish,
 ## untouched 0-anim player_rig.glb, football.glb, external AnimationLibrary (&"actions"),
-## KickCharge scrubbed hold scaling, unified priority one-shot routing, receive & kick
+## KickCharge scrubbed hold scaling, unified priority one-shot routing, StandingTackle
+## start/hit bridge, TurnKick / SideVolley / PivotTurn routing & mirroring, receive & kick
 ## Foot IK contact locks + spin-side bias, R reset, and live solo gameplay regressions.
 
 var _failures: int = 0
@@ -37,6 +38,10 @@ const ANIM_SPECS: Array = [
 	{"file": "kick_pass.glb", "name": "KickPass", "dur": 0.38},
 	{"file": "kick_shot.glb", "name": "KickShot", "dur": 0.44},
 	{"file": "kick_lob.glb", "name": "KickLob", "dur": 0.46},
+	{"file": "standing_tackle.glb", "name": "StandingTackle", "dur": 0.36},
+	{"file": "turn_kick.glb", "name": "TurnKick", "dur": 0.44},
+	{"file": "side_volley.glb", "name": "SideVolley", "dur": 0.46},
+	{"file": "pivot_turn.glb", "name": "PivotTurn", "dur": 0.34},
 ]
 
 const ACTION_NAMES: Array[StringName] = [
@@ -46,6 +51,10 @@ const ACTION_NAMES: Array[StringName] = [
 	&"KickPass",
 	&"KickShot",
 	&"KickLob",
+	&"StandingTackle",
+	&"TurnKick",
+	&"SideVolley",
+	&"PivotTurn",
 ]
 
 
@@ -81,13 +90,14 @@ func _initialize() -> void:
 
 
 func _run_all() -> void:
-	print("=== Phase V5 Visual Validation Start ===")
+	print("=== Phase V7 Visual Validation Start ===")
 	_test_rig_and_ball_integrity()
-	_test_all_10_anim_glbs()
+	_test_all_anim_glbs()
 	_test_arm_swing_polish_and_loop_closure()
 	_test_actions_library_and_cadence()
 	_test_kick_charge_hold_scaling()
 	_test_action_priority_and_kick_routing()
+	_test_turn_kick_side_volley_and_pivot_turn()
 	_test_foot_ik_solver_invariants()
 	_test_mirrored_action_clips_and_routing()
 	_test_arm_sync_solver_live_coupling()
@@ -95,7 +105,7 @@ func _run_all() -> void:
 	await _test_contact_ik_spin_bias_and_reset()
 	await _test_live_solo_gameplay_regressions()
 
-	print("=== Phase V5 Visual Validation Done: %d checks, %d failures ===" % [_checks, _failures])
+	print("=== Phase V7 Visual Validation Done: %d checks, %d failures ===" % [_checks, _failures])
 	quit(0 if _failures == 0 else 1)
 
 
@@ -146,7 +156,7 @@ func _test_rig_and_ball_integrity() -> void:
 		binst.free()
 
 
-func _test_all_10_anim_glbs() -> void:
+func _test_all_anim_glbs() -> void:
 	for spec_var: Variant in ANIM_SPECS:
 		var spec: Dictionary = spec_var as Dictionary
 		var res_path: String = "res://assets/characters/player/animations/" + String(spec["file"])
@@ -437,6 +447,7 @@ func _test_action_priority_and_kick_routing() -> void:
 		{"in": &"shot", "expect": &"KickShot"},
 		{"in": &"kick", "expect": &"KickShot"},
 		{"in": &"lob", "expect": &"KickLob"},
+		{"in": &"tackle", "expect": &"StandingTackle"},
 	]
 	for rc_var: Variant in route_cases:
 		var rc: Dictionary = rc_var as Dictionary
@@ -444,6 +455,97 @@ func _test_action_priority_and_kick_routing() -> void:
 		pv.on_kick_executed(Vector3(0.45, 0.2, 0.0), Vector3.RIGHT, rc["in"] as StringName, Vector3.ZERO)
 		at.advance(0.02)
 		_assert(pv.get_active_action_name() == rc["expect"], "kick_type '%s' routes to %s (got %s)" % [rc["in"], rc["expect"], pv.get_active_action_name()])
+
+	pv.queue_free()
+
+
+func _test_turn_kick_side_volley_and_pivot_turn() -> void:
+	var pv_scene := load("res://src/visual/player_visual.tscn") as PackedScene
+	var pv := pv_scene.instantiate() as PlayerVisual
+	root.add_child(pv)
+	var at := pv.get_animation_tree()
+	var ap := pv.get_animation_player()
+	var skel := pv.get_skeleton()
+
+	# 1. Sideways kick right (Vector3.BACK while facing Vector3.RIGHT) -> TurnKick / &'R'.
+	pv.reset_visual()
+	pv.on_kick_executed(Vector3(0.45, 0.20, 0.14), Vector3.BACK, &"shot", Vector3.ZERO)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() == &"TurnKick", "Sideways kick right routes to TurnKick (got %s)" % pv.get_active_action_name())
+	_assert(pv.get_active_action_foot() == &"R", "Sideways kick right selects &'R' foot (got %s)" % pv.get_active_action_foot())
+
+	# 2. Sideways kick left (Vector3.FORWARD while facing Vector3.RIGHT) -> TurnKick / &'L' (TurnKick_L).
+	pv.reset_visual()
+	pv.on_kick_executed(Vector3(0.45, 0.20, -0.14), Vector3.FORWARD, &"pass", Vector3.ZERO)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() == &"TurnKick", "Sideways kick left routes to TurnKick (got %s)" % pv.get_active_action_name())
+	_assert(pv.get_active_action_foot() == &"L", "Sideways kick left selects &'L' foot (got %s)" % pv.get_active_action_foot())
+
+	# 3. Airborne kick (y = 0.65 m >= 0.42 m) -> SideVolley (and mirrors cleanly on left ball).
+	pv.reset_visual()
+	pv.on_kick_executed(Vector3(0.45, 0.65, 0.18), Vector3.RIGHT, &"shot", Vector3.ZERO)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() == &"SideVolley", "Airborne kick (y=0.65) routes to SideVolley (got %s)" % pv.get_active_action_name())
+	_assert(pv.get_active_action_foot() == &"R", "Airborne kick on right ball selects &'R' foot")
+
+	pv.reset_visual()
+	pv.on_kick_executed(Vector3(0.45, 0.65, -0.18), Vector3.RIGHT, &"lob", Vector3.ZERO)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() == &"SideVolley", "Airborne kick on left ball routes to SideVolley")
+	_assert(pv.get_active_action_foot() == &"L", "Airborne kick on left ball mirrors to &'L' foot")
+
+	# 4. Sharp 180 deg velocity reversal triggers PivotTurn cleanly and respects cooldown.
+	pv.reset_visual()
+	pv.update_locomotion(Vector3(4.5, 0.0, 0.0), &"jog", Vector3.RIGHT, 0.02)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() == &"", "Initial travel does not trigger PivotTurn")
+
+	pv.update_locomotion(Vector3(-4.5, 0.0, 0.0), &"jog", Vector3.LEFT, 0.02)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() == &"PivotTurn", "180 deg reversal triggers PivotTurn (got %s)" % pv.get_active_action_name())
+
+	# Cooldown blocks immediate re-trigger on another reversal inside 0.45 s.
+	pv.reset_visual()
+	pv.update_locomotion(Vector3(4.5, 0.0, 0.0), &"jog", Vector3.RIGHT, 0.02)
+	pv.update_locomotion(Vector3(-4.5, 0.0, 0.0), &"jog", Vector3.LEFT, 0.02)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() == &"PivotTurn", "First reversal fires PivotTurn")
+	# Simulate action ending while cooldown is still active (~0.20 s < 0.45 s).
+	at.advance(0.40)
+	pv.update_locomotion(Vector3(4.5, 0.0, 0.0), &"jog", Vector3.RIGHT, 0.20)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() != &"PivotTurn", "PivotTurn cooldown blocks re-trigger within 0.45s")
+
+	# reset_visual() clears cooldown and previous travel direction cleanly.
+	pv.reset_visual()
+	pv.update_locomotion(Vector3(4.5, 0.0, 0.0), &"jog", Vector3.RIGHT, 0.02)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() == &"", "reset_visual() clears previous travel dir so fresh run does not pivot")
+	pv.update_locomotion(Vector3(-4.5, 0.0, 0.0), &"jog", Vector3.LEFT, 0.02)
+	at.advance(0.02)
+	_assert(pv.get_active_action_name() == &"PivotTurn", "reset_visual() clears PivotTurn cooldown cleanly")
+
+	# 5. Sagittal mirror symmetry sanity checks for TurnKick, SideVolley, and PivotTurn.
+	var m_sym := Basis(Vector3(-1.0, 0.0, 0.0), Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.0, 1.0))
+	for cname in ["TurnKick", "SideVolley", "PivotTurn"]:
+		var r_clip := ap.get_animation(StringName("actions/" + cname))
+		var l_clip := ap.get_animation(StringName("actions/" + cname + "_L"))
+		_assert(r_clip != null and l_clip != null, "%s and %s_L present for symmetry audit" % [cname, cname])
+		if r_clip != null and l_clip != null:
+			var t_sample: float = r_clip.length * 0.50
+			var g_r: Dictionary = _sample_global_basis_dict(skel, r_clip, t_sample)
+			var g_l: Dictionary = _sample_global_basis_dict(skel, l_clip, t_sample)
+			for pair_var: Variant in [["UpperLeg.R", "UpperLeg.L"], ["UpperArm.L", "UpperArm.R"]]:
+				var pair: Array = pair_var as Array
+				var src_name: String = String(pair[0])
+				var dst_name: String = String(pair[1])
+				var src_idx: int = skel.find_bone(src_name)
+				var dst_idx: int = skel.find_bone(dst_name)
+				var d_src: Basis = (g_r[src_name] as Basis) * skel.get_bone_global_rest(src_idx).basis.inverse()
+				var d_expected: Basis = m_sym * d_src * m_sym
+				var d_actual: Basis = (g_l[dst_name] as Basis) * skel.get_bone_global_rest(dst_idx).basis.inverse()
+				var q_err: float = d_expected.get_rotation_quaternion().angle_to(d_actual.get_rotation_quaternion())
+				_assert(q_err < 0.02, "%s_L %s mirrors %s %s (err=%.5f rad)" % [cname, dst_name, cname, src_name, q_err])
 
 	pv.queue_free()
 
@@ -497,6 +599,22 @@ func _test_contact_ik_spin_bias_and_reset() -> void:
 	_assert(ball.is_connected(&"dribble_touched", pv.on_dribble_touched), "Ball.dribble_touched connected")
 	_assert(ball.is_connected(&"ball_received", pv.on_ball_received), "Ball.ball_received connected")
 	_assert(ball.is_connected(&"kick_executed", pv.on_kick_executed), "Ball.kick_executed connected")
+	_assert(player.is_connected(&"standing_tackle_started", pv.on_standing_tackle_started), "Player.standing_tackle_started connected")
+
+	# Standing tackle signal starts StandingTackle without ball hit, and subsequent &'tackle' hit engages IK without clearing action.
+	pv.reset_visual()
+	player.emit_signal("standing_tackle_started", Vector3.RIGHT)
+	pv.get_animation_tree().advance(0.02)
+	_assert(pv.get_active_action_name() == &"StandingTackle", "standing_tackle_started triggers StandingTackle without ball hit")
+	_assert(pv.is_action_active(), "StandingTackle one-shot active after standing_tackle_started")
+	var tackle_start_foot: StringName = pv.get_active_action_foot()
+	var opposite_z: float = 0.25 if tackle_start_foot == &"L" else -0.25
+	ball.emit_signal("kick_executed", Vector3(0.45, 0.20, opposite_z), Vector3.RIGHT, &"tackle", Vector3.ZERO)
+	pv.step_ik_envelope(0.03)
+	pv.get_animation_tree().advance(0.03)
+	_assert(pv.get_active_action_name() == &"StandingTackle" and pv.is_action_active(), "StandingTackle stays active on &'tackle' kick_executed hit")
+	_assert(pv.get_foot_ik_mode() == &"kick" and pv.get_foot_ik_weight() > 0.0, "StandingTackle hit engages Foot IK lock")
+	_assert(pv.get_active_action_foot() == tackle_start_foot and pv.get_foot_ik_active_foot() == tackle_start_foot, "StandingTackle hit preserves started lunge foot without restarting")
 
 	# Receive cushion IK envelope (~0.24 s, peak ~0.95).
 	pv.reset_visual()
@@ -672,7 +790,7 @@ func _test_mirrored_action_clips_and_routing() -> void:
 	var at := pv.get_animation_tree()
 	var skel := pv.get_skeleton()
 
-	# 1. All 5 mirrored *_L clips exist in &"actions" with LOOP_NONE.
+	# 1. All 9 mirrored *_L clips exist in &"actions" with LOOP_NONE.
 	for base_name in PlayerVisual.ONESHOT_ACTION_ORDER:
 		var l_key := StringName("actions/" + String(base_name) + "_L")
 		_assert(ap.has_animation(l_key), "actions library contains mirrored %s" % l_key)
@@ -697,6 +815,7 @@ func _test_mirrored_action_clips_and_routing() -> void:
 		{"in": &"pass", "expect": &"KickPass"},
 		{"in": &"shot", "expect": &"KickShot"},
 		{"in": &"lob", "expect": &"KickLob"},
+		{"in": &"tackle", "expect": &"StandingTackle"},
 	]
 	for rc_var: Variant in route_cases:
 		var rc: Dictionary = rc_var as Dictionary
@@ -736,6 +855,33 @@ func _test_mirrored_action_clips_and_routing() -> void:
 			var same_d: Basis = (g_r[dst_name] as Basis) * skel.get_bone_global_rest(dst_idx).basis.inverse()
 			var asym_sep: float = d_actual.get_rotation_quaternion().angle_to(same_d.get_rotation_quaternion())
 			_assert(asym_sep > 0.05, "KickShot_L %s differs from un-mirrored KickShot %s (sep=%.3f rad)" % [dst_name, dst_name, asym_sep])
+
+	# 4. Sagittal mirror sanity check between StandingTackle and StandingTackle_L.
+	var st_r := ap.get_animation(&"actions/StandingTackle")
+	var st_l := ap.get_animation(&"actions/StandingTackle_L")
+	_assert(st_r != null and st_l != null, "StandingTackle and StandingTackle_L present for symmetry audit")
+	if st_r != null and st_l != null:
+		var m_sym_st := Basis(Vector3(-1.0, 0.0, 0.0), Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.0, 1.0))
+		var t_sample_st: float = st_r.length * 0.44
+		var gst_r: Dictionary = _sample_global_basis_dict(skel, st_r, t_sample_st)
+		var gst_l: Dictionary = _sample_global_basis_dict(skel, st_l, t_sample_st)
+		for pair_var: Variant in [
+			["UpperLeg.R", "UpperLeg.L"],
+			["UpperArm.L", "UpperArm.R"],
+		]:
+			var pair: Array = pair_var as Array
+			var src_name: String = String(pair[0])
+			var dst_name: String = String(pair[1])
+			var src_idx: int = skel.find_bone(src_name)
+			var dst_idx: int = skel.find_bone(dst_name)
+			var d_src: Basis = (gst_r[src_name] as Basis) * skel.get_bone_global_rest(src_idx).basis.inverse()
+			var d_expected: Basis = m_sym_st * d_src * m_sym_st
+			var d_actual: Basis = (gst_l[dst_name] as Basis) * skel.get_bone_global_rest(dst_idx).basis.inverse()
+			var q_err: float = d_expected.get_rotation_quaternion().angle_to(d_actual.get_rotation_quaternion())
+			_assert(q_err < 0.02, "StandingTackle_L %s mirrors StandingTackle %s (err=%.5f rad)" % [dst_name, src_name, q_err])
+			var same_d: Basis = (gst_r[dst_name] as Basis) * skel.get_bone_global_rest(dst_idx).basis.inverse()
+			var asym_sep: float = d_actual.get_rotation_quaternion().angle_to(same_d.get_rotation_quaternion())
+			_assert(asym_sep > 0.05, "StandingTackle_L %s differs from un-mirrored StandingTackle %s (sep=%.3f rad)" % [dst_name, dst_name, asym_sep])
 
 	pv.queue_free()
 

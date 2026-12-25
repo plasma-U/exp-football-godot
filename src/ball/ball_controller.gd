@@ -519,9 +519,9 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		else:
 			tackle_dir_flat = Vector3.RIGHT
 		var tackle_contact_pos: Vector3 = pos - tackle_dir_flat * ball_radius
-		actor_kick_executed.emit(effective_tackler, tackle_contact_pos, tackle_dir_flat, &"pass", ang_vel)
+		actor_kick_executed.emit(effective_tackler, tackle_contact_pos, tackle_dir_flat, &"tackle", ang_vel)
 		if effective_tackler == player or player == null:
-			kick_executed.emit(tackle_contact_pos, tackle_dir_flat, &"pass", ang_vel)
+			kick_executed.emit(tackle_contact_pos, tackle_dir_flat, &"tackle", ang_vel)
 		_pending_tackle_actor = null
 		_pending_tackle_victim = null
 

@@ -205,12 +205,16 @@ func _run_all() -> void:
 	_check(ball_spd >= 4.0 and _ball.linear_velocity.x > 3.5, "Standing tackle HIT dislodged ball eastward (vx=%.2f, spd=%.2f)" % [_ball.linear_velocity.x, ball_spd])
 	_check(bool(_ball.call("is_actor_touch_locked", _opponent)), "Standing tackle HIT locked Opponent touches")
 	_check(_opponent.is_staggered(), "Standing tackle HIT staggered Opponent")
-	_check(_player_vis.call("get_active_action_name") == &"KickPass", "Standing tackle HIT played PlayerVisual KickPass")
+	_check(_player_vis.call("get_active_action_name") == &"StandingTackle", "Standing tackle HIT played PlayerVisual StandingTackle")
 
 	# Miss recovery penalty.
 	_reset_scenario(Vector3(-4.0, 0.0, 0.0), 0.0, Vector3(12.0, 0.0, 2.0), PI, Vector3(12.0, 0.2, 0.0), Vector3.ZERO, false)
 	await _step_physics(2)
+	_player_vis.call("reset_visual")
+	await _step_process(1)
 	var miss_started: bool = bool(_player.call("try_standing_tackle"))
+	await _step_process(1)
+	_check(_player_vis.call("get_active_action_name") == &"StandingTackle", "Standing tackle MISS played PlayerVisual StandingTackle")
 	await _step_physics(14)
 	_check(miss_started and bool(_player.call("is_tackle_recovering")), "Standing tackle MISS entered recovery penalty")
 	Input.action_press("move_right")
@@ -349,6 +353,45 @@ func _run_all() -> void:
 	var zoom_scale: float = float(_camera.call("get_current_zoom_scale"))
 	_check(zoom_scale > 1.25, "BroadcastCamera zoomed out when Player & Ball separated (zoom=%.3f)" % zoom_scale)
 	_check(_basis_close(_camera.global_transform.basis, expected_basis), "BroadcastCamera kept fixed basis locked")
+
+	# 8. AI anti-spin stability test (ATTACK_DRIBBLE around blocker & DEFEND_JOCKEY near jockey_pt).
+	_reset_scenario(Vector3(0.5, 0.0, 0.0), 0.0, Vector3(3.8, 0.0, 0.0), PI, Vector3(3.2, 0.2, 0.0), Vector3.ZERO, true)
+	await _step_physics(2)
+	var spin_metrics: Dictionary = {
+		"prev_yaw": _opponent.rotation.y,
+		"max_step": 0.0,
+		"prev_sign": 0,
+		"reversals": 0,
+	}
+	for _i: int in range(90):
+		await physics_frame
+		var cur_yaw: float = _opponent.rotation.y
+		var step: float = angle_difference(float(spin_metrics["prev_yaw"]), cur_yaw)
+		spin_metrics["prev_yaw"] = cur_yaw
+		spin_metrics["max_step"] = maxf(float(spin_metrics["max_step"]), absf(step))
+		if absf(step) > 0.08:
+			var cur_sign: int = 1 if step > 0.0 else -1
+			var prev_sign: int = int(spin_metrics["prev_sign"])
+			if prev_sign != 0 and cur_sign != prev_sign:
+				spin_metrics["reversals"] = int(spin_metrics["reversals"]) + 1
+			spin_metrics["prev_sign"] = cur_sign
+	_check(float(spin_metrics["max_step"]) <= 0.16, "AI dribble anti-spin max_frame_yaw_step <= 0.16 (got %.4f)" % float(spin_metrics["max_step"]))
+	_check(int(spin_metrics["reversals"]) <= 4, "AI dribble anti-spin yaw_sign_reversals <= 4 (got %d)" % int(spin_metrics["reversals"]))
+
+	# DEFEND_JOCKEY stability near jockey_pt.
+	_reset_scenario(Vector3(-8.45, 0.0, 2.0), 0.0, Vector3(-4.8, 0.0, 1.75), PI, Vector3(-8.0, 0.2, 2.0), Vector3.ZERO, true)
+	await _step_physics(2)
+	var jockey_metrics: Dictionary = {
+		"prev_yaw": _opponent.rotation.y,
+		"max_step": 0.0,
+	}
+	for _i: int in range(40):
+		await physics_frame
+		var cur_yaw_j: float = _opponent.rotation.y
+		var step_j: float = angle_difference(float(jockey_metrics["prev_yaw"]), cur_yaw_j)
+		jockey_metrics["prev_yaw"] = cur_yaw_j
+		jockey_metrics["max_step"] = maxf(float(jockey_metrics["max_step"]), absf(step_j))
+	_check(float(jockey_metrics["max_step"]) <= 0.16, "AI DEFEND_JOCKEY stability max_frame_yaw_step <= 0.16 (got %.4f)" % float(jockey_metrics["max_step"]))
 
 	_finish()
 
