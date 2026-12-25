@@ -629,6 +629,9 @@ func _handle_state_setup(peer: StreamPeerTCP, body: Dictionary) -> void:
 			var actor: CharacterBody3D = _find_actor_by_name(nodes["actors"], target_name)
 			if actor == null:
 				continue
+			var want_reset_state: bool = bool(item.get("reset_visual", false)) or bool(item.get("reset_state", false))
+			if want_reset_state and actor.has_method("reset_to_start"):
+				actor.call("reset_to_start")
 			if item.has("pos"):
 				actor.global_position = _parse_vec3(item["pos"], actor.global_position)
 			if item.has("yaw_deg"):
@@ -745,6 +748,7 @@ func _handle_sim_step(peer: StreamPeerTCP, body: Dictionary) -> void:
 		var strip_path: String = out_dir.path_join("%s_filmstrip.png" % tag)
 		filmstrip_info = FilmstripComposer.compose_and_save(frames, strip_path, filmstrip_cols)
 
+	clear_virtual_inputs()
 	if return_paused:
 		get_tree().paused = true
 
@@ -793,6 +797,7 @@ func _handle_sim_sequence(peer: StreamPeerTCP, body: Dictionary) -> void:
 	var can_capture: bool = (DisplayServer.get_name() != "headless")
 	var total_ticks: int = 0
 
+	clear_virtual_inputs()
 	get_tree().paused = false
 	for si: int in range(segments.size()):
 		if not (segments[si] is Dictionary):
@@ -854,6 +859,7 @@ func _handle_sim_sequence(peer: StreamPeerTCP, body: Dictionary) -> void:
 		var strip_path: String = out_dir.path_join("%s_filmstrip.png" % tag)
 		filmstrip_info = FilmstripComposer.compose_and_save(frames, strip_path, filmstrip_cols)
 
+	clear_virtual_inputs()
 	if return_paused:
 		get_tree().paused = true
 

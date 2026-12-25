@@ -77,6 +77,7 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 @export var shoot_open_range_x: float = 2.0
 @export var shoot_max_abs_z: float = 9.5
 @export var kick_reach: float = 1.25
+@export var ai_pass_kick_reach: float = 0.88
 @export var kick_max_height: float = 0.95
 @export var shot_min_speed: float = 15.5
 @export var shot_max_speed: float = 21.5
@@ -126,6 +127,8 @@ var _tackle_recovery_timer: float = 0.0
 var _tackle_cooldown_timer: float = 0.0
 var _tackle_reaction_timer: float = 0.0
 var _stagger_timer: float = 0.0
+var _stagger_push_timer: float = 0.0
+var _stagger_push_vel: Vector3 = Vector3.ZERO
 var _tackle_hit_ball: bool = false
 var _tackle_dir: Vector3 = Vector3.LEFT
 
@@ -372,6 +375,11 @@ func apply_tackle_stagger(duration: float = 0.38) -> void:
 	velocity.y = 0.0
 
 
+func apply_tackle_knockback(push_vel: Vector3, duration: float = 0.14) -> void:
+	_stagger_push_vel = Vector3(push_vel.x, 0.0, push_vel.z)
+	_stagger_push_timer = maxf(_stagger_push_timer, maxf(0.0, duration))
+
+
 func reset_to_start() -> void:
 	position = spawn_position
 	velocity = Vector3.ZERO
@@ -383,6 +391,8 @@ func reset_to_start() -> void:
 	_tackle_cooldown_timer = 0.0
 	_tackle_reaction_timer = 0.0
 	_stagger_timer = 0.0
+	_stagger_push_timer = 0.0
+	_stagger_push_vel = Vector3.ZERO
 	_tackle_hit_ball = false
 	_tackle_dir = Vector3(-float(team_side), 0.0, 0.0)
 	_shot_cooldown_timer = 0.0
@@ -455,6 +465,13 @@ func _physics_process(delta: float) -> void:
 		_cancel_shot_charge()
 		_tackle_reaction_timer = 0.0
 		_current_band = &"close_control"
+		if _stagger_push_timer > 0.0:
+			_stagger_push_timer = maxf(0.0, _stagger_push_timer - delta)
+			velocity = _stagger_push_vel
+			move_and_slide()
+			_clamp_to_pitch()
+			_stagger_push_vel = _stagger_push_vel.move_toward(Vector3.ZERO, 12.0 * delta)
+			return
 		var scale_factor: float = tackle_miss_speed_scale if _tackle_recovery_timer > 0.0 else stagger_speed_scale
 		var retreat_target := Vector3(defend_goal_x, 0.0, position.z)
 		var to_goal := Vector3(retreat_target.x - position.x, 0.0, retreat_target.z - position.z)
@@ -589,7 +606,7 @@ func _physics_process(delta: float) -> void:
 		var attack_dir_x: float = -float(team_side)
 		var in_close_range: bool = (ball_pos.x * attack_dir_x >= -shoot_range_x) and absf(ball_pos.z) <= shoot_max_abs_z
 		var in_open_lane: bool = (ball_pos.x * attack_dir_x >= -shoot_open_range_x) and absf(ball_pos.z) <= 6.5 and not _is_player_blocking_west_lane(ball_pos)
-		if (in_close_range or in_open_lane) and _shot_cooldown_timer <= 0.0 and ai_ball_dist <= kick_reach and ball_pos.y <= kick_max_height:
+		if (in_close_range or in_open_lane) and _shot_cooldown_timer <= 0.0 and ai_ball_dist <= minf(kick_reach, ai_pass_kick_reach) and ball_pos.y <= kick_max_height:
 			_start_shot_charge(ball_pos)
 			var start_dir := Vector3(_shot_target_pos.x - ball_pos.x, 0.0, _shot_target_pos.z - ball_pos.z)
 			face_dir = start_dir.normalized() if start_dir.length_squared() > 0.0001 else Vector3(attack_dir_x, 0.0, 0.0)
@@ -687,7 +704,7 @@ func _process_coordinated_ai(
 				_last_intent_label = _cached_decision.get("intent_label", &"") as StringName
 				var action: StringName = _cached_decision.get("action", &"DRIBBLE") as StringName
 				if action == &"SHOOT":
-					if _shot_cooldown_timer <= 0.0 and ai_ball_dist <= kick_reach and ball_pos.y <= kick_max_height:
+					if _shot_cooldown_timer <= 0.0 and ai_ball_dist <= minf(kick_reach, ai_pass_kick_reach) and ball_pos.y <= kick_max_height:
 						_last_brain_action = &"SHOOT"
 						_start_shot_charge_at(ball_pos, _cached_decision["target_pos"], bool(_cached_decision.get("is_lob", false)))
 						var s_dir := Vector3(_shot_target_pos.x - ball_pos.x, 0.0, _shot_target_pos.z - ball_pos.z)
@@ -700,7 +717,7 @@ func _process_coordinated_ai(
 					desired_band = &"jog"
 					face_dir = to_ball_dir
 				elif action == &"PASS" or action == &"CLEAR":
-					if _pass_cooldown_timer <= 0.0 and ai_ball_dist <= kick_reach and ball_pos.y <= kick_max_height:
+					if _pass_cooldown_timer <= 0.0 and ai_ball_dist <= minf(kick_reach, ai_pass_kick_reach) and ball_pos.y <= kick_max_height:
 						_ai_state = AIState.PASS_BALL
 						_last_brain_action = action
 						var target_actor: CharacterBody3D = _cached_decision.get("target_actor", null) as CharacterBody3D

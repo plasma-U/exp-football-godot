@@ -158,10 +158,13 @@ func _physics_process(delta: float) -> void:
 	if _tackle_active_timer > 0.0:
 		var t_ratio: float = clampf(_tackle_active_timer / maxf(0.01, tackle_active_duration), 0.0, 1.0)
 		var lunge_speed: float = tackle_lunge_speed * lerpf(0.65, 1.0, t_ratio)
+		if _tackle_hit_ball:
+			lunge_speed = minf(lunge_speed, 0.8)
 		velocity = Vector3(_tackle_dir.x * lunge_speed, 0.0, _tackle_dir.z * lunge_speed)
 		move_and_slide()
 		var t_max_x: float = pitch_half_extents.x - body_radius
 		var t_max_z: float = pitch_half_extents.y - body_radius
+		_depenetrate_from_opponent(t_max_x, t_max_z)
 		var t_clamped_x: float = clampf(position.x, -t_max_x, t_max_x)
 		var t_clamped_z: float = clampf(position.z, -t_max_z, t_max_z)
 		if t_clamped_x != position.x:
@@ -251,6 +254,7 @@ func _physics_process(delta: float) -> void:
 
 	var max_x: float = pitch_half_extents.x - body_radius
 	var max_z: float = pitch_half_extents.y - body_radius
+	_depenetrate_from_opponent(max_x, max_z)
 	var clamped_x: float = clampf(position.x, -max_x, max_x)
 	var clamped_z: float = clampf(position.z, -max_z, max_z)
 	if clamped_x != position.x:
@@ -430,17 +434,32 @@ func _check_tackle_hit() -> bool:
 				var sep_dir: Vector3 = (opp_offset / opp_dist) if opp_dist > 0.001 else _tackle_dir
 				sep_dir.y = 0.0
 				sep_dir = sep_dir.normalized() if sep_dir.length_squared() > 0.0001 else Vector3.RIGHT
-				_opponent.velocity = Vector3(sep_dir.x * 2.4, 0.0, sep_dir.z * 2.4)
-				var min_sep: float = body_radius * 2.2
+				if _opponent.has_method("apply_tackle_knockback"):
+					_opponent.call("apply_tackle_knockback", sep_dir * 3.0, 0.16)
+				_opponent.velocity = Vector3(sep_dir.x * 3.0, 0.0, sep_dir.z * 3.0)
+				var min_sep: float = body_radius * 2.8
 				if opp_dist < min_sep:
 					var max_x: float = pitch_half_extents.x - body_radius
 					var max_z: float = pitch_half_extents.y - body_radius
 					var pushed_pos: Vector3 = _opponent.global_position + sep_dir * (min_sep - opp_dist)
 					_opponent.global_position = Vector3(clampf(pushed_pos.x, -max_x, max_x), 0.0, clampf(pushed_pos.z, -max_z, max_z))
-				if Vector2(velocity.x, velocity.z).length() < 1.2:
-					velocity = Vector3(_tackle_dir.x * 1.4, 0.0, _tackle_dir.z * 1.4)
+				var tackler_horiz := Vector3(velocity.x, 0.0, velocity.z)
+				var tackler_speed: float = tackler_horiz.length()
+				if tackler_speed > 0.8:
+					velocity = (tackler_horiz / tackler_speed) * 0.8
 		return true
 	return false
+
+func _depenetrate_from_opponent(max_x: float, max_z: float) -> void:
+	if not is_instance_valid(_opponent):
+		return
+	var min_dist: float = body_radius * 2.1
+	var offset := Vector3(position.x - _opponent.global_position.x, 0.0, position.z - _opponent.global_position.z)
+	var dist: float = offset.length()
+	if dist < min_dist:
+		var push_dir: Vector3 = (offset / dist) if dist > 0.001 else -get_facing_direction()
+		var pushed: Vector3 = position + push_dir * (min_dist - dist)
+		position = Vector3(clampf(pushed.x, -max_x, max_x), 0.0, clampf(pushed.z, -max_z, max_z))
 
 func reset_to_start() -> void:
 	position = spawn_position

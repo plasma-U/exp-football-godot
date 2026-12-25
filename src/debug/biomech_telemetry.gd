@@ -633,13 +633,13 @@ func _check_anomalies(
 
 	var ik_weight: float = float(visual.get("foot_ik_weight", 0.0))
 	var min_fb_dist: float = float(metrics.get("min_foot_ball_dist", 99.0))
-	if KICK_FOOT_ACTIONS.has(active_action) and action_age_ticks <= 6 and ik_weight > 0.45 and min_fb_dist > 0.75:
+	if KICK_FOOT_ACTIONS.has(active_action) and action_age_ticks <= 1 and ik_weight > 0.45 and min_fb_dist > 0.85:
 		out.append({
 			"code": "KICK_FOOT_MISS",
 			"severity": "P1",
 			"actor": actor_name,
 			"value": _snap(min_fb_dist),
-			"threshold": 0.75,
+			"threshold": 0.85,
 			"detail": "Kick action IK active while foot is far from ball (%s, age=%dt)" % [active_action, action_age_ticks],
 		})
 

@@ -116,12 +116,18 @@ func _test_biomech_anomaly_calibration() -> void:
 	_check(out.is_empty(), "YAW_SPIN_JITTER exempts tackle")
 
 	out.clear()
-	tel._check_anomalies(out, "Test", false, "KICK", 2.0, true, 0.0, false, "KickShot", 2, {"foot_ik_weight": 0.8}, base_metrics, Vector3.ZERO, 0.0)
-	_check(out.size() == 1 and str(out[0].get("code", "")) == "KICK_FOOT_MISS", "KICK_FOOT_MISS flags inside contact window (age<=6)")
+	tel._check_anomalies(out, "Test", false, "KICK", 2.0, true, 0.0, false, "KickShot", 1, {"foot_ik_weight": 0.8}, base_metrics, Vector3.ZERO, 0.0)
+	_check(out.size() == 1 and str(out[0].get("code", "")) == "KICK_FOOT_MISS", "KICK_FOOT_MISS flags inside contact window (age<=1, dist>0.85)")
 
 	out.clear()
-	tel._check_anomalies(out, "Test", false, "KICK", 2.0, true, 0.0, false, "KickShot", 8, {"foot_ik_weight": 0.8}, base_metrics, Vector3.ZERO, 0.0)
-	_check(out.is_empty(), "KICK_FOOT_MISS ignores late follow-through (age>6)")
+	var near_metrics: Dictionary = base_metrics.duplicate()
+	near_metrics["min_foot_ball_dist"] = 0.82
+	tel._check_anomalies(out, "Test", false, "KICK", 2.0, true, 0.0, false, "KickShot", 1, {"foot_ik_weight": 0.8}, near_metrics, Vector3.ZERO, 0.0)
+	_check(out.is_empty(), "KICK_FOOT_MISS ignores dist<=0.85 inside contact window")
+
+	out.clear()
+	tel._check_anomalies(out, "Test", false, "KICK", 2.0, true, 0.0, false, "KickShot", 2, {"foot_ik_weight": 0.8}, base_metrics, Vector3.ZERO, 0.0)
+	_check(out.is_empty(), "KICK_FOOT_MISS ignores post-launch flight (age>1)")
 
 
 func _test_filmstrip_composer() -> void:

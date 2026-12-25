@@ -550,20 +550,38 @@ horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="ControlsHintLabel" type="Label" parent="HUD"]
-offset_left = 16.0
-offset_top = 16.0
-offset_right = 1260.0
-offset_bottom = 44.0
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -600.0
+offset_top = -36.0
+offset_right = 600.0
+offset_bottom = -10.0
+grow_horizontal = 2
+grow_vertical = 0
 text = "WASD Move | Shift/Ctrl | LMB/RMB | Tab/F Switch | V Spec | C/1-5 Cam | P Pause | F8 SlowMo | F3 Debug | F12 Shot | F10 AutoCap | R Reset"
 label_settings = SubResource("LabelSettings_hint")
+horizontal_alignment = 1
+vertical_alignment = 1
 
 [node name="StatusLabel" type="Label" parent="HUD"]
-offset_left = 16.0
-offset_top = 44.0
-offset_right = 920.0
-offset_bottom = 72.0
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -460.0
+offset_top = -64.0
+offset_right = 460.0
+offset_bottom = -38.0
+grow_horizontal = 2
+grow_vertical = 0
 text = "4-4-2 | Poss: LOOSE | Cam: Player+Ball | Speed: 1.0x | Slot: LST"
 label_settings = SubResource("LabelSettings_status")
+horizontal_alignment = 1
+vertical_alignment = 1
 
 [node name="TelemetryPanel" type="ColorRect" parent="HUD"]
 visible = false

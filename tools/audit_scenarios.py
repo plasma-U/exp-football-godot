@@ -38,8 +38,9 @@ def _summarize_anomalies(anomalies: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def run_dribble_and_turn(client: GodotInspectClient, session: str) -> Dict[str, Any]:
     client.load_scene("test_pitch_camera", start_paused=True)
+    client.clear_input()
     client.setup_state(
-        actors=[{"name": "Player", "pos": [-4.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True}],
+        actors=[{"name": "Player", "pos": [-4.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
         ball={"pos": [-3.2, 0.2, 0.0], "vel": [0.0, 0.0, 0.0]},
     )
 
@@ -60,8 +61,9 @@ def run_dribble_and_turn(client: GodotInspectClient, session: str) -> Dict[str, 
         filmstrip_cols=4,
     )
 
+    client.clear_input()
     client.setup_state(
-        actors=[{"name": "Player", "pos": [-4.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True}],
+        actors=[{"name": "Player", "pos": [-4.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
         ball={"pos": [-3.2, 0.2, 0.0], "vel": [0.0, 0.0, 0.0]},
     )
     client.camera_inspect(target="Player", preset="boot_closeup")
@@ -98,14 +100,14 @@ def run_kicks_and_volleys(client: GodotInspectClient, session: str) -> Dict[str,
     def _reset_and_kick(ball_pos: List[float], ball_vel: List[float], aim: List[float], kick_key: str, tag: str, preset: str) -> Dict[str, Any]:
         client.clear_input()
         client.setup_state(
-            actors=[{"name": "Player", "pos": [0.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True}],
+            actors=[{"name": "Player", "pos": [0.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
             ball={"pos": ball_pos, "vel": ball_vel, "is_lob": ball_pos[1] > 0.4},
         )
         client.camera_inspect(target="Player", preset=preset)
         return client.sequence(
             segments=[
                 {"label": f"{tag}_CHG", "ticks": 12, "input": {"aim_world": aim, kick_key: True}, "sample_every": 6, "capture_every": 12},
-                {"label": f"{tag}_REL", "ticks": 22, "input": {"aim_world": aim, kick_key: False}, "sample_every": 4, "capture_every": 7},
+                {"label": f"{tag}_REL", "ticks": 18, "input": {"aim_world": aim, kick_key: False}, "sample_every": 2, "capture_every": 3},
             ],
             session=session,
             tag=tag,
@@ -203,9 +205,9 @@ def run_goalkeeper_audit(client: GodotInspectClient, session: str) -> Dict[str, 
     client.camera_inspect(target="AwayGK", preset="gk_goal_line")
 
     tests = [
-        ("gk_slow_roll", [10.0, 0.2, 0.2], [2.4, 0.0, 0.0], 70),
-        ("gk_hard_corner", [8.0, 0.2, 0.0], [18.0, 1.4, 3.0], 55),
-        ("gk_close_catch", [13.5, 0.35, 0.0], [9.0, 0.8, 0.3], 55),
+        ("gk_slow_roll", [10.0, 0.2, 0.2], [2.4, 0.0, 0.0], 70, 5, 12),
+        ("gk_hard_corner", [11.5, 0.30, -0.4], [21.5, 2.2, 7.6], 36, 3, 4),
+        ("gk_close_catch", [13.5, 0.35, 0.0], [9.0, 0.8, 0.3], 55, 5, 12),
     ]
 
     filmstrips: List[Dict[str, Any]] = []
@@ -213,19 +215,16 @@ def run_goalkeeper_audit(client: GodotInspectClient, session: str) -> Dict[str, 
     states_by_test: Dict[str, List[str]] = {}
     false_dives = 0
 
-    for tag, bpos, bvel, ticks in tests:
+    for tag, bpos, bvel, ticks, sample_every, capture_every in tests:
         # Orbit from the pitch side (X < 19.0) so EastGoal/GoalZone never occludes AwayGK.
-        if tag in ("gk_hard_corner", "gk_close_catch"):
-            client.camera_inspect(
-                target="AwayGK",
-                absolute=True,
-                yaw_deg=-115.0,
-                pitch_deg=14.0,
-                distance=6.5,
-                height_offset=1.1,
-            )
-        else:
-            client.camera_inspect(target="AwayGK", preset="gk_goal_line")
+        client.camera_inspect(
+            target="AwayGK",
+            absolute=True,
+            yaw_deg=-115.0,
+            pitch_deg=14.0,
+            distance=6.5,
+            height_offset=1.1,
+        )
         client.setup_state(
             actors=[
                 {"name": "Player", "pos": [-10.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0]},
@@ -236,8 +235,8 @@ def run_goalkeeper_audit(client: GodotInspectClient, session: str) -> Dict[str, 
         )
         res = client.step(
             ticks=ticks,
-            sample_every=5,
-            capture_every=12,
+            sample_every=sample_every,
+            capture_every=capture_every,
             session=session,
             tag=tag,
             focus_actor="AwayGK",

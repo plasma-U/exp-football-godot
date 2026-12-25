@@ -35,7 +35,7 @@ const ACTION_PIVOT_TURN: StringName = &"PivotTurn"
 
 const SIDE_VOLLEY_MIN_REL_Y: float = 0.42
 const TURN_KICK_MIN_ANGLE_RAD: float = 0.6632251 # 38 deg
-const PIVOT_TURN_MIN_SPEED: float = 1.2
+const PIVOT_TURN_MIN_SPEED: float = 0.8
 const PIVOT_TURN_MAX_DOT: float = -0.25
 const PIVOT_TURN_COOLDOWN: float = 0.45
 const ZERO_CROSS_IDLE_GRACE: float = 0.30
@@ -97,7 +97,7 @@ const LEAN_SMOOTH_RATE: float = 10.0
 const LEAN_SPINE_SHARE: float = 0.45
 const LEAN_CHEST_SHARE: float = 0.55
 
-const ACTION_FADE_IN: float = 0.04
+const ACTION_FADE_IN: float = 0.02
 const ACTION_FADE_OUT: float = 0.06
 const DRIBBLE_TOUCH_SCALE_MIN: float = 0.55
 const DRIBBLE_TOUCH_SCALE_MAX: float = 1.85
@@ -988,14 +988,26 @@ func update_locomotion(
 		_anim_tree.set(TIME_SCALE_PARAM, 1.0)
 		return
 
+	var dipped_low_speed: bool = _low_speed_elapsed > 0.0
 	_low_speed_elapsed = 0.0
 	_last_speed_ratio = clampf(speed / NOMINAL_SPEED_SPRINT, 0.0, 1.0)
 	var vel_dir: Vector3 = vel / speed
+	var is_sharp_reversal: bool = (
+		_has_prev_travel_dir
+		and _pivot_turn_cooldown <= 0.0
+		and vel_dir.dot(_prev_travel_dir) <= PIVOT_TURN_MAX_DOT
+	)
 	if speed >= PIVOT_TURN_MIN_SPEED:
-		if _has_prev_travel_dir and _pivot_turn_cooldown <= 0.0 and vel_dir.dot(_prev_travel_dir) <= PIVOT_TURN_MAX_DOT:
+		if is_sharp_reversal:
 			var pivot_foot: StringName = FootIKSolver.SIDE_LEFT if _prev_travel_dir.cross(vel_dir).y >= 0.0 else FootIKSolver.SIDE_RIGHT
 			_fire_action(ACTION_PIVOT_TURN, PRIORITY_DRIBBLE, 1.0, pivot_foot)
 			_pivot_turn_cooldown = PIVOT_TURN_COOLDOWN
+		_prev_travel_dir = vel_dir
+		_has_prev_travel_dir = true
+	elif dipped_low_speed and is_sharp_reversal:
+		var pivot_foot: StringName = FootIKSolver.SIDE_LEFT if _prev_travel_dir.cross(vel_dir).y >= 0.0 else FootIKSolver.SIDE_RIGHT
+		_fire_action(ACTION_PIVOT_TURN, PRIORITY_DRIBBLE, 1.0, pivot_foot)
+		_pivot_turn_cooldown = PIVOT_TURN_COOLDOWN
 		_prev_travel_dir = vel_dir
 		_has_prev_travel_dir = true
 	var dot_fwd: float = vel_dir.dot(fwd)
