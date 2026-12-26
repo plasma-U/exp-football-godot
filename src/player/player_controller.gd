@@ -1,6 +1,10 @@
 extends CharacterBody3D
 
 signal standing_tackle_started(lunge_dir: Vector3)
+signal slide_tackle_started(dir: Vector3)
+signal skill_move_started(skill_name: StringName, side: StringName)
+signal tackle_staggered(duration: float)
+signal shoulder_barge_started(side: StringName)
 
 @export var jog_speed: float = 5.2
 @export var jog_accel: float = 18.0
@@ -45,10 +49,19 @@ signal standing_tackle_started(lunge_dir: Vector3)
 @export var stagger_speed_scale: float = 0.45
 @export var tackle_possess_opponent_dist: float = 1.35
 @export var tackle_contest_opponent_dist: float = 1.55
+@export var slide_tackle_duration: float = 0.48
+@export var slide_tackle_getup_duration: float = 0.18
+@export var slide_tackle_cooldown: float = 0.95
+@export var slide_tackle_reach: float = 1.55
+@export var slide_tackle_burst_speed: float = 9.2
+@export var slide_tackle_hit_push_speed: float = 8.0
+@export var skill_move_cooldown: float = 0.50
+@export var shoulder_barge_cooldown: float = 0.75
 
 @export var kick_charge_duration: float = 0.85
 @export var kick_reach: float = 1.15
 @export var kick_max_height: float = 0.95
+@export var header_max_height: float = 2.25
 @export var post_kick_cooldown: float = 0.28
 @export var kick_buffer_duration: float = 0.28
 @export var kick_min_aim_dist: float = 0.05
@@ -117,6 +130,13 @@ var _stagger_timer: float = 0.0
 var _tackle_hit_ball: bool = false
 var _tackle_suppress_kick_hold: bool = false
 var _tackle_dir: Vector3 = Vector3.RIGHT
+var _slide_active_timer: float = 0.0
+var _slide_cooldown_timer: float = 0.0
+var _slide_hit_ball: bool = false
+var _slide_dir: Vector3 = Vector3.RIGHT
+var _skill_cooldown_timer: float = 0.0
+var _skill_alt_side: StringName = &"R"
+var _barge_cooldown_timer: float = 0.0
 var _kick_face_dir: Vector3 = Vector3.ZERO
 var _kick_face_timer: float = 0.0
 
@@ -153,8 +173,39 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
 	_tackle_cooldown_timer = maxf(0.0, _tackle_cooldown_timer - delta)
 	_tackle_recovery_timer = maxf(0.0, _tackle_recovery_timer - delta)
+	_slide_cooldown_timer = maxf(0.0, _slide_cooldown_timer - delta)
+	_skill_cooldown_timer = maxf(0.0, _skill_cooldown_timer - delta)
+	_barge_cooldown_timer = maxf(0.0, _barge_cooldown_timer - delta)
 	_stagger_timer = maxf(0.0, _stagger_timer - delta)
 	_kick_face_timer = maxf(0.0, _kick_face_timer - delta)
+
+	if _slide_active_timer > 0.0:
+		var s_ratio: float = clampf(_slide_active_timer / maxf(0.01, slide_tackle_duration), 0.0, 1.0)
+		var slide_speed: float = slide_tackle_burst_speed * lerpf(0.20, 1.0, s_ratio * s_ratio)
+		if _slide_hit_ball:
+			slide_speed = minf(slide_speed, lerpf(1.0, 3.6, s_ratio))
+		velocity = Vector3(_slide_dir.x * slide_speed, 0.0, _slide_dir.z * slide_speed)
+		move_and_slide()
+		var s_max_x: float = pitch_half_extents.x - body_radius
+		var s_max_z: float = pitch_half_extents.y - body_radius
+		_depenetrate_from_opponent(s_max_x, s_max_z)
+		var s_clamped_x: float = clampf(position.x, -s_max_x, s_max_x)
+		var s_clamped_z: float = clampf(position.z, -s_max_z, s_max_z)
+		if s_clamped_x != position.x:
+			velocity.x = 0.0
+		if s_clamped_z != position.z:
+			velocity.z = 0.0
+		position = Vector3(s_clamped_x, 0.0, s_clamped_z)
+		var slide_yaw: float = atan2(-_slide_dir.z, _slide_dir.x)
+		var slide_diff: float = angle_difference(rotation.y, slide_yaw)
+		var slide_max_step: float = minf(max_facing_turn_rate_rad, 9.5) * delta
+		var slide_step: float = clampf(slide_diff * (1.0 - exp(-facing_turn_speed * delta)), -slide_max_step, slide_max_step)
+		rotation.y = wrapf(rotation.y + slide_step, -PI, PI)
+		_check_slide_tackle_hit()
+		_slide_active_timer = maxf(0.0, _slide_active_timer - delta)
+		if _slide_active_timer <= 0.0:
+			_tackle_recovery_timer = maxf(_tackle_recovery_timer, slide_tackle_getup_duration)
+		return
 
 	if _tackle_active_timer > 0.0:
 		var t_ratio: float = clampf(_tackle_active_timer / maxf(0.01, tackle_active_duration), 0.0, 1.0)
@@ -184,6 +235,11 @@ func _physics_process(delta: float) -> void:
 			_tackle_recovery_timer = tackle_miss_recovery_duration
 			_tackle_cooldown_timer = tackle_miss_recovery_duration + tackle_miss_cooldown
 		return
+
+	if Input.is_action_just_pressed("slide_tackle") and try_slide_tackle():
+		return
+	if Input.is_action_just_pressed("skill_move"):
+		try_skill_move()
 
 	var is_close: bool = is_close_control_active()
 	var is_sprint: bool = is_sprint_active()
@@ -340,7 +396,11 @@ func is_ball_in_kick_reach() -> bool:
 		return false
 	var ball_pos: Vector3 = _ball.global_position
 	var rel_y: float = ball_pos.y - global_position.y
-	if rel_y < 0.0 or rel_y > kick_max_height:
+	if rel_y < 0.0:
+		return false
+	var is_aerial_header: bool = rel_y >= 1.35 and rel_y <= header_max_height
+	var is_lob_ball: bool = _ball.has_method("is_lob_bounce_armed") and bool(_ball.call("is_lob_bounce_armed")) and rel_y <= header_max_height
+	if rel_y > kick_max_height and not is_aerial_header and not is_lob_ball:
 		return false
 	var to_ball_horiz := Vector2(ball_pos.x - global_position.x, ball_pos.z - global_position.z)
 	return to_ball_horiz.length() <= kick_reach
@@ -363,6 +423,9 @@ func is_sprint_active() -> bool:
 func is_tackling() -> bool:
 	return _tackle_active_timer > 0.0
 
+func is_sliding() -> bool:
+	return _slide_active_timer > 0.0
+
 func is_tackle_recovering() -> bool:
 	return _tackle_recovery_timer > 0.0
 
@@ -370,7 +433,7 @@ func is_staggered() -> bool:
 	return _stagger_timer > 0.0
 
 func can_start_tackle() -> bool:
-	return _tackle_active_timer <= 0.0 and _tackle_recovery_timer <= 0.0 and _tackle_cooldown_timer <= 0.0 and _stagger_timer <= 0.0
+	return _tackle_active_timer <= 0.0 and _slide_active_timer <= 0.0 and _tackle_recovery_timer <= 0.0 and _tackle_cooldown_timer <= 0.0 and _stagger_timer <= 0.0
 
 func should_tackle_instead_of_kick() -> bool:
 	if _opponent == null or not is_instance_valid(_opponent) or _ball == null or not can_start_tackle() or is_charging_kick():
@@ -417,14 +480,155 @@ func try_standing_tackle() -> bool:
 	_check_tackle_hit()
 	return true
 
+func try_slide_tackle() -> bool:
+	if _tackle_active_timer > 0.0 or _slide_active_timer > 0.0 or _tackle_recovery_timer > 0.0 or _stagger_timer > 0.0 or _slide_cooldown_timer > 0.0:
+		return false
+	var input_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var dir: Vector3 = Vector3(input_vec.x, 0.0, input_vec.y)
+	if dir.length_squared() > 0.0001:
+		dir = dir.normalized()
+	elif _ball != null:
+		var to_ball := Vector3(_ball.global_position.x - global_position.x, 0.0, _ball.global_position.z - global_position.z)
+		var dist: float = to_ball.length()
+		if dist <= slide_tackle_reach + 1.5 and dist >= 0.01:
+			dir = to_ball / dist
+	if dir.length_squared() < 0.0001:
+		dir = get_facing_direction()
+	_active_kick_action = &""
+	_kick_charge = 0.0
+	_clear_kick_buffer()
+	_tackle_suppress_kick_hold = true
+	_slide_active_timer = slide_tackle_duration
+	_slide_cooldown_timer = slide_tackle_cooldown
+	_slide_hit_ball = false
+	_slide_dir = dir
+	_update_charge_bar()
+	var slide_yaw: float = atan2(-_slide_dir.z, _slide_dir.x)
+	var slide_max_step: float = minf(max_facing_turn_rate_rad, 9.5) * get_physics_process_delta_time()
+	rotation.y = wrapf(rotation.y + clampf(angle_difference(rotation.y, slide_yaw), -slide_max_step, slide_max_step), -PI, PI)
+	slide_tackle_started.emit(_slide_dir)
+	_check_slide_tackle_hit()
+	return true
+
+func try_skill_move(forced_skill: StringName = &"") -> bool:
+	if _skill_cooldown_timer > 0.0 or is_tackling() or is_sliding() or is_staggered():
+		return false
+	var facing: Vector3 = get_facing_direction()
+	var right_dir: Vector3 = facing.cross(Vector3.UP).normalized()
+	var input_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var move_dir := Vector3(input_vec.x, 0.0, input_vec.y)
+	var has_move: bool = move_dir.length_squared() > 0.0001
+	if has_move:
+		move_dir = move_dir.normalized()
+
+	var skill_name: StringName = forced_skill
+	if skill_name == &"":
+		if Input.is_action_pressed("close_control"):
+			skill_name = &"BallRoll"
+		elif Input.is_action_pressed("spin_left") or Input.is_action_pressed("spin_right"):
+			skill_name = &"RouletteTurn"
+		elif has_move and move_dir.dot(facing) < -0.35:
+			skill_name = &"HeelChop"
+		elif has_move and absf(move_dir.dot(right_dir)) > 0.55:
+			skill_name = &"BodyFeint"
+		else:
+			skill_name = &"StepOver"
+
+	var side: StringName = _skill_alt_side
+	if Input.is_action_pressed("spin_left"):
+		side = &"L"
+	elif Input.is_action_pressed("spin_right"):
+		side = &"R"
+	elif has_move and absf(move_dir.dot(right_dir)) > 0.2:
+		side = &"R" if move_dir.dot(right_dir) > 0.0 else &"L"
+	else:
+		_skill_alt_side = &"L" if _skill_alt_side == &"R" else &"R"
+
+	if is_instance_valid(_ball) and _ball.has_method("request_skill_touch"):
+		var bp: Vector3 = _ball.global_position
+		var dx: float = bp.x - global_position.x
+		var dz: float = bp.z - global_position.z
+		if dx * dx + dz * dz <= 1.35 * 1.35 and bp.y <= 0.65:
+			var side_sign: float = 1.0 if side == &"R" else -1.0
+			var touch_dir: Vector3 = facing
+			var touch_speed: float = 4.4
+			match skill_name:
+				&"BallRoll":
+					touch_dir = facing * 0.5 + right_dir * (side_sign * 0.85)
+					touch_speed = 3.8
+				&"RouletteTurn":
+					touch_dir = facing * 0.85 + right_dir * (side_sign * 0.35)
+					touch_speed = 4.2
+				&"HeelChop":
+					touch_dir = move_dir if has_move else -facing
+					touch_speed = 4.6
+				&"BodyFeint":
+					touch_dir = facing * 0.8 + right_dir * (side_sign * 0.6)
+					touch_speed = 4.4
+				_:
+					touch_dir = facing * 0.9 + right_dir * (side_sign * 0.4)
+					touch_speed = 4.5
+			if touch_dir.length_squared() > 0.0001:
+				_ball.call("request_skill_touch", self, touch_dir.normalized(), touch_speed)
+
+	_skill_cooldown_timer = skill_move_cooldown
+	skill_move_started.emit(skill_name, side)
+	return true
+
 func apply_tackle_stagger(duration: float = 0.38) -> void:
-	_stagger_timer = maxf(_stagger_timer, maxf(0.0, duration))
+	var clamped_dur: float = maxf(0.0, duration)
+	_stagger_timer = maxf(_stagger_timer, clamped_dur)
 	_active_kick_action = &""
 	_kick_charge = 0.0
 	_clear_kick_buffer()
 	_update_charge_bar()
 	velocity *= 0.5
 	velocity.y = 0.0
+	tackle_staggered.emit(clamped_dur)
+
+func _apply_tackle_opponent_hit(ball_pos: Vector3, dir: Vector3) -> void:
+	if is_instance_valid(_opponent) and _opponent.has_method("apply_tackle_stagger"):
+		var bo_dx: float = ball_pos.x - _opponent.global_position.x
+		var bo_dz: float = ball_pos.z - _opponent.global_position.z
+		var po_dx: float = global_position.x - _opponent.global_position.x
+		var po_dz: float = global_position.z - _opponent.global_position.z
+		if sqrt(bo_dx * bo_dx + bo_dz * bo_dz) <= 1.75 or sqrt(po_dx * po_dx + po_dz * po_dz) <= 1.95:
+			_opponent.call("apply_tackle_stagger", tackle_victim_stagger)
+			var opp_offset := Vector3(_opponent.global_position.x - global_position.x, 0.0, _opponent.global_position.z - global_position.z)
+			var opp_dist: float = opp_offset.length()
+			var sep_dir: Vector3 = (opp_offset / opp_dist) if opp_dist > 0.001 else dir
+			sep_dir.y = 0.0
+			sep_dir = sep_dir.normalized() if sep_dir.length_squared() > 0.0001 else Vector3.RIGHT
+			if _opponent.has_method("apply_tackle_knockback"):
+				_opponent.call("apply_tackle_knockback", sep_dir * 3.0, 0.16)
+			_opponent.velocity = Vector3(sep_dir.x * 3.0, 0.0, sep_dir.z * 3.0)
+			var min_sep: float = body_radius * 2.8
+			if opp_dist < min_sep:
+				var max_x: float = pitch_half_extents.x - body_radius
+				var max_z: float = pitch_half_extents.y - body_radius
+				var pushed_pos: Vector3 = _opponent.global_position + sep_dir * (min_sep - opp_dist)
+				_opponent.global_position = Vector3(clampf(pushed_pos.x, -max_x, max_x), 0.0, clampf(pushed_pos.z, -max_z, max_z))
+			var tackler_horiz := Vector3(velocity.x, 0.0, velocity.z)
+			var tackler_speed: float = tackler_horiz.length()
+			if tackler_speed > 0.8:
+				velocity = (tackler_horiz / tackler_speed) * 0.8
+
+func _check_slide_tackle_hit() -> bool:
+	if _slide_hit_ball or _ball == null or not _ball.has_method("request_tackle_impulse"):
+		return false
+	var ball_pos: Vector3 = _ball.global_position
+	var rel_y: float = ball_pos.y - global_position.y
+	if rel_y < 0.0 or rel_y > tackle_max_height:
+		return false
+	var to_ball := Vector3(ball_pos.x - global_position.x, 0.0, ball_pos.z - global_position.z)
+	var dist: float = to_ball.length()
+	if dist <= slide_tackle_reach and (dist < 0.05 or (to_ball / dist).dot(_slide_dir) >= tackle_cone_cos):
+		_slide_hit_ball = true
+		# Skip kick_executed signal so PlayerVisual keeps SlideTackle playing instead of overwriting with StandingTackle.
+		_ball.call("request_tackle_impulse", self, _slide_dir, slide_tackle_hit_push_speed, _opponent, tackle_victim_lockout, 0.12, false)
+		_apply_tackle_opponent_hit(ball_pos, _slide_dir)
+		return true
+	return false
 
 func _check_tackle_hit() -> bool:
 	if _tackle_hit_ball or _ball == null or not _ball.has_method("request_tackle_impulse"):
@@ -440,31 +644,7 @@ func _check_tackle_hit() -> bool:
 		_tackle_cooldown_timer = tackle_hit_cooldown
 		_tackle_active_timer = minf(_tackle_active_timer, 0.04)
 		_ball.call("request_tackle_impulse", self, _tackle_dir, tackle_hit_push_speed, _opponent, tackle_victim_lockout)
-		if is_instance_valid(_opponent) and _opponent.has_method("apply_tackle_stagger"):
-			var bo_dx: float = ball_pos.x - _opponent.global_position.x
-			var bo_dz: float = ball_pos.z - _opponent.global_position.z
-			var po_dx: float = global_position.x - _opponent.global_position.x
-			var po_dz: float = global_position.z - _opponent.global_position.z
-			if sqrt(bo_dx * bo_dx + bo_dz * bo_dz) <= 1.75 or sqrt(po_dx * po_dx + po_dz * po_dz) <= 1.95:
-				_opponent.call("apply_tackle_stagger", tackle_victim_stagger)
-				var opp_offset := Vector3(_opponent.global_position.x - global_position.x, 0.0, _opponent.global_position.z - global_position.z)
-				var opp_dist: float = opp_offset.length()
-				var sep_dir: Vector3 = (opp_offset / opp_dist) if opp_dist > 0.001 else _tackle_dir
-				sep_dir.y = 0.0
-				sep_dir = sep_dir.normalized() if sep_dir.length_squared() > 0.0001 else Vector3.RIGHT
-				if _opponent.has_method("apply_tackle_knockback"):
-					_opponent.call("apply_tackle_knockback", sep_dir * 3.0, 0.16)
-				_opponent.velocity = Vector3(sep_dir.x * 3.0, 0.0, sep_dir.z * 3.0)
-				var min_sep: float = body_radius * 2.8
-				if opp_dist < min_sep:
-					var max_x: float = pitch_half_extents.x - body_radius
-					var max_z: float = pitch_half_extents.y - body_radius
-					var pushed_pos: Vector3 = _opponent.global_position + sep_dir * (min_sep - opp_dist)
-					_opponent.global_position = Vector3(clampf(pushed_pos.x, -max_x, max_x), 0.0, clampf(pushed_pos.z, -max_z, max_z))
-				var tackler_horiz := Vector3(velocity.x, 0.0, velocity.z)
-				var tackler_speed: float = tackler_horiz.length()
-				if tackler_speed > 0.8:
-					velocity = (tackler_horiz / tackler_speed) * 0.8
+		_apply_tackle_opponent_hit(ball_pos, _tackle_dir)
 		return true
 	return false
 
@@ -478,11 +658,19 @@ func _depenetrate_from_opponent(max_x: float, max_z: float) -> void:
 		var push_dir: Vector3 = (offset / dist) if dist > 0.001 else -get_facing_direction()
 		var pushed: Vector3 = position + push_dir * (min_dist - dist)
 		position = Vector3(clampf(pushed.x, -max_x, max_x), 0.0, clampf(pushed.z, -max_z, max_z))
+		if _barge_cooldown_timer <= 0.0:
+			var right_dir: Vector3 = get_facing_direction().cross(Vector3.UP).normalized()
+			var barge_side: StringName = &"R" if (-push_dir).dot(right_dir) >= 0.0 else &"L"
+			_barge_cooldown_timer = shoulder_barge_cooldown
+			shoulder_barge_started.emit(barge_side)
 
 func reset_to_start() -> void:
 	position = spawn_position
 	velocity = Vector3.ZERO
 	rotation = Vector3(0.0, spawn_yaw_rad, 0.0)
+	if is_inside_tree():
+		PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, global_transform)
+		PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
 	_coast_decel = jog_decel
 	_active_kick_action = &""
 	_kick_charge = 0.0
@@ -495,6 +683,13 @@ func reset_to_start() -> void:
 	_tackle_hit_ball = false
 	_tackle_suppress_kick_hold = false
 	_tackle_dir = Vector3.RIGHT
+	_slide_active_timer = 0.0
+	_slide_cooldown_timer = 0.0
+	_slide_hit_ball = false
+	_slide_dir = Vector3.RIGHT
+	_skill_cooldown_timer = 0.0
+	_skill_alt_side = &"R"
+	_barge_cooldown_timer = 0.0
 	_kick_face_timer = 0.0
 	_kick_face_dir = Vector3.ZERO
 	if _body_mat != null:
@@ -520,7 +715,7 @@ func _resolve_pass_targets() -> void:
 			_pass_targets.append(node)
 
 func _update_kick_input(delta: float) -> void:
-	if is_tackling() or is_staggered():
+	if is_tackling() or is_sliding() or is_staggered():
 		if _active_kick_action != &"" or _kick_charge > 0.0:
 			_active_kick_action = &""
 			_kick_charge = 0.0
@@ -624,7 +819,7 @@ func _has_lost_ball_for_charge() -> bool:
 	return false
 
 func _can_show_charge_bar() -> bool:
-	if _active_kick_action == &"" or is_tackling() or is_staggered():
+	if _active_kick_action == &"" or is_tackling() or is_sliding() or is_staggered():
 		return false
 	if _has_lost_ball_for_charge():
 		return false

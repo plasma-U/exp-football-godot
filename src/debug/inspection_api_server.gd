@@ -73,6 +73,8 @@ const VIRTUAL_ACTIONS: PackedStringArray = [
 	"spin_left",
 	"spin_right",
 	"tackle",
+	"slide_tackle",
+	"skill_move",
 ]
 
 var _server := TCPServer.new()
@@ -1062,7 +1064,7 @@ func _apply_input_dict(cfg: Dictionary) -> void:
 		_set_action_strength("move_down", maxf(0.0, mz))
 		_set_action_strength("move_up", maxf(0.0, -mz))
 
-	for action_name: String in ["sprint", "close_control", "kick_pass", "kick_shot", "kick_lob", "spin_left", "spin_right", "tackle"]:
+	for action_name: String in ["sprint", "close_control", "kick_pass", "kick_shot", "kick_lob", "spin_left", "spin_right", "tackle", "slide_tackle", "skill_move"]:
 		if cfg.has(action_name):
 			if action_name == "tackle" and not InputMap.has_action("tackle"):
 				if bool(cfg[action_name]):

@@ -698,6 +698,292 @@ def run_match_11v11_extended(client: GodotInspectClient, session: str) -> Dict[s
     }
 
 
+def run_skills_and_moves(client: GodotInspectClient, session: str) -> Dict[str, Any]:
+    client.load_scene("test_pitch_camera", start_paused=True)
+
+    # Skills showcase: StepOver, BodyFeint, RouletteTurn, HeelChop, BallRoll
+    client.clear_input()
+    client.setup_state(
+        actors=[{"name": "Player", "pos": [-4.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
+        ball={"pos": [-3.2, 0.2, 0.0], "vel": [0.0, 0.0, 0.0]},
+    )
+    client.camera_inspect(target="Player", preset="front_3q")
+    res_skills = client.sequence(
+        segments=[
+            {"label": "DRIB_INIT", "ticks": 16, "input": {"move": [1.0, 0.0]}, "sample_every": 8, "capture_every": 16},
+            {"label": "STEPOVER", "ticks": 18, "input": {"move": [1.0, 0.0], "skill_move": True}, "sample_every": 4, "capture_every": 6},
+            {"label": "SETTLE_1", "ticks": 14, "input": {"move": [1.0, 0.0], "skill_move": False}, "sample_every": 7, "capture_every": 14},
+            {"label": "BODY_FEINT", "ticks": 18, "input": {"move": [0.4, -0.9], "skill_move": True}, "sample_every": 4, "capture_every": 6},
+            {"label": "SETTLE_2", "ticks": 14, "input": {"move": [1.0, 0.0], "skill_move": False}, "sample_every": 7, "capture_every": 14},
+            {"label": "ROULETTE", "ticks": 22, "input": {"move": [1.0, 0.0], "spin_right": True, "skill_move": True}, "sample_every": 4, "capture_every": 7},
+            {"label": "SETTLE_3", "ticks": 14, "input": {"move": [1.0, 0.0], "skill_move": False}, "sample_every": 7, "capture_every": 14},
+            {"label": "HEEL_CHOP", "ticks": 18, "input": {"move": [-1.0, 0.0], "skill_move": True}, "sample_every": 4, "capture_every": 6},
+            {"label": "SETTLE_4", "ticks": 14, "input": {"move": [1.0, 0.0], "skill_move": False}, "sample_every": 7, "capture_every": 14},
+            {"label": "BALL_ROLL", "ticks": 18, "input": {"move": [0.0, 1.0], "close_control": True, "skill_move": True}, "sample_every": 4, "capture_every": 6},
+            {"label": "SETTLE_5", "ticks": 12, "input": {"move": [0.0, 0.0], "close_control": False, "skill_move": False}, "sample_every": 6, "capture_every": 12},
+        ],
+        session=session,
+        tag="skills_showcase",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    # Extended locomotion (off-ball so dribble touches don't mask states): Walk, StrafeLeft, StrafeRight, Backpedal, Sprint -> HardStop braking skid
+    client.clear_input()
+    client.setup_state(
+        actors=[{"name": "Player", "pos": [-4.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
+        ball={"pos": [-12.0, 0.2, 8.0], "vel": [0.0, 0.0, 0.0]},
+    )
+    client.camera_inspect(target="Player", preset="side_profile")
+    res_loco = client.sequence(
+        segments=[
+            {"label": "WALK_SLOW", "ticks": 22, "input": {"move": [0.42, 0.0]}, "sample_every": 4, "capture_every": 11},
+            {"label": "STRAFE_L", "ticks": 12, "input": {"move": [0.0, -1.0]}, "sample_every": 2, "capture_every": 6},
+            {"label": "FACE_E", "ticks": 12, "input": {"move": [1.0, 0.0]}, "sample_every": 6, "capture_every": 12},
+            {"label": "STRAFE_R", "ticks": 12, "input": {"move": [0.0, 1.0]}, "sample_every": 2, "capture_every": 6},
+            {"label": "BACKPEDAL", "ticks": 22, "input": {"move": [-1.0, 0.0], "close_control": True, "aim_world": [18.0, 0.0, 0.0]}, "sample_every": 4, "capture_every": 11},
+            {"label": "SPRINT_E", "ticks": 32, "input": {"move": [1.0, 0.0], "sprint": True}, "sample_every": 8, "capture_every": 16},
+            {"label": "HARD_STOP", "ticks": 22, "input": {"move": [0.0, 0.0]}, "sample_every": 4, "capture_every": 8},
+        ],
+        session=session,
+        tag="locomotion_ext",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+    client.clear_input()
+    client.release_camera()
+
+    anomalies = list(res_skills.get("anomalies", [])) + list(res_loco.get("anomalies", []))
+    actions_seen = sorted({
+        str(p.get("active_action", ""))
+        for r in (res_skills, res_loco)
+        for s in r.get("samples", [])
+        for p in s.get("players", [])
+        if p.get("active_action")
+    })
+    return {
+        "scenario": "skills_and_moves",
+        "filmstrips": [res_skills.get("filmstrip", {}), res_loco.get("filmstrip", {})],
+        "actions_seen": actions_seen,
+        "anomalies": _summarize_anomalies(anomalies),
+    }
+
+
+def run_headers_and_specials(client: GodotInspectClient, session: str) -> Dict[str, Any]:
+    client.load_scene("test_ball_launcher", start_paused=True)
+    client.setup_state(launcher_auto_serve=False)
+
+    filmstrips: List[Dict[str, Any]] = []
+    all_anomalies: List[Dict[str, Any]] = []
+    actions_seen = set()
+
+    # Chest trap lob (g=9.8, drag=0.016): arrives at x=0.53..-0.02 (t=28..32) at y=1.31..1.16 m, spd=8.46..8.55 m/s.
+    client.clear_input()
+    client.setup_state(
+        actors=[{"name": "Player", "pos": [0.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
+        ball={"pos": [4.5, 1.15, 0.0], "vel": [-8.8, 2.75, 0.0], "is_lob": True},
+    )
+    client.camera_inspect(target="Player", preset="side_profile")
+    res_chest = client.step(
+        ticks=48,
+        sample_every=4,
+        capture_every=8,
+        session=session,
+        tag="chest_trap",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    # Standing header (g=9.8, drag=0.016): arrives at x=0.94..0.13 (t=12..18) at y=1.66..1.61 m, spd=8.13..8.18 m/s.
+    client.clear_input()
+    client.setup_state(
+        actors=[{"name": "Player", "pos": [0.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
+        ball={"pos": [2.6, 1.48, 0.0], "vel": [-8.4, 2.0, 0.0], "is_lob": True},
+    )
+    client.camera_inspect(target="Player", preset="side_profile")
+    res_hdr_stand = client.sequence(
+        segments=[
+            {"label": "HDR_S_CHG", "ticks": 10, "input": {"aim_world": [16.0, 0.0, 0.0], "kick_shot": True}, "sample_every": 2, "capture_every": 5},
+            {"label": "HDR_S_REL", "ticks": 24, "input": {"aim_world": [16.0, 0.0, 0.0], "kick_shot": False}, "sample_every": 2, "capture_every": 4},
+        ],
+        session=session,
+        tag="header_stand",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    # Jumping header (g=9.8, drag=0.016): arrives at x=0.94..0.13 (t=12..18) at y=2.08..2.03 m, spd=8.13..8.18 m/s.
+    client.clear_input()
+    client.setup_state(
+        actors=[{"name": "Player", "pos": [0.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
+        ball={"pos": [2.6, 1.90, 0.0], "vel": [-8.4, 2.0, 0.0], "is_lob": True},
+    )
+    client.camera_inspect(target="Player", preset="side_profile")
+    res_hdr_jump = client.sequence(
+        segments=[
+            {"label": "HDR_J_CHG", "ticks": 10, "input": {"aim_world": [16.0, 0.0, 0.0], "kick_shot": True}, "sample_every": 2, "capture_every": 5},
+            {"label": "HDR_J_REL", "ticks": 26, "input": {"aim_world": [16.0, 0.0, 0.0], "kick_shot": False}, "sample_every": 2, "capture_every": 4},
+        ],
+        session=session,
+        tag="header_jump",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    # Curl strike (kick_shot + spin_right)
+    client.clear_input()
+    client.setup_state(
+        actors=[{"name": "Player", "pos": [0.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
+        ball={"pos": [0.65, 0.2, 0.0], "vel": [0.0, 0.0, 0.0], "is_lob": False},
+    )
+    client.camera_inspect(target="Player", preset="front_3q")
+    res_curl = client.sequence(
+        segments=[
+            {"label": "CURL_CHG", "ticks": 14, "input": {"aim_world": [18.0, 0.0, 0.0], "kick_shot": True, "spin_right": True}, "sample_every": 7, "capture_every": 14},
+            {"label": "CURL_REL", "ticks": 30, "input": {"aim_world": [18.0, 0.0, 0.0], "kick_shot": False, "spin_right": True}, "sample_every": 3, "capture_every": 6},
+        ],
+        session=session,
+        tag="curl_strike",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    # Backheel pass (ball behind/close, aimed behind player)
+    client.clear_input()
+    client.setup_state(
+        actors=[{"name": "Player", "pos": [0.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
+        ball={"pos": [-0.35, 0.2, 0.0], "vel": [0.0, 0.0, 0.0], "is_lob": False},
+    )
+    client.camera_inspect(target="Player", preset="front_3q")
+    res_backheel = client.sequence(
+        segments=[
+            {"label": "BH_CHG", "ticks": 10, "input": {"aim_world": [-12.0, 0.0, 0.0], "kick_pass": True}, "sample_every": 2, "capture_every": 5},
+            {"label": "BH_REL", "ticks": 22, "input": {"aim_world": [-12.0, 0.0, 0.0], "kick_pass": False}, "sample_every": 2, "capture_every": 4},
+        ],
+        session=session,
+        tag="backheel_pass",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    client.clear_input()
+    client.release_camera()
+
+    for r in (res_chest, res_hdr_stand, res_hdr_jump, res_curl, res_backheel):
+        if r.get("filmstrip"):
+            filmstrips.append(r["filmstrip"])
+        all_anomalies.extend(r.get("anomalies", []))
+        for s in r.get("samples", []):
+            for p in s.get("players", []):
+                if p.get("active_action"):
+                    actions_seen.add(str(p["active_action"]))
+
+    return {
+        "scenario": "headers_and_specials",
+        "filmstrips": filmstrips,
+        "actions_seen": sorted(actions_seen),
+        "anomalies": _summarize_anomalies(all_anomalies),
+    }
+
+
+def run_slide_tackle_and_gk_ext(client: GodotInspectClient, session: str) -> Dict[str, Any]:
+    filmstrips: List[Dict[str, Any]] = []
+    all_anomalies: List[Dict[str, Any]] = []
+    states_by_test: Dict[str, List[str]] = {}
+
+    # Slide tackle duel in test_1v1
+    client.load_scene("test_1v1", start_paused=True)
+    client.clear_input()
+    client.setup_state(
+        actors=[
+            {"name": "Player", "pos": [-2.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True},
+            {"name": "Opponent", "pos": [0.0, 0.0, 0.0], "yaw_deg": 180.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True},
+        ],
+        ball={"pos": [-0.6, 0.2, 0.0], "vel": [0.0, 0.0, 0.0]},
+    )
+    client.camera_inspect(target="Player", preset="front_3q")
+    res_slide = client.sequence(
+        segments=[
+            {"label": "SLIDE_TRIG", "ticks": 8, "input": {"move": [1.0, 0.0], "slide_tackle": True}, "sample_every": 4, "capture_every": 4},
+            {"label": "SLIDE_RUN", "ticks": 36, "input": {"move": [1.0, 0.0], "slide_tackle": False}, "sample_every": 4, "capture_every": 4},
+        ],
+        session=session,
+        tag="slide_tackle_duel",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+    if res_slide.get("filmstrip"):
+        filmstrips.append(res_slide["filmstrip"])
+    all_anomalies.extend(res_slide.get("anomalies", []))
+
+    # Extended GK dive -> getup, smother, and high aerial punch
+    client.load_scene("test_1v1_gk", start_paused=True)
+    gk_tests = [
+        ("gk_dive_getup", [11.5, 0.30, -0.4], [21.5, 2.2, 7.6], 75, 5, 8),
+        ("gk_smother_low", [13.0, 0.20, 0.0], [4.2, 0.0, 0.0], 65, 5, 8),
+        # Crosses x=18.40..18.73 (t=20..21) at y=1.95..2.00 m, z=0.25..0.26 m, spd=19.70..19.83 m/s (above parry_high_y=1.78 and parry_min_speed=17.5).
+        ("gk_aerial_punch", [11.5, 0.45, 0.0], [22.0, 6.55, 0.8], 60, 4, 8),
+    ]
+    false_dives = 0
+    for tag, bpos, bvel, ticks, sample_every, capture_every in gk_tests:
+        client.camera_inspect(
+            target="AwayGK",
+            absolute=True,
+            yaw_deg=-115.0,
+            pitch_deg=14.0,
+            distance=6.5,
+            height_offset=1.1,
+        )
+        client.setup_state(
+            actors=[
+                {"name": "Player", "pos": [-10.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0]},
+                {"name": "Opponent", "pos": [-15.0, 0.0, -9.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0]},
+                {"name": "AwayGK", "pos": [18.6, 0.0, 0.0], "yaw_deg": 180.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True},
+            ],
+            ball={"pos": bpos, "vel": bvel, "is_lob": False},
+        )
+        res = client.step(
+            ticks=ticks,
+            sample_every=sample_every,
+            capture_every=capture_every,
+            session=session,
+            tag=tag,
+            focus_actor="AwayGK",
+            filmstrip=True,
+            filmstrip_cols=4,
+        )
+        if res.get("filmstrip"):
+            filmstrips.append(res["filmstrip"])
+        seen = sorted({
+            str(p.get("state", ""))
+            for s in res.get("samples", [])
+            for p in s.get("players", [])
+            if p.get("is_gk")
+        })
+        states_by_test[tag] = seen
+        anoms = list(res.get("anomalies", []))
+        all_anomalies.extend(anoms)
+        false_dives += sum(1 for a in anoms if a.get("code") == "GK_FALSE_DIVE")
+
+    client.clear_input()
+    client.release_camera()
+    return {
+        "scenario": "slide_tackle_and_gk_ext",
+        "filmstrips": filmstrips,
+        "states_by_test": states_by_test,
+        "gk_false_dives": false_dives,
+        "anomalies": _summarize_anomalies(all_anomalies),
+    }
+
+
 SCENARIOS = {
     "dribble_and_turn": run_dribble_and_turn,
     "kicks_and_volleys": run_kicks_and_volleys,
@@ -709,6 +995,9 @@ SCENARIOS = {
     "agility_and_cuts": run_agility_and_cuts,
     "duel_1v1_live": run_duel_1v1_live,
     "match_11v11_extended": run_match_11v11_extended,
+    "skills_and_moves": run_skills_and_moves,
+    "headers_and_specials": run_headers_and_specials,
+    "slide_tackle_and_gk_ext": run_slide_tackle_and_gk_ext,
 }
 
 

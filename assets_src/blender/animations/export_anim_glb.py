@@ -141,8 +141,157 @@ def set_action_interpolation(action: bpy.types.Action, mode: str = "LINEAR") -> 
     for fc in fcurves:
         for kp in fc.keyframe_points:
             kp.interpolation = mode
+            if mode == "BEZIER":
+                kp.handle_left_type = "AUTO_CLAMPED"
+                kp.handle_right_type = "AUTO_CLAMPED"
         fc.update()
     return len(fcurves)
+
+
+def _weighted_quat_slerp(
+    q_prev: Quaternion,
+    q_curr: Quaternion,
+    q_next: Quaternion,
+    strength: float,
+) -> Quaternion:
+    """Compute hemisphere-safe [0.5*s, 1.0 - s, 0.5*s] temporal quaternion SLERP."""
+    qp = q_prev.normalized()
+    qc = q_curr.normalized()
+    qn = q_next.normalized()
+    if qp.dot(qc) < 0.0:
+        qp = -qp
+    if qn.dot(qc) < 0.0:
+        qn = -qn
+    q_neighbors = qp.slerp(qn, 0.5).normalized()
+    if q_neighbors.dot(qc) < 0.0:
+        q_neighbors = -q_neighbors
+    return qc.slerp(q_neighbors, strength).normalized()
+
+
+def smooth_action_curves(
+    arm_obj: bpy.types.Object,
+    action: bpy.types.Action,
+    frame_start: int,
+    frame_end: int,
+    looping: bool = False,
+    strength: float = 0.30,
+    lock_frames: Optional[Iterable[int]] = None,
+) -> int:
+    """Smooth baked action poses with temporal quaternion-SLERP and linear root/hips blend.
+
+    Uses weights [0.5 * s, 1.0 - s, 0.5 * s] on bone rotations and Root/Hips locations.
+    - When looping=True, wraps periodically across [frame_start, frame_end) and enforces
+      exact loop closure by copying frame_start onto frame_end afterwards.
+    - When looping=False, locks frame_start, frame_end, and any frames in lock_frames.
+    Writes smoothed keys back cleanly across Blender 5.3 slotted/layered actions.
+    """
+    s = max(0.0, min(1.0, float(strength)))
+    if frame_end <= frame_start or s <= 0.0:
+        return 0
+
+    scene = bpy.context.scene
+    orig_frame = scene.frame_current
+    prev_action = arm_obj.animation_data.action if arm_obj.animation_data is not None else None
+    if arm_obj.animation_data is None:
+        arm_obj.animation_data_create()
+    arm_obj.animation_data.action = action
+
+    locked = {int(f) for f in (lock_frames or ())}
+    if not looping:
+        locked.add(frame_start)
+        locked.add(frame_end)
+
+    sample_end = frame_end if looping else (frame_end + 1)
+    sample_count = sample_end - frame_start
+    if sample_count < 3:
+        if arm_obj.animation_data.action != prev_action:
+            arm_obj.animation_data.action = prev_action
+        scene.frame_set(orig_frame)
+        return 0
+
+    bone_names = [pb.name for pb in arm_obj.pose.bones]
+    loc_bones = [name for name in ("Root", "Hips") if name in arm_obj.pose.bones]
+
+    orig_rots: Dict[str, List[Quaternion]] = {name: [] for name in bone_names}
+    orig_locs: Dict[str, List[Vector]] = {name: [] for name in loc_bones}
+
+    for f in range(frame_start, sample_end):
+        scene.frame_set(f)
+        bpy.context.view_layer.update()
+        for name in bone_names:
+            pb = arm_obj.pose.bones[name]
+            orig_rots[name].append(pb.rotation_quaternion.copy().normalized())
+        for name in loc_bones:
+            pb = arm_obj.pose.bones[name]
+            orig_locs[name].append(pb.location.copy())
+
+    smooth_rots: Dict[str, List[Quaternion]] = {name: [] for name in bone_names}
+    smooth_locs: Dict[str, List[Vector]] = {name: [] for name in loc_bones}
+    w_side = 0.5 * s
+    w_mid = 1.0 - s
+
+    for i in range(sample_count):
+        f = frame_start + i
+        if f in locked:
+            for name in bone_names:
+                q = orig_rots[name][i].copy()
+                if i > 0 and q.dot(smooth_rots[name][i - 1]) < 0.0:
+                    q = -q
+                smooth_rots[name].append(q)
+            for name in loc_bones:
+                smooth_locs[name].append(orig_locs[name][i].copy())
+            continue
+
+        if looping:
+            i_prev = (i - 1) % sample_count
+            i_next = (i + 1) % sample_count
+        else:
+            i_prev = max(0, i - 1)
+            i_next = min(sample_count - 1, i + 1)
+
+        for name in bone_names:
+            q_s = _weighted_quat_slerp(
+                orig_rots[name][i_prev],
+                orig_rots[name][i],
+                orig_rots[name][i_next],
+                s,
+            )
+            if i > 0 and q_s.dot(smooth_rots[name][i - 1]) < 0.0:
+                q_s = -q_s
+            smooth_rots[name].append(q_s)
+
+        for name in loc_bones:
+            p_s = (
+                orig_locs[name][i_prev] * w_side
+                + orig_locs[name][i] * w_mid
+                + orig_locs[name][i_next] * w_side
+            )
+            smooth_locs[name].append(p_s)
+
+    for i in range(sample_count):
+        f = frame_start + i
+        scene.frame_set(f)
+        for name in bone_names:
+            pb = arm_obj.pose.bones[name]
+            pb.rotation_mode = "QUATERNION"
+            pb.rotation_quaternion = smooth_rots[name][i].copy()
+        for name in loc_bones:
+            pb = arm_obj.pose.bones[name]
+            pb.location = smooth_locs[name][i].copy()
+        keyframe_all_bones(arm_obj, f)
+
+    if looping:
+        enforce_exact_loop_closure(arm_obj, frame_start, frame_end)
+
+    fcurves = get_action_fcurves(action)
+    for fc in fcurves:
+        fc.update()
+
+    if arm_obj.animation_data.action != prev_action:
+        arm_obj.animation_data.action = prev_action
+    scene.frame_set(orig_frame)
+    bpy.context.view_layer.update()
+    return sample_count
 
 
 def prepare_armature_only_scene(
@@ -318,7 +467,7 @@ def save_anim_blend_and_export(
     action: bpy.types.Action,
     blend_path: Path,
     glb_path: Path,
-    interpolation: str = "LINEAR",
+    interpolation: str = "BEZIER",
 ) -> None:
     """Ensure only Armature remains, finalize FCurves, save .blend, and export animation .glb."""
     for obj in list(bpy.data.objects):

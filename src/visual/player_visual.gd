@@ -19,7 +19,12 @@ const EXPECTED_PARTS: PackedStringArray = [
 const LIB_NAME: StringName = &"locomotion"
 const ACTIONS_LIB_NAME: StringName = &"actions"
 const STATE_IDLE: StringName = &"Idle"
+const STATE_WALK: StringName = &"Walk"
 const STATE_CLOSE: StringName = &"CloseControl"
+const STATE_STRAFE_LEFT: StringName = &"StrafeLeft"
+const STATE_STRAFE_RIGHT: StringName = &"StrafeRight"
+const STATE_BACKPEDAL: StringName = &"Backpedal"
+const STATE_JOCKEY_STANCE: StringName = &"JockeyStance"
 const STATE_JOG: StringName = &"Jog"
 const STATE_SPRINT: StringName = &"Sprint"
 const ACTION_DRIBBLE_TOUCH: StringName = &"DribbleTouch"
@@ -32,12 +37,35 @@ const ACTION_STANDING_TACKLE: StringName = &"StandingTackle"
 const ACTION_TURN_KICK: StringName = &"TurnKick"
 const ACTION_SIDE_VOLLEY: StringName = &"SideVolley"
 const ACTION_PIVOT_TURN: StringName = &"PivotTurn"
+const ACTION_HARD_STOP: StringName = &"HardStop"
+const ACTION_STEP_OVER: StringName = &"StepOver"
+const ACTION_BODY_FEINT: StringName = &"BodyFeint"
+const ACTION_ROULETTE_TURN: StringName = &"RouletteTurn"
+const ACTION_HEEL_CHOP: StringName = &"HeelChop"
+const ACTION_BALL_ROLL: StringName = &"BallRoll"
+const ACTION_HEADER_STAND: StringName = &"HeaderStand"
+const ACTION_HEADER_JUMP: StringName = &"HeaderJump"
+const ACTION_CHEST_TRAP: StringName = &"ChestTrap"
+const ACTION_CURL_STRIKE: StringName = &"CurlStrike"
+const ACTION_BACKHEEL_PASS: StringName = &"BackheelPass"
+const ACTION_SLIDE_TACKLE: StringName = &"SlideTackle"
+const ACTION_SHOULDER_BARGE: StringName = &"ShoulderBarge"
+const ACTION_STAGGER_RECOVER: StringName = &"StaggerRecover"
 
 const SIDE_VOLLEY_MIN_REL_Y: float = 0.44
+const CURL_STRIKE_MIN_SPIN: float = 8.0
+const HEADER_STAND_MIN_REL_Y: float = 1.35
+const HEADER_JUMP_MIN_REL_Y: float = 1.85
+const CHEST_TRAP_MIN_REL_Y: float = 0.90
+const CHEST_TRAP_MAX_REL_Y: float = 1.50
 const TURN_KICK_MIN_ANGLE_RAD: float = 0.6632251 # 38 deg
+const BACKHEEL_MIN_ANGLE_RAD: float = 2.2689280  # 130 deg
 const PIVOT_TURN_MIN_SPEED: float = 0.8
 const PIVOT_TURN_MAX_DOT: float = -0.25
 const PIVOT_TURN_COOLDOWN: float = 0.45
+const HARD_STOP_PREV_MIN_SPEED: float = 5.5
+const HARD_STOP_MAX_SPEED: float = 2.2
+const HARD_STOP_COOLDOWN: float = 0.65
 const ZERO_CROSS_IDLE_GRACE: float = 0.30
 
 const PRIORITY_NONE: int = 0
@@ -47,7 +75,12 @@ const PRIORITY_KICK: int = 3
 
 const CLIP_PATHS: Dictionary = {
 	"Idle": "res://assets/characters/player/animations/idle.glb",
+	"Walk": "res://assets/characters/player/animations/walk.glb",
 	"CloseControl": "res://assets/characters/player/animations/close_control.glb",
+	"StrafeLeft": "res://assets/characters/player/animations/strafe_left.glb",
+	"StrafeRight": "res://assets/characters/player/animations/strafe_right.glb",
+	"Backpedal": "res://assets/characters/player/animations/backpedal.glb",
+	"JockeyStance": "res://assets/characters/player/animations/jockey_stance.glb",
 	"Jog": "res://assets/characters/player/animations/jog.glb",
 	"Sprint": "res://assets/characters/player/animations/sprint.glb",
 }
@@ -62,6 +95,20 @@ const ACTION_CLIP_PATHS: Dictionary = {
 	"TurnKick": "res://assets/characters/player/animations/turn_kick.glb",
 	"SideVolley": "res://assets/characters/player/animations/side_volley.glb",
 	"PivotTurn": "res://assets/characters/player/animations/pivot_turn.glb",
+	"HardStop": "res://assets/characters/player/animations/hard_stop.glb",
+	"StepOver": "res://assets/characters/player/animations/step_over.glb",
+	"BodyFeint": "res://assets/characters/player/animations/body_feint.glb",
+	"RouletteTurn": "res://assets/characters/player/animations/roulette_turn.glb",
+	"HeelChop": "res://assets/characters/player/animations/heel_chop.glb",
+	"BallRoll": "res://assets/characters/player/animations/ball_roll.glb",
+	"HeaderStand": "res://assets/characters/player/animations/header_stand.glb",
+	"HeaderJump": "res://assets/characters/player/animations/header_jump.glb",
+	"ChestTrap": "res://assets/characters/player/animations/chest_trap.glb",
+	"CurlStrike": "res://assets/characters/player/animations/curl_strike.glb",
+	"BackheelPass": "res://assets/characters/player/animations/backheel_pass.glb",
+	"SlideTackle": "res://assets/characters/player/animations/slide_tackle.glb",
+	"ShoulderBarge": "res://assets/characters/player/animations/shoulder_barge.glb",
+	"StaggerRecover": "res://assets/characters/player/animations/stagger_recover.glb",
 }
 const ONESHOT_ACTION_ORDER: Array[StringName] = [
 	ACTION_DRIBBLE_TOUCH,
@@ -73,12 +120,30 @@ const ONESHOT_ACTION_ORDER: Array[StringName] = [
 	ACTION_TURN_KICK,
 	ACTION_SIDE_VOLLEY,
 	ACTION_PIVOT_TURN,
+	ACTION_HARD_STOP,
+	ACTION_STEP_OVER,
+	ACTION_BODY_FEINT,
+	ACTION_ROULETTE_TURN,
+	ACTION_HEEL_CHOP,
+	ACTION_BALL_ROLL,
+	ACTION_HEADER_STAND,
+	ACTION_HEADER_JUMP,
+	ACTION_CHEST_TRAP,
+	ACTION_CURL_STRIKE,
+	ACTION_BACKHEEL_PASS,
+	ACTION_SLIDE_TACKLE,
+	ACTION_SHOULDER_BARGE,
+	ACTION_STAGGER_RECOVER,
 ]
 
 const BAND_CLOSE: StringName = &"close_control"
 const BAND_JOG: StringName = &"jog"
 const BAND_SPRINT: StringName = &"sprint"
 
+const NOMINAL_SPEED_WALK: float = 1.6
+const NOMINAL_SPEED_JOCKEY: float = 1.0
+const NOMINAL_SPEED_STRAFE: float = 3.2
+const NOMINAL_SPEED_BACKPEDAL: float = 3.4
 const NOMINAL_SPEED_CLOSE: float = 3.3
 const NOMINAL_SPEED_JOG: float = 5.2
 const NOMINAL_SPEED_SPRINT: float = 8.0
@@ -86,6 +151,7 @@ const MIN_MOVE_SPEED: float = 0.15
 const XFADE_TIME: float = 0.14
 const TIME_SCALE_MIN: float = 0.55
 const TIME_SCALE_MAX: float = 1.35
+const TIME_SCALE_SMOOTH_RATE: float = 14.0
 
 const LEAN_PITCH_MIN_RAD: float = -0.13962634 # -8 deg
 const LEAN_PITCH_MAX_RAD: float = 0.17453293  # +10 deg
@@ -100,6 +166,7 @@ const LEAN_CHEST_SHARE: float = 0.55
 const ACTION_FADE_IN: float = 0.02
 const ACTION_FADE_OUT: float = 0.06
 const KICK_ACTION_SETTLE_SEC: float = 0.25 # Clears active kick state around T14-T15 once recovery settles
+const HEADER_JUMP_SETTLE_SEC: float = 0.54 # Lets full aerial jump and cushioned landing play out
 const DRIBBLE_TOUCH_SCALE_MIN: float = 0.55
 const DRIBBLE_TOUCH_SCALE_MAX: float = 1.85
 const DRIBBLE_TOUCH_INTERVAL_FACTOR: float = 0.78
@@ -184,6 +251,8 @@ var _has_prev_velocity: bool = false
 var _prev_travel_dir: Vector3 = Vector3.RIGHT
 var _has_prev_travel_dir: bool = false
 var _pivot_turn_cooldown: float = 0.0
+var _prev_loco_speed: float = 0.0
+var _hard_stop_cooldown: float = 0.0
 var _low_speed_elapsed: float = 0.0
 var _last_speed_ratio: float = 0.0
 var _lean_rad: Vector2 = Vector2.ZERO       # x = pitch (+fwd), y = roll (+right)
@@ -198,6 +267,8 @@ var _toe_r_idx: int = -1
 
 var _foot_ik := FootIKSolver.new()
 var _arm_sync := ArmSyncSolver.new()
+var _pose_smoother := PoseSmoother.new()
+var _last_frame_delta: float = 0.0
 var _bound_actor: Node = null
 var _bound_ball: Node = null
 var _ball_radius: float = DEFAULT_BALL_RADIUS
@@ -234,21 +305,39 @@ func _bind_parent_actor() -> void:
 		return
 	_disconnect_parent_actor()
 	_bound_actor = parent_node
-	if _bound_actor != null and _bound_actor.has_signal(&"standing_tackle_started"):
-		if not _bound_actor.is_connected(&"standing_tackle_started", on_standing_tackle_started):
-			_bound_actor.connect(&"standing_tackle_started", on_standing_tackle_started)
+	if _bound_actor == null:
+		return
+	if _bound_actor.has_signal(&"standing_tackle_started") and not _bound_actor.is_connected(&"standing_tackle_started", on_standing_tackle_started):
+		_bound_actor.connect(&"standing_tackle_started", on_standing_tackle_started)
+	if _bound_actor.has_signal(&"slide_tackle_started") and not _bound_actor.is_connected(&"slide_tackle_started", on_slide_tackle_started):
+		_bound_actor.connect(&"slide_tackle_started", on_slide_tackle_started)
+	if _bound_actor.has_signal(&"skill_move_started") and not _bound_actor.is_connected(&"skill_move_started", on_skill_move_started):
+		_bound_actor.connect(&"skill_move_started", on_skill_move_started)
+	if _bound_actor.has_signal(&"tackle_staggered") and not _bound_actor.is_connected(&"tackle_staggered", on_tackle_staggered):
+		_bound_actor.connect(&"tackle_staggered", on_tackle_staggered)
+	if _bound_actor.has_signal(&"shoulder_barge_started") and not _bound_actor.is_connected(&"shoulder_barge_started", on_shoulder_barge_started):
+		_bound_actor.connect(&"shoulder_barge_started", on_shoulder_barge_started)
 
 
 func _disconnect_parent_actor() -> void:
 	if _bound_actor != null and is_instance_valid(_bound_actor):
 		if _bound_actor.has_signal(&"standing_tackle_started") and _bound_actor.is_connected(&"standing_tackle_started", on_standing_tackle_started):
 			_bound_actor.disconnect(&"standing_tackle_started", on_standing_tackle_started)
+		if _bound_actor.has_signal(&"slide_tackle_started") and _bound_actor.is_connected(&"slide_tackle_started", on_slide_tackle_started):
+			_bound_actor.disconnect(&"slide_tackle_started", on_slide_tackle_started)
+		if _bound_actor.has_signal(&"skill_move_started") and _bound_actor.is_connected(&"skill_move_started", on_skill_move_started):
+			_bound_actor.disconnect(&"skill_move_started", on_skill_move_started)
+		if _bound_actor.has_signal(&"tackle_staggered") and _bound_actor.is_connected(&"tackle_staggered", on_tackle_staggered):
+			_bound_actor.disconnect(&"tackle_staggered", on_tackle_staggered)
+		if _bound_actor.has_signal(&"shoulder_barge_started") and _bound_actor.is_connected(&"shoulder_barge_started", on_shoulder_barge_started):
+			_bound_actor.disconnect(&"shoulder_barge_started", on_shoulder_barge_started)
 	_bound_actor = null
 
 
 func _process(delta: float) -> void:
 	if not _anim_initialized:
 		return
+	_last_frame_delta = maxf(0.0, delta)
 	if _active_action_name != &"" and not _action_fire_pending:
 		_active_action_elapsed += maxf(0.0, delta)
 	_sync_action_state()
@@ -522,8 +611,18 @@ func _load_and_remap_clip(res_path: String, skel_rel: String, loop_mode: Animati
 			var kv: Variant = src_anim.track_get_key_value(ti, ki)
 			dst.track_insert_key(ni, kt, kv)
 
+	_apply_cubic_interpolation(dst)
 	inst.free()
 	return dst
+
+
+func _apply_cubic_interpolation(anim: Animation) -> void:
+	if anim == null:
+		return
+	for ti in anim.get_track_count():
+		var ttype: Animation.TrackType = anim.track_get_type(ti)
+		if ttype == Animation.TYPE_ROTATION_3D or ttype == Animation.TYPE_POSITION_3D:
+			anim.track_set_interpolation_type(ti, Animation.INTERPOLATION_CUBIC)
 
 
 func _mirror_bone_name(bone_name: String) -> String:
@@ -693,6 +792,7 @@ func _create_mirrored_clip(src_anim: Animation, skel_rel: String) -> Animation:
 				var s_val: Vector3 = src_anim.scale_track_interpolate(int(scale_tracks[sb]), t)
 				dst.scale_track_insert_key(int(dst_scale_tracks[b]), t, s_val)
 
+	_apply_cubic_interpolation(dst)
 	return dst
 
 
@@ -722,7 +822,17 @@ func _resolve_skeleton_bone_name(raw_name: String) -> String:
 
 func _build_blend_tree() -> AnimationNodeBlendTree:
 	var sm := AnimationNodeStateMachine.new()
-	var states: Array[StringName] = [STATE_IDLE, STATE_CLOSE, STATE_JOG, STATE_SPRINT]
+	var states: Array[StringName] = [
+		STATE_IDLE,
+		STATE_WALK,
+		STATE_CLOSE,
+		STATE_STRAFE_LEFT,
+		STATE_STRAFE_RIGHT,
+		STATE_BACKPEDAL,
+		STATE_JOCKEY_STANCE,
+		STATE_JOG,
+		STATE_SPRINT,
+	]
 	for state_name in states:
 		var anim_node := AnimationNodeAnimation.new()
 		anim_node.animation = StringName(String(LIB_NAME) + "/" + String(state_name))
@@ -836,6 +946,10 @@ func _band_to_state(band: StringName) -> StringName:
 
 
 func _on_mixer_applied() -> void:
+	if _skeleton != null:
+		var smooth_dt: float = _last_frame_delta if _last_frame_delta > 0.0 else get_process_delta_time()
+		var is_impact: bool = (_ik_active and _ik_mode == IK_MODE_KICK) or _is_impact_action(_active_action_name)
+		_pose_smoother.smooth_skeleton(_skeleton, smooth_dt, is_impact, _hips_bone_idx)
 	_apply_procedural_lean()
 	var pre_ik_foot_l: Vector3 = Vector3.ZERO
 	var pre_ik_foot_r: Vector3 = Vector3.ZERO
@@ -892,6 +1006,13 @@ func _apply_sole_floor_guard() -> void:
 
 func _apply_foot_ik() -> void:
 	if _skeleton == null or not _ik_active or _ik_weight <= 0.0001 or _ik_active_foot == &"":
+		return
+	if (
+		_active_action_name == ACTION_HEADER_STAND
+		or _active_action_name == ACTION_HEADER_JUMP
+		or _active_action_name == ACTION_CHEST_TRAP
+		or _active_action_name == ACTION_SLIDE_TACKLE
+	):
 		return
 	# contact_world_pos is already on the ball shell facing the player; target ankle
 	# at contact point so the boot instep kisses the ball surface without piercing inside.
@@ -963,6 +1084,7 @@ func update_locomotion(
 	var right := Vector3(-fwd.z, 0.0, fwd.x)
 
 	if delta > 0.0:
+		_last_frame_delta = delta
 		if _has_prev_velocity:
 			var raw_accel: Vector3 = (vel - _prev_velocity) / delta
 			var a_fwd: float = clampf(raw_accel.dot(fwd), -LEAN_ACCEL_CLAMP, LEAN_ACCEL_CLAMP)
@@ -979,7 +1101,16 @@ func update_locomotion(
 		_prev_velocity = vel
 
 	_pivot_turn_cooldown = maxf(0.0, _pivot_turn_cooldown - maxf(0.0, delta))
+	_hard_stop_cooldown = maxf(0.0, _hard_stop_cooldown - maxf(0.0, delta))
 	var speed: float = vel.length()
+	if _prev_loco_speed >= HARD_STOP_PREV_MIN_SPEED and speed <= HARD_STOP_MAX_SPEED and _hard_stop_cooldown <= 0.0:
+		var stop_foot: StringName = FootIKSolver.SIDE_RIGHT
+		if _has_prev_travel_dir and speed > 0.01:
+			var cur_dir: Vector3 = vel / speed
+			stop_foot = FootIKSolver.SIDE_LEFT if _prev_travel_dir.cross(cur_dir).y >= 0.0 else FootIKSolver.SIDE_RIGHT
+		_fire_action(ACTION_HARD_STOP, PRIORITY_DRIBBLE, 1.0, stop_foot)
+		_hard_stop_cooldown = HARD_STOP_COOLDOWN
+	_prev_loco_speed = speed
 	if speed < MIN_MOVE_SPEED:
 		_low_speed_elapsed += maxf(0.0, delta)
 		if _has_prev_travel_dir and _low_speed_elapsed <= ZERO_CROSS_IDLE_GRACE:
@@ -988,11 +1119,15 @@ func update_locomotion(
 		_facing_travel_angle = 0.0
 		_lateral_ratio = 0.0
 		_last_speed_ratio = 0.0
-		_last_time_scale = 1.0
+		if delta > 0.0:
+			var idle_ts_w: float = 1.0 - exp(-TIME_SCALE_SMOOTH_RATE * delta)
+			_last_time_scale = lerpf(_last_time_scale, 1.0, idle_ts_w)
+		else:
+			_last_time_scale = 1.0
 		if _current_state != STATE_IDLE:
 			_current_state = STATE_IDLE
 			_sm_playback.travel(STATE_IDLE)
-		_anim_tree.set(TIME_SCALE_PARAM, 1.0)
+		_anim_tree.set(TIME_SCALE_PARAM, _last_time_scale)
 		return
 
 	var dipped_low_speed: bool = _low_speed_elapsed > 0.0
@@ -1027,17 +1162,63 @@ func update_locomotion(
 		effective_band = _infer_speed_band(speed)
 
 	var is_pure_strafe: bool = absf(dot_right) > 0.7 and absf(dot_fwd) <= 0.35
-	var target_state: StringName = STATE_CLOSE if is_pure_strafe else _band_to_state(effective_band)
-	var nominal_speed: float = NOMINAL_SPEED_CLOSE if is_pure_strafe else _band_nominal_speed(effective_band)
+	var is_dribbling_now: bool = is_dribble_touch_active() or _ik_mode == IK_MODE_DRIBBLE
+	var target_state: StringName
+	var nominal_speed: float
+	if speed_band == BAND_CLOSE and speed < 1.2 and not is_dribbling_now:
+		target_state = STATE_JOCKEY_STANCE
+		nominal_speed = NOMINAL_SPEED_JOCKEY
+	elif is_pure_strafe:
+		if speed_band == BAND_CLOSE:
+			target_state = STATE_CLOSE
+			nominal_speed = NOMINAL_SPEED_CLOSE
+		else:
+			target_state = STATE_STRAFE_LEFT if dot_right < 0.0 else STATE_STRAFE_RIGHT
+			nominal_speed = NOMINAL_SPEED_STRAFE
+	elif dot_fwd < -0.35:
+		target_state = STATE_BACKPEDAL
+		nominal_speed = NOMINAL_SPEED_BACKPEDAL
+	elif speed < 2.2 and speed_band != BAND_CLOSE:
+		target_state = STATE_WALK
+		nominal_speed = NOMINAL_SPEED_WALK
+	else:
+		target_state = _band_to_state(effective_band)
+		nominal_speed = _band_nominal_speed(effective_band)
 	var rate: float = clampf(speed / nominal_speed, TIME_SCALE_MIN, TIME_SCALE_MAX)
-	if dot_fwd < -0.15:
+	if (
+		dot_fwd < -0.15
+		and target_state != STATE_BACKPEDAL
+		and target_state != STATE_STRAFE_LEFT
+		and target_state != STATE_STRAFE_RIGHT
+		and target_state != STATE_JOCKEY_STANCE
+	):
 		rate = -rate
 
-	_last_time_scale = rate
+	if delta > 0.0:
+		var ts_w: float = 1.0 - exp(-TIME_SCALE_SMOOTH_RATE * delta)
+		_last_time_scale = lerpf(_last_time_scale, rate, ts_w)
+	else:
+		_last_time_scale = rate
 	if _current_state != target_state:
 		_current_state = target_state
 		_sm_playback.travel(target_state)
-	_anim_tree.set(TIME_SCALE_PARAM, rate)
+	_anim_tree.set(TIME_SCALE_PARAM, _last_time_scale)
+
+
+func _is_impact_action(action_name: StringName) -> bool:
+	return (
+		action_name == ACTION_KICK_PASS
+		or action_name == ACTION_KICK_SHOT
+		or action_name == ACTION_KICK_LOB
+		or action_name == ACTION_TURN_KICK
+		or action_name == ACTION_SIDE_VOLLEY
+		or action_name == ACTION_CURL_STRIKE
+		or action_name == ACTION_BACKHEEL_PASS
+		or action_name == ACTION_HEADER_STAND
+		or action_name == ACTION_HEADER_JUMP
+		or action_name == ACTION_STANDING_TACKLE
+		or action_name == ACTION_SLIDE_TACKLE
+	)
 
 
 func _is_kick_action(action_name: StringName) -> bool:
@@ -1047,6 +1228,10 @@ func _is_kick_action(action_name: StringName) -> bool:
 		or action_name == ACTION_KICK_LOB
 		or action_name == ACTION_TURN_KICK
 		or action_name == ACTION_SIDE_VOLLEY
+		or action_name == ACTION_CURL_STRIKE
+		or action_name == ACTION_BACKHEEL_PASS
+		or action_name == ACTION_HEADER_STAND
+		or action_name == ACTION_HEADER_JUMP
 	)
 
 
@@ -1057,7 +1242,8 @@ func _sync_action_state() -> void:
 	if bool(active_val):
 		_action_fire_pending = false
 		if _is_kick_action(_active_action_name):
-			var settle_limit: float = KICK_ACTION_SETTLE_SEC / maxf(0.25, _active_action_time_scale)
+			var base_settle: float = HEADER_JUMP_SETTLE_SEC if _active_action_name == ACTION_HEADER_JUMP else KICK_ACTION_SETTLE_SEC
+			var settle_limit: float = base_settle / maxf(0.25, _active_action_time_scale)
 			if _active_action_elapsed >= settle_limit:
 				_active_action_name = &""
 				_active_action_foot = &""
@@ -1236,6 +1422,13 @@ func on_ball_received(contact_world_pos: Vector3, out_dir: Vector3, _receive_spe
 	var facing_fwd: Vector3 = refs[1] as Vector3
 	var flat_out: Vector3 = _resolve_flat_dir(out_dir, facing_fwd)
 	var selected_foot: StringName = _foot_ik.select_foot_for_ball(player_pos, facing_fwd, contact_world_pos, IK_FOOT_DEADZONE)
+	var rel_y: float = contact_world_pos.y - player_pos.y
+	if rel_y >= CHEST_TRAP_MIN_REL_Y and rel_y <= CHEST_TRAP_MAX_REL_Y:
+		if _fire_action(ACTION_CHEST_TRAP, PRIORITY_RECEIVE, 1.0, selected_foot):
+			_ik_active = false
+			_ik_mode = IK_MODE_NONE
+			_ik_weight = 0.0
+		return
 	if not _fire_action(ACTION_RECEIVE_CUSHION, PRIORITY_RECEIVE, 1.0, selected_foot):
 		return
 
@@ -1253,6 +1446,13 @@ func on_ball_received(contact_world_pos: Vector3, out_dir: Vector3, _receive_spe
 	_ik_active = true
 
 
+func _normalize_foot_side(side: StringName) -> StringName:
+	var s: String = String(side).to_upper()
+	if s == "L" or s == "LEFT":
+		return FootIKSolver.SIDE_LEFT
+	return FootIKSolver.SIDE_RIGHT
+
+
 func on_standing_tackle_started(lunge_dir: Vector3) -> void:
 	_ensure_animation_setup()
 	_abort_kick_charge()
@@ -1264,6 +1464,55 @@ func on_standing_tackle_started(lunge_dir: Vector3) -> void:
 	if _bound_ball != null and is_instance_valid(_bound_ball) and _bound_ball is Node3D:
 		foot_side = _foot_ik.select_foot_for_ball(player_pos, flat_lunge, (_bound_ball as Node3D).global_position, IK_FOOT_DEADZONE)
 	_fire_action(ACTION_STANDING_TACKLE, PRIORITY_KICK, 1.0, foot_side)
+
+
+func on_slide_tackle_started(lunge_dir: Vector3 = Vector3.ZERO) -> void:
+	_ensure_animation_setup()
+	_abort_kick_charge()
+	var refs: Array = _get_player_pose_refs()
+	var player_pos: Vector3 = refs[0] as Vector3
+	var facing_fwd: Vector3 = refs[1] as Vector3
+	var flat_lunge: Vector3 = _resolve_flat_dir(lunge_dir, facing_fwd)
+	var foot_side: StringName = FootIKSolver.SIDE_RIGHT
+	if _bound_ball != null and is_instance_valid(_bound_ball) and _bound_ball is Node3D:
+		foot_side = _foot_ik.select_foot_for_ball(player_pos, flat_lunge, (_bound_ball as Node3D).global_position, IK_FOOT_DEADZONE)
+	if _fire_action(ACTION_SLIDE_TACKLE, PRIORITY_KICK, 1.0, foot_side):
+		_ik_active = false
+		_ik_mode = IK_MODE_NONE
+		_ik_weight = 0.0
+
+
+func on_skill_move_started(skill_name: StringName, side: StringName = &"R") -> void:
+	_ensure_animation_setup()
+	var action_name: StringName = &""
+	match String(skill_name).to_lower():
+		"step_over", "stepover":
+			action_name = ACTION_STEP_OVER
+		"body_feint", "bodyfeint", "feint":
+			action_name = ACTION_BODY_FEINT
+		"roulette_turn", "rouletteturn", "roulette":
+			action_name = ACTION_ROULETTE_TURN
+		"heel_chop", "heelchop":
+			action_name = ACTION_HEEL_CHOP
+		"ball_roll", "ballroll":
+			action_name = ACTION_BALL_ROLL
+		_:
+			return
+	_fire_action(action_name, PRIORITY_RECEIVE, 1.0, _normalize_foot_side(side))
+
+
+func on_tackle_staggered(_duration: float = 0.0) -> void:
+	_ensure_animation_setup()
+	_abort_kick_charge()
+	if _fire_action(ACTION_STAGGER_RECOVER, PRIORITY_KICK, 1.0, FootIKSolver.SIDE_RIGHT):
+		_ik_active = false
+		_ik_mode = IK_MODE_NONE
+		_ik_weight = 0.0
+
+
+func on_shoulder_barge_started(side: StringName = &"R") -> void:
+	_ensure_animation_setup()
+	_fire_action(ACTION_SHOULDER_BARGE, PRIORITY_RECEIVE, 1.0, _normalize_foot_side(side))
 
 
 func on_kick_executed(contact_world_pos: Vector3, kick_dir: Vector3, kick_type: StringName, spin_vec: Vector3) -> void:
@@ -1282,6 +1531,7 @@ func on_kick_executed(contact_world_pos: Vector3, kick_dir: Vector3, kick_type: 
 		and (is_action_active() or _action_fire_pending)
 	)
 	var selected_foot: StringName
+	var action_name: StringName = _active_action_name
 	if keep_playing_tackle:
 		if _active_action_foot != &"":
 			selected_foot = _active_action_foot
@@ -1294,17 +1544,24 @@ func on_kick_executed(contact_world_pos: Vector3, kick_dir: Vector3, kick_type: 
 	else:
 		if not _can_trigger_action(PRIORITY_KICK):
 			return
-		var action_name: StringName
 		var facing_flat: Vector3 = _resolve_flat_dir(facing_fwd, Vector3.RIGHT)
 		var right := Vector3(-facing_flat.z, 0.0, facing_flat.x)
 		var rel_y: float = contact_world_pos.y - player_pos.y
 		var kick_angle: float = atan2(flat_kick.dot(right), flat_kick.dot(facing_flat))
 		if kick_type == &"tackle":
 			action_name = ACTION_STANDING_TACKLE
+		elif rel_y >= HEADER_JUMP_MIN_REL_Y:
+			action_name = ACTION_HEADER_JUMP
+		elif rel_y >= HEADER_STAND_MIN_REL_Y:
+			action_name = ACTION_HEADER_STAND
 		elif rel_y >= SIDE_VOLLEY_MIN_REL_Y:
 			action_name = ACTION_SIDE_VOLLEY
+		elif kick_type == &"pass" and absf(kick_angle) > BACKHEEL_MIN_ANGLE_RAD:
+			action_name = ACTION_BACKHEEL_PASS
 		elif absf(kick_angle) >= TURN_KICK_MIN_ANGLE_RAD:
 			action_name = ACTION_TURN_KICK
+		elif kick_type == &"shot" and absf(spin_vec.y) >= CURL_STRIKE_MIN_SPIN:
+			action_name = ACTION_CURL_STRIKE
 		else:
 			action_name = _kick_type_to_action(kick_type)
 		# Spin-side foot bias: left curl (+Y spin > 1.0) -> R foot; right curl (<-1.0) -> L foot.
@@ -1312,12 +1569,18 @@ func on_kick_executed(contact_world_pos: Vector3, kick_dir: Vector3, kick_type: 
 			selected_foot = FootIKSolver.SIDE_RIGHT
 		elif spin_vec.y < -IK_SPIN_BIAS_THRESHOLD:
 			selected_foot = FootIKSolver.SIDE_LEFT
-		elif action_name == ACTION_TURN_KICK:
+		elif action_name == ACTION_TURN_KICK or action_name == ACTION_BACKHEEL_PASS:
 			selected_foot = FootIKSolver.SIDE_RIGHT if kick_angle >= 0.0 else FootIKSolver.SIDE_LEFT
 		else:
 			selected_foot = _foot_ik.select_foot_for_ball(player_pos, facing_fwd, contact_world_pos, IK_FOOT_DEADZONE)
 		if not _fire_action(action_name, PRIORITY_KICK, 1.0, selected_foot):
 			return
+
+	if action_name == ACTION_HEADER_STAND or action_name == ACTION_HEADER_JUMP:
+		_ik_active = false
+		_ik_mode = IK_MODE_NONE
+		_ik_weight = 0.0
+		return
 
 	var target: Vector3 = contact_world_pos - flat_kick * IK_KICK_BOOT_CLEARANCE
 	target.y = maxf(0.0, target.y)
@@ -1460,6 +1723,14 @@ func get_last_time_scale() -> float:
 	return _last_time_scale
 
 
+func get_pose_smoother_delta_deg() -> float:
+	return _pose_smoother.get_last_max_delta_deg()
+
+
+func set_pose_smoothing_enabled(enabled: bool) -> void:
+	_pose_smoother.set_enabled(enabled)
+
+
 func get_procedural_lean() -> Vector2:
 	return _lean_rad
 
@@ -1532,6 +1803,8 @@ func reset_visual() -> void:
 	_prev_travel_dir = Vector3.RIGHT
 	_has_prev_travel_dir = false
 	_pivot_turn_cooldown = 0.0
+	_prev_loco_speed = 0.0
+	_hard_stop_cooldown = 0.0
 	_low_speed_elapsed = 0.0
 	_last_speed_ratio = 0.0
 	_lean_rad = Vector2.ZERO
@@ -1545,6 +1818,8 @@ func reset_visual() -> void:
 	_ik_target_world = Vector3.ZERO
 	_foot_ik.reset()
 	_arm_sync.reset()
+	_pose_smoother.reset()
+	_last_frame_delta = 0.0
 	if _anim_initialized and _anim_tree != null and _sm_playback != null:
 		_anim_tree.set(KICK_CHARGE_BLEND_PARAM, 0.0)
 		_anim_tree.set(KICK_CHARGE_SEEK_PARAM, 0.0)

@@ -2,6 +2,9 @@ extends CharacterBody3D
 class_name OpponentController
 
 signal standing_tackle_started(lunge_dir: Vector3)
+signal skill_move_started(skill_name: StringName, side: StringName)
+signal tackle_staggered(duration: float)
+signal shoulder_barge_started(side: StringName)
 
 enum AIState {
 	DEFEND_JOCKEY,
@@ -147,6 +150,8 @@ var _wrap_commit_timer: float = 0.0
 var _is_beaten_recovering: bool = false
 var _last_yaw_step_sign: float = 0.0
 var _yaw_flip_hold_timer: float = 0.0
+var _skill_cooldown_timer: float = 0.0
+var _skill_alt_idx: int = 0
 
 
 func _ready() -> void:
@@ -368,11 +373,13 @@ func try_standing_tackle() -> bool:
 
 
 func apply_tackle_stagger(duration: float = 0.38) -> void:
-	_stagger_timer = maxf(_stagger_timer, maxf(0.0, duration))
+	var clamped_dur: float = maxf(0.0, duration)
+	_stagger_timer = maxf(_stagger_timer, clamped_dur)
 	_cancel_shot_charge()
 	_tackle_reaction_timer = 0.0
 	velocity *= 0.5
 	velocity.y = 0.0
+	tackle_staggered.emit(clamped_dur)
 
 
 func apply_tackle_knockback(push_vel: Vector3, duration: float = 0.14) -> void:
@@ -384,6 +391,9 @@ func reset_to_start() -> void:
 	position = spawn_position
 	velocity = Vector3.ZERO
 	rotation = Vector3(0.0, spawn_yaw_rad, 0.0)
+	if is_inside_tree():
+		PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, global_transform)
+		PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, Vector3.ZERO)
 	_ai_state = AIState.CHASE_LOOSE
 	_current_band = &"jog"
 	_tackle_active_timer = 0.0
@@ -405,6 +415,8 @@ func reset_to_start() -> void:
 	_is_beaten_recovering = false
 	_last_yaw_step_sign = 0.0
 	_yaw_flip_hold_timer = 0.0
+	_skill_cooldown_timer = 0.0
+	_skill_alt_idx = 0
 	_shot_is_lob = false
 	_decision_timer = 0.0
 	_cached_decision = {}
@@ -426,7 +438,8 @@ func _physics_process(delta: float) -> void:
 		_cancel_shot_charge()
 		var stop_vel := Vector3(velocity.x, 0.0, velocity.z).move_toward(Vector3.ZERO, jog_decel * delta)
 		velocity = stop_vel
-		move_and_slide()
+		if not velocity.is_zero_approx():
+			move_and_slide()
 		_clamp_to_pitch()
 		return
 
@@ -439,6 +452,7 @@ func _physics_process(delta: float) -> void:
 	_evade_commit_timer = maxf(0.0, _evade_commit_timer - delta)
 	_wrap_commit_timer = maxf(0.0, _wrap_commit_timer - delta)
 	_yaw_flip_hold_timer = maxf(0.0, _yaw_flip_hold_timer - delta)
+	_skill_cooldown_timer = maxf(0.0, _skill_cooldown_timer - delta)
 
 	if _tackle_active_timer > 0.0:
 		_ai_state = AIState.TACKLE_LUNGE
@@ -648,6 +662,8 @@ func _physics_process(delta: float) -> void:
 			desired_band = &"close_control"
 		var horiz_speed: float = Vector2(velocity.x, velocity.z).length()
 		face_dir = Vector3(velocity.x, 0.0, velocity.z) if horiz_speed > 0.6 else dribble_dir
+		if player_valid:
+			_maybe_emit_dribble_skill(nearest_opp, ai_ball_dist)
 	elif player_has_ball:
 		var press_res: Dictionary = _compute_press_or_jockey(ball_pos, to_ball_dir, ai_ball_dist, player_speed, delta)
 		if bool(press_res.get("tackled", false)):
@@ -753,6 +769,8 @@ func _process_coordinated_ai(
 						desired_band = &"jog"
 					var h_spd: float = Vector2(velocity.x, velocity.z).length()
 					face_dir = Vector3(velocity.x, 0.0, velocity.z) if h_spd > 0.6 else d_dir
+					if is_instance_valid(nearest_opp):
+						_maybe_emit_dribble_skill(nearest_opp, ai_ball_dist)
 
 		TeamCoordinator.TacticalRole.PRESSER:
 			var press_offball: Dictionary = brain.evaluate_off_ball(self, _match_context, _team_coordinator, slot_info)
@@ -803,6 +821,24 @@ func _process_coordinated_ai(
 	var using_to_ball_facing: bool = _ai_state != AIState.ATTACK_DRIBBLE and face_dir.is_equal_approx(to_ball_dir)
 	if not (ai_ball_dist < 0.35 and using_to_ball_facing):
 		_face_direction(face_dir, delta)
+
+
+func _maybe_emit_dribble_skill(nearest_opp: CharacterBody3D, ai_ball_dist: float) -> void:
+	if _skill_cooldown_timer > 0.0 or ai_ball_dist > 1.25 or not is_instance_valid(nearest_opp):
+		return
+	var to_opp := Vector3(nearest_opp.global_position.x - global_position.x, 0.0, nearest_opp.global_position.z - global_position.z)
+	var dist: float = to_opp.length()
+	if dist < 1.6 or dist > 2.6:
+		return
+	var facing: Vector3 = get_facing_direction()
+	if (to_opp / dist).dot(facing) < 0.45:
+		return
+	var right_dir: Vector3 = facing.cross(Vector3.UP).normalized()
+	var side: StringName = &"L" if to_opp.dot(right_dir) >= 0.0 else &"R"
+	var skill_name: StringName = &"BodyFeint" if (_skill_alt_idx % 2 == 0) else &"StepOver"
+	_skill_alt_idx += 1
+	_skill_cooldown_timer = 3.5
+	skill_move_started.emit(skill_name, side)
 
 
 func _compute_ball_carry_dir(ball_pos: Vector3, to_ball_dir: Vector3, ai_ball_dist: float, dribble_dir: Vector3) -> Vector3:

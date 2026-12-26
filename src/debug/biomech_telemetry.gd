@@ -29,6 +29,15 @@ const KICK_FOOT_ACTIONS: PackedStringArray = [
 	"SideVolley",
 ]
 
+const NON_BOOT_CONTACT_ACTIONS: PackedStringArray = [
+	"HeaderStand",
+	"HeaderJump",
+	"ChestTrap",
+	"GK_PunchClear",
+	"GK_SmotherLow",
+	"GK_RecoverGetup",
+]
+
 const SOLE_OFFSET_FOOT_Y: float = 0.086
 const SOLE_OFFSET_TOE_Y: float = 0.025
 const DEFAULT_BALL_RADIUS: float = 0.20
@@ -304,6 +313,9 @@ func collect_snapshot(
 		if visual_node == null:
 			visual_node = actor.get_node_or_null("GoalkeeperVisual")
 		var visual_dict: Dictionary = _collect_visual(visual_node)
+		var pose_smooth_max_deg: float = 0.0
+		if is_instance_valid(visual_node) and visual_node.has_method("get_pose_smoother_delta_deg"):
+			pose_smooth_max_deg = float(visual_node.call("get_pose_smoother_delta_deg"))
 
 		var active_action: String = str(visual_dict.get("active_action", ""))
 		var action_age_ticks: int = _update_action_tracking(inst_id, active_action, sim_tick, false)
@@ -345,6 +357,7 @@ func collect_snapshot(
 			"speed_band": speed_band,
 			"is_tackling": is_tackling,
 			"kick_charge": _snap(kick_charge),
+			"pose_smooth_max_deg": _snap(pose_smooth_max_deg),
 			"visual": visual_dict,
 			"metrics": metrics,
 		}
@@ -661,7 +674,14 @@ func _check_anomalies(
 
 	var ik_weight: float = float(visual.get("foot_ik_weight", 0.0))
 	var min_fb_dist: float = float(metrics.get("min_foot_ball_dist", 99.0))
-	if KICK_FOOT_ACTIONS.has(active_action) and action_age_ticks >= 0 and action_age_ticks <= 1 and ik_weight > 0.45 and min_fb_dist > 0.85:
+	if (
+		KICK_FOOT_ACTIONS.has(active_action)
+		and not NON_BOOT_CONTACT_ACTIONS.has(active_action)
+		and action_age_ticks >= 0
+		and action_age_ticks <= 1
+		and ik_weight > 0.45
+		and min_fb_dist > 0.85
+	):
 		out.append({
 			"code": "KICK_FOOT_MISS",
 			"severity": "P1",

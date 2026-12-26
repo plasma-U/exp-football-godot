@@ -698,7 +698,7 @@ func _test_live_solo_gameplay_regressions() -> void:
 	ball.call("request_kick", Vector3.RIGHT, 18.0, 4.0, false, 0.28, Vector3(0.0, 14.0, 0.0), &"shot")
 	await physics_frame
 	await physics_frame
-	_assert(pv.get_active_action_name() == &"KickShot", "Live shot kick_executed triggers KickShot")
+	_assert(pv.get_active_action_name() == &"CurlStrike", "Live left-curl shot kick_executed triggers CurlStrike")
 	_assert(pv.get_foot_ik_active_foot() == &"R", "Live left-curl shot biases &'R' foot")
 
 	# Live lob kick_executed.
