@@ -34,6 +34,7 @@ from export_gk_anim_glb import (  # noqa: E402
     align_gk_feet_to_floor,
     audit_gk_glb,
     audit_gk_pose_clip,
+    compute_gk_boot_min_z,
     eval_keys,
     keyframe_all_bones,
     prepare_gk_armature_only_scene,
@@ -42,6 +43,30 @@ from export_gk_anim_glb import (  # noqa: E402
     set_bone_world_delta_location,
     set_bone_world_rot,
 )
+
+
+def _align_gk_boots_to_floor(
+    arm_obj: bpy.types.Object,
+    boots_obj: bpy.types.Object,
+    hips_world_offset: Vector,
+    floor_target_z: float = 0.005,
+    min_allowed_offset_z: float = -0.78,
+) -> float:
+    """Settle Hips using evaluated Mesh_Boots vertices so sideways dive poses do not falsely hover."""
+    set_bone_world_delta_location(arm_obj, "Hips", hips_world_offset)
+    bpy.context.view_layer.update()
+    lowest = compute_gk_boot_min_z(arm_obj, boots_obj)
+    if lowest < floor_target_z:
+        shift = floor_target_z - lowest
+        new_z = max(min_allowed_offset_z, hips_world_offset.z + shift)
+        set_bone_world_delta_location(
+            arm_obj,
+            "Hips",
+            Vector((hips_world_offset.x, hips_world_offset.y, new_z)),
+        )
+        bpy.context.view_layer.update()
+        return shift
+    return 0.0
 
 
 def build_gk_dive_low() -> None:
@@ -63,32 +88,36 @@ def build_gk_dive_low() -> None:
 
     curves: Dict[str, Sequence[Tuple[float, float]]] = {
         # Hips drop low & translate laterally to -X; Root stays strictly pinned at (0,0,0).
-        "hips_x": [(0.0, 0.0), (0.18, -0.14), (0.44, -0.48), (0.68, -0.44), (1.0, 0.0)],
-        "hips_y": [(0.0, 0.0), (0.18, -0.04), (0.44, -0.10), (0.68, -0.08), (1.0, 0.0)],
-        "hips_z": [(0.0, -0.065), (0.18, -0.24), (0.44, -0.44), (0.68, -0.48), (1.0, -0.065)],
-        # World Y roll negative tilts UP (+Z) torso toward RIGHT (-X) up to ~74 deg total (parent-relative!).
-        "hips_ry": [(0.0, 0.0), (0.18, -28.0), (0.44, -70.0), (0.68, -72.0), (1.0, 0.0)],
-        "hips_rx": [(0.0, 5.0), (0.18, 8.0), (0.44, 6.0), (0.68, 5.0), (1.0, 5.0)],
-        "hips_rz": [(0.0, 0.0), (0.44, 6.0), (1.0, 0.0)],
-        "spine_ry": [(0.0, 0.0), (0.44, -4.0), (1.0, 0.0)],
-        "chest_ry": [(0.0, 0.0), (0.44, -4.0), (1.0, 0.0)],
-        "neck_ry": [(0.0, 0.0), (0.44, 14.0), (1.0, 0.0)],
-        "head_ry": [(0.0, 0.0), (0.44, 16.0), (1.0, 0.0)],
-        # Parent-relative arm angles: in Chest frame, -Z points toward feet (+X during dive).
-        # Rotating +ry (~155-168 deg) swings arms overhead straight out toward the dive corner (-X)!
-        "ua_r_ry": [(0.0, 22.0), (0.18, 88.0), (0.44, 164.0), (0.68, 156.0), (1.0, 22.0)],
-        "ua_r_rx": [(0.0, -18.0), (0.18, -22.0), (0.44, -12.0), (0.68, -16.0), (1.0, -18.0)],
-        "la_r_rx": [(0.0, -72.0), (0.18, -28.0), (0.44, -8.0), (0.68, -12.0), (1.0, -72.0)],
-        "ua_l_ry": [(0.0, -22.0), (0.18, 72.0), (0.44, 154.0), (0.68, 146.0), (1.0, -22.0)],
-        "ua_l_rx": [(0.0, -18.0), (0.18, -26.0), (0.44, -16.0), (0.68, -20.0), (1.0, -18.0)],
-        "la_l_rx": [(0.0, -72.0), (0.18, -32.0), (0.44, -12.0), (0.68, -16.0), (1.0, -72.0)],
-        # Parent-relative legs extend back (+X) cleanly behind the diving body.
-        "ul_r_ry": [(0.0, 6.0), (0.18, 2.0), (0.44, -8.0), (0.68, -6.0), (1.0, 6.0)],
-        "ul_r_rx": [(0.0, -14.0), (0.18, -10.0), (0.44, -4.0), (1.0, -14.0)],
-        "ll_r_rx": [(0.0, 26.0), (0.18, 28.0), (0.44, 18.0), (0.68, 24.0), (1.0, 26.0)],
-        "ul_l_ry": [(0.0, -6.0), (0.18, -4.0), (0.44, -14.0), (0.68, -12.0), (1.0, -6.0)],
-        "ul_l_rx": [(0.0, -14.0), (0.18, -6.0), (0.44, -2.0), (1.0, -14.0)],
-        "ll_l_rx": [(0.0, 26.0), (0.18, 18.0), (0.44, 12.0), (0.68, 18.0), (1.0, 26.0)],
+        # End settled on the turf/hip so RECOVER_GETUP handles rising smoothly.
+        "hips_x": [(0.0, 0.0), (0.18, -0.14), (0.42, -0.50), (0.68, -0.48), (0.86, -0.46), (1.0, -0.46)],
+        "hips_y": [(0.0, 0.0), (0.18, -0.05), (0.42, -0.14), (0.68, -0.13), (0.86, -0.10), (1.0, -0.09)],
+        "hips_z": [(0.0, -0.065), (0.18, -0.24), (0.42, -0.54), (0.68, -0.64), (0.86, -0.67), (1.0, -0.68)],
+        # World Y roll negative tilts UP (+Z) torso toward RIGHT (-X); stay settled on right hip at tail.
+        "hips_ry": [(0.0, 0.0), (0.18, -30.0), (0.42, -72.0), (0.68, -76.0), (0.86, -78.0), (1.0, -78.0)],
+        "hips_rx": [(0.0, 5.0), (0.18, 9.0), (0.42, 7.0), (0.68, 6.0), (0.86, 5.0), (1.0, 5.0)],
+        "hips_rz": [(0.0, 0.0), (0.42, 6.0), (0.68, 5.0), (1.0, 4.0)],
+        "spine_ry": [(0.0, 0.0), (0.42, -4.0), (0.68, -3.0), (1.0, -2.0)],
+        "chest_ry": [(0.0, 0.0), (0.42, -4.0), (0.68, -3.0), (1.0, -2.0)],
+        "neck_ry": [(0.0, 0.0), (0.42, 14.0), (0.68, 16.0), (1.0, 18.0)],
+        "head_ry": [(0.0, 0.0), (0.42, 16.0), (0.68, 18.0), (1.0, 20.0)],
+        # Parent-relative arm angles: extend further forward into the ball contact plane (T20-T24)
+        # so saves visibly parry off the orange gloves, then ease down to cushion on the turf.
+        "ua_r_ry": [(0.0, 22.0), (0.18, 92.0), (0.42, 168.0), (0.68, 162.0), (0.86, 142.0), (1.0, 134.0)],
+        "ua_r_rx": [(0.0, -18.0), (0.18, -28.0), (0.42, -26.0), (0.68, -30.0), (0.86, -24.0), (1.0, -22.0)],
+        "la_r_rx": [(0.0, -72.0), (0.18, -24.0), (0.42, -4.0), (0.68, -8.0), (0.86, -22.0), (1.0, -26.0)],
+        "ua_l_ry": [(0.0, -22.0), (0.18, 76.0), (0.42, 158.0), (0.68, 152.0), (0.86, 130.0), (1.0, 120.0)],
+        "ua_l_rx": [(0.0, -18.0), (0.18, -30.0), (0.42, -32.0), (0.68, -34.0), (0.86, -28.0), (1.0, -26.0)],
+        "la_l_rx": [(0.0, -72.0), (0.18, -28.0), (0.42, -8.0), (0.68, -12.0), (0.86, -28.0), (1.0, -32.0)],
+        # Break up rigid parallel legs during slide (T20-T32): bottom leg (.R) trails longer,
+        # top leg (.L) bends cleanly at the knee with staggered hips and ankles.
+        "ul_r_ry": [(0.0, 6.0), (0.18, -2.0), (0.42, -6.0), (0.68, -5.0), (1.0, -4.0)],
+        "ul_r_rx": [(0.0, -14.0), (0.18, -12.0), (0.42, -10.0), (0.68, -12.0), (1.0, -16.0)],
+        "ll_r_rx": [(0.0, 26.0), (0.18, 22.0), (0.42, 20.0), (0.68, 26.0), (1.0, 32.0)],
+        "ul_l_ry": [(0.0, -6.0), (0.18, -10.0), (0.42, -20.0), (0.68, -18.0), (1.0, -16.0)],
+        "ul_l_rx": [(0.0, -14.0), (0.18, -22.0), (0.42, -30.0), (0.68, -26.0), (1.0, -22.0)],
+        "ll_l_rx": [(0.0, 26.0), (0.18, 38.0), (0.42, 54.0), (0.68, 56.0), (1.0, 50.0)],
+        "foot_r_rx": [(0.0, 10.0), (0.42, 18.0), (0.68, 20.0), (1.0, 16.0)],
+        "foot_l_rx": [(0.0, 8.0), (0.42, -6.0), (0.68, -8.0), (1.0, -6.0)],
     }
 
     for f in range(frame_start, frame_end + 1):
@@ -117,12 +146,12 @@ def build_gk_dive_low() -> None:
 
         rot("UpperLeg.R", rx=eval_keys(curves["ul_r_rx"], t), ry=eval_keys(curves["ul_r_ry"], t), rz=0.0)
         rot("LowerLeg.R", rx=eval_keys(curves["ll_r_rx"], t), ry=0.0, rz=0.0)
-        rot("Foot.R", rx=10.0, ry=0.0, rz=0.0)
+        rot("Foot.R", rx=eval_keys(curves["foot_r_rx"], t), ry=0.0, rz=0.0)
         rot("Toe.R", rx=0.0, ry=0.0, rz=0.0)
 
         rot("UpperLeg.L", rx=eval_keys(curves["ul_l_rx"], t), ry=eval_keys(curves["ul_l_ry"], t), rz=0.0)
         rot("LowerLeg.L", rx=eval_keys(curves["ll_l_rx"], t), ry=0.0, rz=0.0)
-        rot("Foot.L", rx=8.0, ry=0.0, rz=0.0)
+        rot("Foot.L", rx=eval_keys(curves["foot_l_rx"], t), ry=0.0, rz=0.0)
         rot("Toe.L", rx=0.0, ry=0.0, rz=0.0)
 
         hips_off = Vector((
@@ -130,7 +159,7 @@ def build_gk_dive_low() -> None:
             eval_keys(curves["hips_y"], t),
             eval_keys(curves["hips_z"], t),
         ))
-        align_gk_feet_to_floor(arm_obj, hips_off, floor_target_z=0.00, min_allowed_offset_z=-0.52)
+        _align_gk_boots_to_floor(arm_obj, boots_obj, hips_off, floor_target_z=0.005, min_allowed_offset_z=-0.78)
         keyframe_all_bones(arm_obj, f)
 
     metrics = audit_gk_pose_clip(
@@ -173,30 +202,35 @@ def build_gk_dive_high() -> None:
         prev_q[name] = set_bone_world_rot(arm_obj, name, rx, ry, rz, prev_q.get(name))
 
     curves: Dict[str, Sequence[Tuple[float, float]]] = {
-        "hips_x": [(0.0, 0.0), (0.14, -0.06), (0.42, -0.44), (0.72, -0.36), (1.0, 0.0)],
-        "hips_y": [(0.0, 0.0), (0.42, -0.10), (1.0, 0.0)],
-        # Quick crouch load at t=0.14 then explosive airborne rise (+0.44 m above rest!) at peak flight.
-        "hips_z": [(0.0, -0.065), (0.14, -0.14), (0.42, 0.44), (0.72, -0.12), (1.0, -0.065)],
-        # Parent-relative roll tilts UP (+Z) torso toward RIGHT (-X) ~58-64 deg total.
-        "hips_ry": [(0.0, 0.0), (0.14, -12.0), (0.42, -56.0), (0.72, -46.0), (1.0, 0.0)],
-        "hips_rx": [(0.0, 5.0), (0.14, 10.0), (0.42, 4.0), (0.72, 8.0), (1.0, 5.0)],
-        "hips_rz": [(0.0, 0.0), (0.42, 6.0), (1.0, 0.0)],
-        "neck_ry": [(0.0, 0.0), (0.42, 12.0), (1.0, 0.0)],
-        "head_ry": [(0.0, 0.0), (0.42, 14.0), (1.0, 0.0)],
-        # Parent-relative arms stretch sky-high overhead along upper-right dive line (-X, +Z).
-        "ua_r_ry": [(0.0, 22.0), (0.14, 60.0), (0.42, 168.0), (0.72, 128.0), (1.0, 22.0)],
-        "ua_r_rx": [(0.0, -18.0), (0.14, -20.0), (0.42, -8.0), (0.72, -18.0), (1.0, -18.0)],
-        "la_r_rx": [(0.0, -72.0), (0.14, -36.0), (0.42, -6.0), (0.72, -18.0), (1.0, -72.0)],
-        "ua_l_ry": [(0.0, -22.0), (0.14, 42.0), (0.42, 152.0), (0.72, 114.0), (1.0, -22.0)],
-        "ua_l_rx": [(0.0, -18.0), (0.14, -24.0), (0.42, -14.0), (0.72, -22.0), (1.0, -18.0)],
-        "la_l_rx": [(0.0, -72.0), (0.14, -38.0), (0.42, -12.0), (0.72, -20.0), (1.0, -72.0)],
-        # Explosive drive legs extending cleanly below & behind (+X).
-        "ul_r_ry": [(0.0, 6.0), (0.14, 0.0), (0.42, -6.0), (0.72, -4.0), (1.0, 6.0)],
-        "ul_r_rx": [(0.0, -14.0), (0.14, -18.0), (0.42, -4.0), (1.0, -14.0)],
-        "ll_r_rx": [(0.0, 26.0), (0.14, 38.0), (0.42, 16.0), (0.72, 26.0), (1.0, 26.0)],
-        "ul_l_ry": [(0.0, -6.0), (0.14, -4.0), (0.42, -12.0), (0.72, -8.0), (1.0, -6.0)],
-        "ul_l_rx": [(0.0, -14.0), (0.14, -14.0), (0.42, -2.0), (1.0, -14.0)],
-        "ll_l_rx": [(0.0, 26.0), (0.14, 32.0), (0.42, 12.0), (0.72, 22.0), (1.0, 26.0)],
+        # Takeoff -> airborne peak (0.40) -> descent tuck (0.58) -> turf impact (0.78) -> hip settle (1.00).
+        "hips_x": [(0.0, 0.0), (0.14, -0.06), (0.40, -0.44), (0.58, -0.48), (0.78, -0.50), (1.0, -0.48)],
+        "hips_y": [(0.0, 0.0), (0.40, -0.10), (0.58, -0.12), (0.78, -0.11), (1.0, -0.09)],
+        # Quick crouch load at t=0.14 then explosive airborne rise (+0.44 m above rest), settling onto right hip.
+        "hips_z": [(0.0, -0.065), (0.14, -0.14), (0.40, 0.44), (0.58, 0.08), (0.78, -0.58), (0.84, -0.64), (1.0, -0.68)],
+        # World Y roll tilts UP (+Z) torso toward RIGHT (-X), settling smoothly onto side hip.
+        "hips_ry": [(0.0, 0.0), (0.14, -12.0), (0.40, -58.0), (0.58, -64.0), (0.78, -72.0), (1.0, -76.0)],
+        "hips_rx": [(0.0, 5.0), (0.14, 10.0), (0.40, 4.0), (0.58, 6.0), (0.78, 7.0), (1.0, 5.0)],
+        "hips_rz": [(0.0, 0.0), (0.40, 6.0), (0.78, 5.0), (1.0, 4.0)],
+        "spine_ry": [(0.0, 0.0), (0.40, -3.0), (0.78, -4.0), (1.0, -3.0)],
+        "chest_ry": [(0.0, 0.0), (0.40, -3.0), (0.78, -4.0), (1.0, -3.0)],
+        "neck_ry": [(0.0, 0.0), (0.40, 12.0), (0.78, 16.0), (1.0, 18.0)],
+        "head_ry": [(0.0, 0.0), (0.40, 14.0), (0.78, 18.0), (1.0, 20.0)],
+        # Parent-relative arms stretch sky-high at apex, then lower/tuck cleanly toward turf/hip on landing.
+        "ua_r_ry": [(0.0, 22.0), (0.14, 60.0), (0.40, 168.0), (0.58, 138.0), (0.78, 106.0), (1.0, 88.0)],
+        "ua_r_rx": [(0.0, -18.0), (0.14, -20.0), (0.40, -8.0), (0.58, -18.0), (0.78, -26.0), (1.0, -30.0)],
+        "la_r_rx": [(0.0, -72.0), (0.14, -36.0), (0.40, -6.0), (0.58, -20.0), (0.78, -38.0), (1.0, -50.0)],
+        "ua_l_ry": [(0.0, -22.0), (0.14, 42.0), (0.40, 152.0), (0.58, 124.0), (0.78, 94.0), (1.0, 76.0)],
+        "ua_l_rx": [(0.0, -18.0), (0.14, -24.0), (0.40, -14.0), (0.58, -22.0), (0.78, -30.0), (1.0, -34.0)],
+        "la_l_rx": [(0.0, -72.0), (0.14, -38.0), (0.40, -12.0), (0.58, -24.0), (0.78, -44.0), (1.0, -54.0)],
+        # Extended flight legs transition into cushioned bottom leg (.R) and tucked trailing knee (.L).
+        "ul_r_ry": [(0.0, 6.0), (0.14, 0.0), (0.40, -6.0), (0.78, -5.0), (1.0, -4.0)],
+        "ul_r_rx": [(0.0, -14.0), (0.14, -18.0), (0.40, -4.0), (0.58, -12.0), (0.78, -18.0), (1.0, -16.0)],
+        "ll_r_rx": [(0.0, 26.0), (0.14, 38.0), (0.40, 16.0), (0.58, 26.0), (0.78, 36.0), (1.0, 32.0)],
+        "ul_l_ry": [(0.0, -6.0), (0.14, -4.0), (0.40, -12.0), (0.78, -18.0), (1.0, -16.0)],
+        "ul_l_rx": [(0.0, -14.0), (0.14, -14.0), (0.40, -2.0), (0.58, -22.0), (0.78, -36.0), (1.0, -32.0)],
+        "ll_l_rx": [(0.0, 26.0), (0.14, 32.0), (0.40, 12.0), (0.58, 38.0), (0.78, 68.0), (1.0, 60.0)],
+        "foot_r_rx": [(0.0, 10.0), (0.40, 14.0), (0.78, 18.0), (1.0, 16.0)],
+        "foot_l_rx": [(0.0, 8.0), (0.40, 12.0), (0.78, -6.0), (1.0, -8.0)],
     }
 
     for f in range(frame_start, frame_end + 1):
@@ -208,8 +242,8 @@ def build_gk_dive_high() -> None:
         h_rx = eval_keys(curves["hips_rx"], t)
         h_rz = eval_keys(curves["hips_rz"], t)
         rot("Hips", rx=h_rx, ry=h_ry, rz=h_rz)
-        rot("Spine", rx=2.5, ry=-3.0 * (1.0 - abs(2.0 * t - 1.0)), rz=0.0)
-        rot("Chest", rx=2.0, ry=-3.0 * (1.0 - abs(2.0 * t - 1.0)), rz=0.0)
+        rot("Spine", rx=2.5, ry=eval_keys(curves["spine_ry"], t), rz=0.0)
+        rot("Chest", rx=2.0, ry=eval_keys(curves["chest_ry"], t), rz=0.0)
         rot("Neck", rx=-4.0, ry=eval_keys(curves["neck_ry"], t), rz=0.0)
         rot("Head", rx=-6.0, ry=eval_keys(curves["head_ry"], t), rz=0.0)
 
@@ -225,12 +259,12 @@ def build_gk_dive_high() -> None:
 
         rot("UpperLeg.R", rx=eval_keys(curves["ul_r_rx"], t), ry=eval_keys(curves["ul_r_ry"], t), rz=0.0)
         rot("LowerLeg.R", rx=eval_keys(curves["ll_r_rx"], t), ry=0.0, rz=0.0)
-        rot("Foot.R", rx=14.0, ry=0.0, rz=0.0)
+        rot("Foot.R", rx=eval_keys(curves["foot_r_rx"], t), ry=0.0, rz=0.0)
         rot("Toe.R", rx=0.0, ry=0.0, rz=0.0)
 
         rot("UpperLeg.L", rx=eval_keys(curves["ul_l_rx"], t), ry=eval_keys(curves["ul_l_ry"], t), rz=0.0)
         rot("LowerLeg.L", rx=eval_keys(curves["ll_l_rx"], t), ry=0.0, rz=0.0)
-        rot("Foot.L", rx=12.0, ry=0.0, rz=0.0)
+        rot("Foot.L", rx=eval_keys(curves["foot_l_rx"], t), ry=0.0, rz=0.0)
         rot("Toe.L", rx=0.0, ry=0.0, rz=0.0)
 
         hips_off = Vector((
@@ -238,7 +272,7 @@ def build_gk_dive_high() -> None:
             eval_keys(curves["hips_y"], t),
             eval_keys(curves["hips_z"], t),
         ))
-        align_gk_feet_to_floor(arm_obj, hips_off, floor_target_z=0.00, min_allowed_offset_z=-0.20)
+        _align_gk_boots_to_floor(arm_obj, boots_obj, hips_off, floor_target_z=0.005, min_allowed_offset_z=-0.78)
         keyframe_all_bones(arm_obj, f)
 
     metrics = audit_gk_pose_clip(

@@ -77,7 +77,7 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 @export var shoot_open_range_x: float = 2.0
 @export var shoot_max_abs_z: float = 9.5
 @export var kick_reach: float = 1.25
-@export var ai_pass_kick_reach: float = 0.88
+@export var ai_pass_kick_reach: float = 0.78
 @export var kick_max_height: float = 0.95
 @export var shot_min_speed: float = 15.5
 @export var shot_max_speed: float = 21.5
@@ -578,9 +578,11 @@ func _physics_process(delta: float) -> void:
 			_update_charge_bar()
 			var to_target := Vector3(_shot_target_pos.x - ball_pos.x, 0.0, _shot_target_pos.z - ball_pos.z)
 			var shot_dir: Vector3 = to_target.normalized() if to_target.length_squared() > 0.0001 else Vector3(-float(team_side), 0.0, 0.0)
-			_apply_locomotion(Vector3.ZERO, &"close_control", 1.0, delta)
+			var max_reach: float = _get_max_ai_kick_reach()
+			var approach_dir: Vector3 = to_ball_dir if ai_ball_dist > max_reach * 0.88 else Vector3.ZERO
+			_apply_locomotion(approach_dir, &"close_control", 1.0, delta)
 			_face_direction(shot_dir, delta)
-			if _kick_charge >= _shot_charge_target and ai_ball_dist <= kick_reach and ball_pos.y <= kick_max_height:
+			if _kick_charge >= _shot_charge_target and ai_ball_dist <= max_reach and ball_pos.y <= kick_max_height:
 				_fire_shot(shot_dir)
 			return
 
@@ -606,7 +608,7 @@ func _physics_process(delta: float) -> void:
 		var attack_dir_x: float = -float(team_side)
 		var in_close_range: bool = (ball_pos.x * attack_dir_x >= -shoot_range_x) and absf(ball_pos.z) <= shoot_max_abs_z
 		var in_open_lane: bool = (ball_pos.x * attack_dir_x >= -shoot_open_range_x) and absf(ball_pos.z) <= 6.5 and not _is_player_blocking_west_lane(ball_pos)
-		if (in_close_range or in_open_lane) and _shot_cooldown_timer <= 0.0 and ai_ball_dist <= minf(kick_reach, ai_pass_kick_reach) and ball_pos.y <= kick_max_height:
+		if (in_close_range or in_open_lane) and _shot_cooldown_timer <= 0.0 and ai_ball_dist <= _get_max_ai_kick_reach() and ball_pos.y <= kick_max_height:
 			_start_shot_charge(ball_pos)
 			var start_dir := Vector3(_shot_target_pos.x - ball_pos.x, 0.0, _shot_target_pos.z - ball_pos.z)
 			face_dir = start_dir.normalized() if start_dir.length_squared() > 0.0001 else Vector3(attack_dir_x, 0.0, 0.0)
@@ -704,7 +706,7 @@ func _process_coordinated_ai(
 				_last_intent_label = _cached_decision.get("intent_label", &"") as StringName
 				var action: StringName = _cached_decision.get("action", &"DRIBBLE") as StringName
 				if action == &"SHOOT":
-					if _shot_cooldown_timer <= 0.0 and ai_ball_dist <= minf(kick_reach, ai_pass_kick_reach) and ball_pos.y <= kick_max_height:
+					if _shot_cooldown_timer <= 0.0 and ai_ball_dist <= _get_max_ai_kick_reach() and ball_pos.y <= kick_max_height:
 						_last_brain_action = &"SHOOT"
 						_start_shot_charge_at(ball_pos, _cached_decision["target_pos"], bool(_cached_decision.get("is_lob", false)))
 						var s_dir := Vector3(_shot_target_pos.x - ball_pos.x, 0.0, _shot_target_pos.z - ball_pos.z)
@@ -717,7 +719,7 @@ func _process_coordinated_ai(
 					desired_band = &"jog"
 					face_dir = to_ball_dir
 				elif action == &"PASS" or action == &"CLEAR":
-					if _pass_cooldown_timer <= 0.0 and ai_ball_dist <= minf(kick_reach, ai_pass_kick_reach) and ball_pos.y <= kick_max_height:
+					if _pass_cooldown_timer <= 0.0 and ai_ball_dist <= _get_max_ai_kick_reach() and ball_pos.y <= kick_max_height:
 						_ai_state = AIState.PASS_BALL
 						_last_brain_action = action
 						var target_actor: CharacterBody3D = _cached_decision.get("target_actor", null) as CharacterBody3D
@@ -1000,7 +1002,21 @@ func _start_shot_charge_at(ball_pos: Vector3, target_pos: Vector3, is_lob: bool)
 	_update_charge_bar()
 
 
+func _get_max_ai_kick_reach() -> float:
+	return minf(minf(kick_reach, ai_pass_kick_reach), 0.85)
+
+
+func _is_ball_within_ai_kick_reach() -> bool:
+	if not is_instance_valid(_ball):
+		return false
+	var ball_pos: Vector3 = _ball.global_position
+	var flat_dist: float = Vector2(ball_pos.x - global_position.x, ball_pos.z - global_position.z).length()
+	return flat_dist <= _get_max_ai_kick_reach() and ball_pos.y <= kick_max_height
+
+
 func _fire_pass(target_pos: Vector3, target_actor: CharacterBody3D, pass_speed: float, is_lob: bool) -> void:
+	if not _is_ball_within_ai_kick_reach():
+		return
 	if is_instance_valid(_ball) and _ball.has_method("request_kick"):
 		var ball_pos: Vector3 = _ball.global_position
 		var aim_pos: Vector3 = target_pos
@@ -1048,6 +1064,9 @@ func _start_shot_charge(ball_pos: Vector3) -> void:
 
 
 func _fire_shot(shot_dir: Vector3) -> void:
+	if not _is_ball_within_ai_kick_reach():
+		_cancel_shot_charge()
+		return
 	if is_instance_valid(_ball) and _ball.has_method("request_kick"):
 		var charge_t: float = clampf(
 			(_kick_charge - shot_charge_min) / maxf(0.05, shot_charge_max - shot_charge_min),

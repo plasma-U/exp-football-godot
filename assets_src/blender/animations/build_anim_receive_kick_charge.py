@@ -177,7 +177,7 @@ def build_receive_cushion() -> None:
     hips_yaw_curve = [(0.0, 0.0), (0.25, 7.0), (0.58, -5.0), (1.0, 0.0)]
     spine_rx_curve = [(0.0, 4.0), (0.25, 8.0), (0.58, 2.0), (1.0, 5.0)]
     chest_rx_curve = [(0.0, 3.0), (0.25, 6.0), (0.58, 1.0), (1.0, 4.0)]
-    arm_spread_curve = [(0.0, 18.0), (0.25, 28.0), (0.58, 32.0), (1.0, 20.0)]
+    arm_spread_curve = [(0.0, -8.0), (0.25, -2.0), (0.58, 2.0), (1.0, -6.0)]
 
     for f in range(frame_start, frame_end + 1):
         scene.frame_set(f)
@@ -201,15 +201,15 @@ def build_receive_cushion() -> None:
         rot("Neck", rx=-3.0, ry=0.0, rz=0.3 * hyaw)
         rot("Head", rx=-2.5, ry=0.0, rz=0.2 * hyaw)
 
-        # Restrained wide balancing arms compensated for torso lean, with dynamic elbow & wrist lag.
+        # Restrained wide balancing arms compensated for torso lean; true outward abduction signs (L: -ry, R: +ry).
         rot("Shoulder.L", rx=0.0, ry=2.5, rz=sh_rz)
-        rot("UpperArm.L", rx=arm_comp - 4.0 + 10.0 * math.sin(t * math.pi), ry=spread, rz=5.0)
-        rot("LowerArm.L", rx=-34.0 - 12.0 * math.sin(t * math.pi), ry=4.0, rz=-6.0)
+        rot("UpperArm.L", rx=arm_comp - 2.0 + 8.0 * math.sin(t * math.pi), ry=-spread, rz=7.0)
+        rot("LowerArm.L", rx=-32.0 - 10.0 * math.sin(t * math.pi), ry=4.0, rz=-6.0)
         rot("Hand.L", rx=-4.0 - 6.0 * hand_wave, ry=0.0, rz=-3.0 + 2.5 * hand_wave)
 
         rot("Shoulder.R", rx=0.0, ry=-2.5, rz=sh_rz)
-        rot("UpperArm.R", rx=arm_comp - 2.0 - 9.0 * math.sin(t * math.pi), ry=-spread, rz=-5.0)
-        rot("LowerArm.R", rx=-32.0 - 10.0 * math.sin(t * math.pi), ry=-4.0, rz=6.0)
+        rot("UpperArm.R", rx=arm_comp + 2.0 + 6.0 * math.sin(t * math.pi), ry=spread, rz=-10.0)
+        rot("LowerArm.R", rx=-28.0 - 6.0 * math.sin(t * math.pi), ry=-4.0, rz=6.0)
         rot("Hand.R", rx=-4.0 + 6.0 * hand_wave, ry=0.0, rz=3.0 - 2.5 * hand_wave)
 
         # Plant foot (.L) stays firmly grounded.

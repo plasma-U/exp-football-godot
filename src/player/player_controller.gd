@@ -115,6 +115,7 @@ var _tackle_recovery_timer: float = 0.0
 var _tackle_cooldown_timer: float = 0.0
 var _stagger_timer: float = 0.0
 var _tackle_hit_ball: bool = false
+var _tackle_suppress_kick_hold: bool = false
 var _tackle_dir: Vector3 = Vector3.RIGHT
 var _kick_face_dir: Vector3 = Vector3.ZERO
 var _kick_face_timer: float = 0.0
@@ -173,7 +174,10 @@ func _physics_process(delta: float) -> void:
 			velocity.z = 0.0
 		position = Vector3(t_clamped_x, 0.0, t_clamped_z)
 		var tackle_yaw: float = atan2(-_tackle_dir.z, _tackle_dir.x)
-		rotation.y = lerp_angle(rotation.y, tackle_yaw, 1.0 - exp(-facing_turn_speed * delta))
+		var tackle_diff: float = angle_difference(rotation.y, tackle_yaw)
+		var tackle_max_step: float = minf(max_facing_turn_rate_rad, 9.5) * delta
+		var tackle_step: float = clampf(tackle_diff * (1.0 - exp(-facing_turn_speed * delta)), -tackle_max_step, tackle_max_step)
+		rotation.y = wrapf(rotation.y + tackle_step, -PI, PI)
 		_check_tackle_hit()
 		_tackle_active_timer = maxf(0.0, _tackle_active_timer - delta)
 		if _tackle_active_timer <= 0.0 and not _tackle_hit_ball:
@@ -234,7 +238,18 @@ func _physics_process(delta: float) -> void:
 
 		if alignment < -0.5:
 			var brake_rate: float = active_decel * (1.0 + turn_brake_factor)
-			horiz_vel = horiz_vel.move_toward(desired_dir * active_speed, brake_rate * delta)
+			if speed >= 0.8:
+				var pivot_rate: float = 16.0 * delta
+				var turn_sign: float = 1.0 if cur_dir.cross(desired_dir).y >= 0.0 else -1.0
+				var rot_t: float = minf(1.0, pivot_rate / maxf(0.0001, angle_diff))
+				var new_dir: Vector3 = cur_dir.rotated(Vector3.UP, turn_sign * angle_diff * rot_t).normalized()
+				var pivot_floor: float = minf(active_speed * 0.55, 2.8)
+				var new_speed: float = maxf(pivot_floor, speed - brake_rate * delta)
+				horiz_vel = new_dir * new_speed
+				if is_instance_valid(_ball) and _ball.has_method("request_cutback_touch"):
+					_ball.call("request_cutback_touch", self, desired_dir, clampf(speed * 0.80, 4.5, 6.2))
+			else:
+				horiz_vel = horiz_vel.move_toward(desired_dir * active_speed, brake_rate * delta)
 		else:
 			var max_turn: float = lerpf(turn_rate_low_speed, active_turn_high, speed_ratio) * delta
 			var new_dir: Vector3 = cur_dir
@@ -390,11 +405,14 @@ func try_standing_tackle() -> bool:
 	_active_kick_action = &""
 	_kick_charge = 0.0
 	_clear_kick_buffer()
-	_update_charge_bar()
+	_tackle_suppress_kick_hold = true
 	_tackle_active_timer = tackle_active_duration
 	_tackle_hit_ball = false
 	_tackle_dir = dir
-	rotation.y = atan2(-_tackle_dir.z, _tackle_dir.x)
+	_update_charge_bar()
+	var tackle_yaw: float = atan2(-_tackle_dir.z, _tackle_dir.x)
+	var tackle_max_step: float = minf(max_facing_turn_rate_rad, 9.5) * get_physics_process_delta_time()
+	rotation.y = wrapf(rotation.y + clampf(angle_difference(rotation.y, tackle_yaw), -tackle_max_step, tackle_max_step), -PI, PI)
 	standing_tackle_started.emit(_tackle_dir)
 	_check_tackle_hit()
 	return true
@@ -475,6 +493,7 @@ func reset_to_start() -> void:
 	_tackle_cooldown_timer = 0.0
 	_stagger_timer = 0.0
 	_tackle_hit_ball = false
+	_tackle_suppress_kick_hold = false
 	_tackle_dir = Vector3.RIGHT
 	_kick_face_timer = 0.0
 	_kick_face_dir = Vector3.ZERO
@@ -502,9 +521,26 @@ func _resolve_pass_targets() -> void:
 
 func _update_kick_input(delta: float) -> void:
 	if is_tackling() or is_staggered():
+		if _active_kick_action != &"" or _kick_charge > 0.0:
+			_active_kick_action = &""
+			_kick_charge = 0.0
+		_update_charge_bar()
 		return
+	if _tackle_suppress_kick_hold:
+		if not Input.is_action_pressed("kick_shot") and not Input.is_action_pressed("kick_pass") and not Input.is_action_pressed("kick_lob"):
+			_tackle_suppress_kick_hold = false
+		else:
+			_active_kick_action = &""
+			_kick_charge = 0.0
+			_update_charge_bar()
+			return
 	if _active_kick_action != &"":
-		if Input.is_action_pressed(_active_kick_action):
+		if _has_lost_ball_for_charge():
+			_active_kick_action = &""
+			_kick_charge = 0.0
+			_update_charge_bar()
+			return
+		elif Input.is_action_pressed(_active_kick_action):
 			_kick_charge = clampf(_kick_charge + delta / maxf(0.01, kick_charge_duration), 0.0, 1.0)
 			_update_charge_bar()
 		else:
@@ -575,10 +611,33 @@ func _get_spin_dir() -> float:
 	var right: float = 1.0 if Input.is_action_pressed("spin_right") else 0.0
 	return left - right
 
+func _has_lost_ball_for_charge() -> bool:
+	if not is_instance_valid(_ball):
+		return true
+	var poss_actor: Node3D = _ball.call("get_possession_actor") as Node3D if _ball.has_method("get_possession_actor") else null
+	if is_instance_valid(poss_actor) and poss_actor != self:
+		return true
+	if poss_actor != self:
+		var to_ball := Vector3(_ball.global_position.x - global_position.x, 0.0, _ball.global_position.z - global_position.z)
+		if to_ball.length_squared() > 1.25 * 1.25 and to_ball.normalized().dot(get_facing_direction()) < -0.35:
+			return true
+	return false
+
+func _can_show_charge_bar() -> bool:
+	if _active_kick_action == &"" or is_tackling() or is_staggered():
+		return false
+	if _has_lost_ball_for_charge():
+		return false
+	var dx: float = _ball.global_position.x - global_position.x
+	var dz: float = _ball.global_position.z - global_position.z
+	if dx * dx + dz * dz > 4.0 * 4.0:
+		return false
+	return true
+
 func _update_charge_bar() -> void:
 	if _charge_bar == null:
 		return
-	if _active_kick_action == &"":
+	if not _can_show_charge_bar():
 		_charge_bar.visible = false
 		return
 	_charge_bar.visible = true

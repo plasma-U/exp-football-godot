@@ -33,7 +33,7 @@ const ACTION_TURN_KICK: StringName = &"TurnKick"
 const ACTION_SIDE_VOLLEY: StringName = &"SideVolley"
 const ACTION_PIVOT_TURN: StringName = &"PivotTurn"
 
-const SIDE_VOLLEY_MIN_REL_Y: float = 0.42
+const SIDE_VOLLEY_MIN_REL_Y: float = 0.44
 const TURN_KICK_MIN_ANGLE_RAD: float = 0.6632251 # 38 deg
 const PIVOT_TURN_MIN_SPEED: float = 0.8
 const PIVOT_TURN_MAX_DOT: float = -0.25
@@ -99,6 +99,7 @@ const LEAN_CHEST_SHARE: float = 0.55
 
 const ACTION_FADE_IN: float = 0.02
 const ACTION_FADE_OUT: float = 0.06
+const KICK_ACTION_SETTLE_SEC: float = 0.25 # Clears active kick state around T14-T15 once recovery settles
 const DRIBBLE_TOUCH_SCALE_MIN: float = 0.55
 const DRIBBLE_TOUCH_SCALE_MAX: float = 1.85
 const DRIBBLE_TOUCH_INTERVAL_FACTOR: float = 0.78
@@ -171,6 +172,8 @@ var _last_dribble_touch_scale: float = 1.0
 var _active_action_name: StringName = &""
 var _active_action_foot: StringName = &""
 var _active_action_priority: int = PRIORITY_NONE
+var _active_action_elapsed: float = 0.0
+var _active_action_time_scale: float = 1.0
 var _action_fire_pending: bool = false
 var _kick_charge_active: bool = false
 var _kick_charge_progress: float = 0.0
@@ -246,6 +249,8 @@ func _disconnect_parent_actor() -> void:
 func _process(delta: float) -> void:
 	if not _anim_initialized:
 		return
+	if _active_action_name != &"" and not _action_fire_pending:
+		_active_action_elapsed += maxf(0.0, delta)
 	_sync_action_state()
 	_advance_ik_envelope(delta)
 	var parent_body := get_parent() as CharacterBody3D
@@ -465,6 +470,8 @@ func _ensure_animation_setup() -> void:
 	_active_action_name = &""
 	_active_action_foot = &""
 	_active_action_priority = PRIORITY_NONE
+	_active_action_elapsed = 0.0
+	_active_action_time_scale = 1.0
 	_action_fire_pending = false
 	_kick_charge_active = false
 	_kick_charge_progress = 0.0
@@ -1033,16 +1040,37 @@ func update_locomotion(
 	_anim_tree.set(TIME_SCALE_PARAM, rate)
 
 
+func _is_kick_action(action_name: StringName) -> bool:
+	return (
+		action_name == ACTION_KICK_PASS
+		or action_name == ACTION_KICK_SHOT
+		or action_name == ACTION_KICK_LOB
+		or action_name == ACTION_TURN_KICK
+		or action_name == ACTION_SIDE_VOLLEY
+	)
+
+
 func _sync_action_state() -> void:
 	if not _anim_initialized or _anim_tree == null:
 		return
 	var active_val: Variant = _anim_tree.get(ACTION_ONESHOT_ACTIVE_PARAM)
 	if bool(active_val):
 		_action_fire_pending = false
+		if _is_kick_action(_active_action_name):
+			var settle_limit: float = KICK_ACTION_SETTLE_SEC / maxf(0.25, _active_action_time_scale)
+			if _active_action_elapsed >= settle_limit:
+				_active_action_name = &""
+				_active_action_foot = &""
+				_active_action_priority = PRIORITY_NONE
+				_active_action_elapsed = 0.0
+				_active_action_time_scale = 1.0
+				_anim_tree.set(ACTION_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FADE_OUT)
 	elif not _action_fire_pending and _active_action_name != &"":
 		_active_action_name = &""
 		_active_action_foot = &""
 		_active_action_priority = PRIORITY_NONE
+		_active_action_elapsed = 0.0
+		_active_action_time_scale = 1.0
 
 
 func _can_trigger_action(priority: int) -> bool:
@@ -1060,12 +1088,15 @@ func _fire_action(action_name: StringName, priority: int, time_scale: float = 1.
 		return false
 	var resolved_foot: StringName = FootIKSolver.SIDE_LEFT if foot_side == FootIKSolver.SIDE_LEFT else FootIKSolver.SIDE_RIGHT
 	var clip_request: String = String(action_name) + ("_L" if resolved_foot == FootIKSolver.SIDE_LEFT else "")
+	var clamped_scale: float = clampf(time_scale, 0.25, 3.0)
 	_active_action_name = action_name
 	_active_action_foot = resolved_foot
 	_active_action_priority = priority
+	_active_action_elapsed = 0.0
+	_active_action_time_scale = clamped_scale
 	_action_fire_pending = true
 	_anim_tree.set(ACTION_TRANS_REQ_PARAM, clip_request)
-	_anim_tree.set(ACTION_SCALE_PARAM, clampf(time_scale, 0.25, 3.0))
+	_anim_tree.set(ACTION_SCALE_PARAM, clamped_scale)
 	_anim_tree.set(ACTION_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
 	return true
 
@@ -1490,6 +1521,8 @@ func reset_visual() -> void:
 	_active_action_name = &""
 	_active_action_foot = &""
 	_active_action_priority = PRIORITY_NONE
+	_active_action_elapsed = 0.0
+	_active_action_time_scale = 1.0
 	_action_fire_pending = false
 	_kick_charge_active = false
 	_kick_charge_progress = 0.0

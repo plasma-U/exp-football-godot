@@ -188,6 +188,13 @@ font_color = Color(0.95, 0.97, 0.72, 1)
 outline_size = 3
 outline_color = Color(0, 0, 0, 0.85)
 
+[sub_resource type="LabelSettings" id="LabelSettings_telemetry"]
+font_size = 12
+line_spacing = 1.0
+font_color = Color(0.94, 0.97, 0.78, 1)
+outline_size = 2
+outline_color = Color(0, 0, 0, 0.85)
+
 [node name="Test11v11" type="Node3D"]
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
@@ -585,16 +592,18 @@ vertical_alignment = 1
 
 [node name="TelemetryPanel" type="ColorRect" parent="HUD"]
 visible = false
-offset_left = 16.0
-offset_top = 80.0
-offset_right = 440.0
-offset_bottom = 290.0
-color = Color(0.05, 0.07, 0.1, 0.72)
+clip_contents = true
+offset_left = 12.0
+offset_top = 12.0
+offset_right = 316.0
+offset_bottom = 176.0
+color = Color(0.05, 0.07, 0.1, 0.74)
 
 [node name="TelemetryLabel" type="Label" parent="HUD/TelemetryPanel"]
-offset_left = 10.0
-offset_top = 8.0
-offset_right = 414.0
-offset_bottom = 202.0
+offset_left = 8.0
+offset_top = 6.0
+offset_right = 296.0
+offset_bottom = 158.0
 text = "DEBUG: OFF"
-label_settings = SubResource("LabelSettings_status")
+label_settings = SubResource("LabelSettings_telemetry")
+clip_text = true

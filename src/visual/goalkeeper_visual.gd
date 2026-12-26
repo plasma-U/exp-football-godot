@@ -90,7 +90,7 @@ const NOMINAL_JOG_SPEED: float = 5.0
 const NOMINAL_SPRINT_SPEED: float = 7.4
 const MIN_MOVE_SPEED: float = 0.20
 const RUSH_JOG_THRESHOLD: float = 2.4
-const RUSH_SPRINT_THRESHOLD: float = 5.4
+const RUSH_SPRINT_THRESHOLD: float = 5.8
 
 const REACH_MAX_DIVE_RAD: float = 0.34906585 # 20 deg
 const REACH_MAX_CATCH_RAD: float = 0.22689280 # 13 deg
@@ -923,7 +923,7 @@ func update_locomotion(
 	if holding:
 		target_state = STATE_HOLD_IDLE
 		rate = 1.0
-	elif speed >= RUSH_SPRINT_THRESHOLD:
+	elif speed >= RUSH_SPRINT_THRESHOLD and state_str != "SET_POSITION" and state_str != "NARROW_ANGLE":
 		target_state = STATE_SPRINT
 		rate = clampf(speed / NOMINAL_SPRINT_SPEED, TIME_SCALE_MIN, TIME_SCALE_MAX)
 	elif speed >= RUSH_JOG_THRESHOLD and state_str != "SET_POSITION" and state_str != "NARROW_ANGLE":
@@ -1045,8 +1045,13 @@ func set_part_visible(part_name: String, is_visible: bool) -> void:
 
 func get_ball_hold_world_position() -> Vector3:
 	_ensure_cached()
+	_sync_action_state()
 	var facing: Vector3 = _get_facing_direction()
 	if _skeleton != null and _hand_l_idx >= 0 and _hand_r_idx >= 0:
+		if _active_action_name == ACTION_THROW_PASS:
+			var throw_idx: int = _hand_l_idx if _active_action_foot == SIDE_LEFT else _hand_r_idx
+			var throw_hand_world: Vector3 = _skeleton.global_transform * _skeleton.get_bone_global_pose(throw_idx).origin
+			return throw_hand_world + facing * (BALL_HOLD_FORWARD_NUDGE * 0.5)
 		var hand_l_world: Vector3 = _skeleton.global_transform * _skeleton.get_bone_global_pose(_hand_l_idx).origin
 		var hand_r_world: Vector3 = _skeleton.global_transform * _skeleton.get_bone_global_pose(_hand_r_idx).origin
 		var midpoint: Vector3 = (hand_l_world + hand_r_world) * 0.5

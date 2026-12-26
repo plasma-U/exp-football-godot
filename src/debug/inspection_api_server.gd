@@ -370,7 +370,7 @@ func _dispatch_request(peer: StreamPeerTCP, req: Dictionary) -> void:
 		var include_bones: bool = str(query.get("include_bones", "1")) != "0"
 		var snap: Dictionary = _telemetry.collect_snapshot(
 			get_tree().current_scene,
-			actor_filter,
+			_resolve_telemetry_filter(actor_filter),
 			include_bones,
 			_sim_tick
 		)
@@ -716,7 +716,7 @@ func _handle_sim_step(peer: StreamPeerTCP, body: Dictionary) -> void:
 		if need_sample or need_cap:
 			var snap: Dictionary = _telemetry.collect_snapshot(
 				get_tree().current_scene,
-				focus_actor,
+				_resolve_telemetry_filter(focus_actor),
 				include_bones,
 				_sim_tick
 			)
@@ -735,13 +735,15 @@ func _handle_sim_step(peer: StreamPeerTCP, body: Dictionary) -> void:
 						"image": img,
 						"label_top": lbls["top"],
 						"label_bottom": lbls["bottom"],
-						"has_anomaly": not frame_anoms.is_empty(),
+						"has_anomaly": bool(lbls.get("has_anomaly", false)),
 					})
 					if save_individual:
 						DirAccess.make_dir_recursive_absolute(out_dir)
 						var fp: String = out_dir.path_join("%s_t%04d.png" % [tag, _sim_tick])
 						if img.save_png(fp) == OK:
 							individual_paths.append(fp)
+		else:
+			_telemetry.observe_actions(get_tree().current_scene, _sim_tick)
 
 	var filmstrip_info: Dictionary = {}
 	if make_filmstrip and not frames.is_empty():
@@ -754,7 +756,7 @@ func _handle_sim_step(peer: StreamPeerTCP, body: Dictionary) -> void:
 
 	var final_snap: Dictionary = _telemetry.collect_snapshot(
 		get_tree().current_scene,
-		focus_actor,
+		_resolve_telemetry_filter(focus_actor),
 		include_bones,
 		_sim_tick
 	)
@@ -824,7 +826,7 @@ func _handle_sim_sequence(peer: StreamPeerTCP, body: Dictionary) -> void:
 			if need_sample or need_cap:
 				var snap: Dictionary = _telemetry.collect_snapshot(
 					get_tree().current_scene,
-					focus_actor,
+					_resolve_telemetry_filter(focus_actor),
 					include_bones,
 					_sim_tick
 				)
@@ -846,13 +848,15 @@ func _handle_sim_sequence(peer: StreamPeerTCP, body: Dictionary) -> void:
 							"image": img,
 							"label_top": lbls["top"],
 							"label_bottom": lbls["bottom"],
-							"has_anomaly": not frame_anoms.is_empty(),
+							"has_anomaly": bool(lbls.get("has_anomaly", false)),
 						})
 						if save_individual:
 							DirAccess.make_dir_recursive_absolute(out_dir)
 							var fp: String = out_dir.path_join("%s_%s_t%04d.png" % [tag, _sanitize_token(seg_label), _sim_tick])
 							if img.save_png(fp) == OK:
 								individual_paths.append(fp)
+			else:
+				_telemetry.observe_actions(get_tree().current_scene, _sim_tick)
 
 	var filmstrip_info: Dictionary = {}
 	if make_filmstrip and not frames.is_empty():
@@ -865,7 +869,7 @@ func _handle_sim_sequence(peer: StreamPeerTCP, body: Dictionary) -> void:
 
 	var final_snap: Dictionary = _telemetry.collect_snapshot(
 		get_tree().current_scene,
-		focus_actor,
+		_resolve_telemetry_filter(focus_actor),
 		include_bones,
 		_sim_tick
 	)
@@ -887,7 +891,7 @@ func _handle_capture_frame(peer: StreamPeerTCP, body: Dictionary) -> void:
 	var session: String = _sanitize_token(str(body.get("session", "default")))
 	var tag: String = _sanitize_token(str(body.get("tag", "frame")))
 	var focus_actor: String = str(body.get("focus_actor", ""))
-	var snap: Dictionary = _telemetry.collect_snapshot(get_tree().current_scene, focus_actor, false, _sim_tick)
+	var snap: Dictionary = _telemetry.collect_snapshot(get_tree().current_scene, _resolve_telemetry_filter(focus_actor), false, _sim_tick)
 
 	var saved_path: String = ""
 	var saved: bool = false
@@ -925,19 +929,58 @@ func _grab_viewport_image() -> Image:
 	return tex.get_image()
 
 
+func _resolve_telemetry_filter(focus_actor: String) -> String:
+	var trimmed: String = focus_actor.strip_edges()
+	if trimmed.to_lower() == "carrier":
+		return ""
+	return trimmed
+
+
+func _select_focus_player(snap: Dictionary, focus_actor: String) -> Dictionary:
+	var players: Array = snap.get("players", [])
+	if players.is_empty():
+		return {}
+	var trimmed: String = focus_actor.strip_edges().to_lower()
+	if not trimmed.is_empty() and trimmed != "carrier":
+		for p: Variant in players:
+			var pd: Dictionary = p as Dictionary
+			if str(pd.get("name", "")).to_lower() == trimmed:
+				return pd
+
+	var carrier_name: String = str(snap.get("carrier_name", "")).strip_edges().to_lower()
+	if not carrier_name.is_empty():
+		for p: Variant in players:
+			var pd: Dictionary = p as Dictionary
+			if str(pd.get("name", "")).to_lower() == carrier_name:
+				return pd
+
+	var ball_pos_arr: Array = (snap.get("ball", {}) as Dictionary).get("pos", [0.0, 0.0, 0.0]) as Array
+	var bx: float = float(ball_pos_arr[0]) if ball_pos_arr.size() >= 1 else 0.0
+	var bz: float = float(ball_pos_arr[2]) if ball_pos_arr.size() >= 3 else 0.0
+	var best_outfield: Dictionary = {}
+	var best_outfield_dist_sq: float = INF
+	var best_any: Dictionary = players[0] as Dictionary
+	var best_any_dist_sq: float = INF
+	for p: Variant in players:
+		var pd: Dictionary = p as Dictionary
+		var p_arr: Array = pd.get("pos", [0.0, 0.0, 0.0]) as Array
+		var px: float = float(p_arr[0]) if p_arr.size() >= 1 else 0.0
+		var pz: float = float(p_arr[2]) if p_arr.size() >= 3 else 0.0
+		var d_sq: float = (px - bx) * (px - bx) + (pz - bz) * (pz - bz)
+		if d_sq < best_any_dist_sq:
+			best_any_dist_sq = d_sq
+			best_any = pd
+		if not bool(pd.get("is_gk", false)) and d_sq < best_outfield_dist_sq:
+			best_outfield_dist_sq = d_sq
+			best_outfield = pd
+	return best_outfield if not best_outfield.is_empty() else best_any
+
+
 func _make_frame_labels(tag: String, tick_in_seg: int, snap: Dictionary, focus_actor: String) -> Dictionary:
 	var top: String = "%s T%d" % [tag, tick_in_seg]
 	var bottom: String = "B:%.1fM/S" % float((snap.get("ball", {}) as Dictionary).get("speed", 0.0))
-	var players: Array = snap.get("players", [])
-	var chosen: Dictionary = {}
-	if not players.is_empty():
-		chosen = players[0] as Dictionary
-		if not focus_actor.is_empty():
-			for p: Variant in players:
-				var pd: Dictionary = p as Dictionary
-				if str(pd.get("name", "")).to_lower() == focus_actor.to_lower():
-					chosen = pd
-					break
+	var chosen: Dictionary = _select_focus_player(snap, focus_actor)
+	var chosen_name_lc: String = str(chosen.get("name", "")).strip_edges().to_lower()
 	if not chosen.is_empty():
 		var vis: Dictionary = chosen.get("visual", {})
 		var act: String = str(vis.get("active_action", ""))
@@ -950,9 +993,28 @@ func _make_frame_labels(tag: String, tick_in_seg: int, snap: Dictionary, focus_a
 			float(met.get("min_foot_ball_dist", 0.0)),
 		]
 	var anoms: Array = snap.get("anomalies", [])
+	var has_border_anomaly: bool = false
 	if not anoms.is_empty():
-		bottom += " !%s" % str((anoms[0] as Dictionary).get("code", "ERR"))
-	return {"top": top, "bottom": bottom}
+		var has_focus_filter: bool = not focus_actor.strip_edges().is_empty() and not chosen_name_lc.is_empty()
+		var focus_anom: Dictionary = {}
+		for a: Variant in anoms:
+			var ad: Dictionary = a as Dictionary
+			if str(ad.get("actor", "")).strip_edges().to_lower() == chosen_name_lc:
+				focus_anom = ad
+				break
+		if not focus_anom.is_empty():
+			has_border_anomaly = true
+			bottom += " !%s" % str(focus_anom.get("code", "ERR"))
+		else:
+			has_border_anomaly = not has_focus_filter
+			var first_anom: Dictionary = anoms[0] as Dictionary
+			var bg_actor: String = str(first_anom.get("actor", "")).strip_edges()
+			var bg_code: String = str(first_anom.get("code", "ERR"))
+			if not bg_actor.is_empty():
+				bottom += " !%s[%s]" % [bg_code, bg_actor]
+			else:
+				bottom += " !%s" % bg_code
+	return {"top": top, "bottom": bottom, "has_anomaly": has_border_anomaly}
 
 
 func _compact_sample(snap: Dictionary) -> Dictionary:

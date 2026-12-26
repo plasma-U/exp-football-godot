@@ -212,6 +212,24 @@ func _test_http_server_loopback() -> void:
 	var r_clr: Dictionary = await _http_json("POST", "/input/clear", {})
 	_check(int(r_clr["status"]) == 200 and bool(r_clr["body"].get("ok", false)), "POST /input/clear returns 200 ok")
 
+	# Verify focus_actor="carrier" selects active carrier or closest outfield player (never GK when outfield exists).
+	var mock_snap: Dictionary = {
+		"ball": {"pos": [5.0, 0.2, 0.0], "speed": 1.0},
+		"carrier_name": "AwayAI_3",
+		"players": [
+			{"name": "HomeGK", "is_gk": true, "pos": [-50.0, 0.0, 0.0]},
+			{"name": "HomeAI_1", "is_gk": false, "pos": [4.0, 0.0, 0.0]},
+			{"name": "AwayAI_3", "is_gk": false, "pos": [6.0, 0.0, 0.0]},
+		],
+	}
+	var picked_carrier: Dictionary = _server._select_focus_player(mock_snap, "carrier")
+	_check(str(picked_carrier.get("name", "")) == "AwayAI_3", "focus_actor='carrier' picks explicit carrier_name")
+	mock_snap["carrier_name"] = ""
+	var picked_closest: Dictionary = _server._select_focus_player(mock_snap, "carrier")
+	_check(str(picked_closest.get("name", "")) == "HomeAI_1", "focus_actor='carrier' falls back to closest outfield player")
+	var picked_empty: Dictionary = _server._select_focus_player(mock_snap, "")
+	_check(str(picked_empty.get("name", "")) == "HomeAI_1", "empty focus_actor picks closest outfield player instead of GK")
+
 	_server.stop_server()
 	_server.queue_free()
 	paused = false

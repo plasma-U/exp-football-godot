@@ -36,6 +36,7 @@ const DEFAULT_BALL_RADIUS: float = 0.20
 var _prev_yaw_deg: Dictionary = {}
 var _prev_sample_tick: Dictionary = {}
 var _prev_action_name: Dictionary = {}
+var _last_action_tick: Dictionary = {}
 var _action_start_tick: Dictionary = {}
 
 
@@ -43,7 +44,45 @@ func reset_tracking() -> void:
 	_prev_yaw_deg.clear()
 	_prev_sample_tick.clear()
 	_prev_action_name.clear()
+	_last_action_tick.clear()
 	_action_start_tick.clear()
+
+
+func observe_actions(scene_root: Node, sim_tick: int) -> void:
+	if not is_instance_valid(scene_root):
+		return
+	var actors: Array = find_scene_nodes(scene_root)["actors"]
+	for actor_var: Variant in actors:
+		var actor := actor_var as CharacterBody3D
+		if not is_instance_valid(actor):
+			continue
+		var visual_node: Node = actor.get_node_or_null("PlayerVisual")
+		if visual_node == null:
+			visual_node = actor.get_node_or_null("GoalkeeperVisual")
+		if not is_instance_valid(visual_node) or not visual_node.has_method("get_active_action_name"):
+			continue
+		var active_action: String = str(visual_node.call("get_active_action_name"))
+		_update_action_tracking(actor.get_instance_id(), active_action, sim_tick, true)
+
+
+func _update_action_tracking(inst_id: int, active_action: String, sim_tick: int, contiguous: bool) -> int:
+	var prev_action: String = str(_prev_action_name.get(inst_id, ""))
+	var has_prev_tick: bool = _last_action_tick.has(inst_id)
+	var prev_tick: int = int(_last_action_tick.get(inst_id, sim_tick - 1))
+	if KICK_FOOT_ACTIONS.has(active_action):
+		if prev_action != active_action or not _action_start_tick.has(inst_id):
+			if contiguous or (has_prev_tick and sim_tick - prev_tick <= 1):
+				_action_start_tick[inst_id] = sim_tick
+			else:
+				_action_start_tick[inst_id] = -1
+	else:
+		_action_start_tick.erase(inst_id)
+	_prev_action_name[inst_id] = active_action
+	_last_action_tick[inst_id] = sim_tick
+	if not _action_start_tick.has(inst_id):
+		return 0
+	var start_tick: int = int(_action_start_tick[inst_id])
+	return -1 if start_tick < 0 else (sim_tick - start_tick)
 
 
 static func find_scene_nodes(scene_root: Node) -> Dictionary:
@@ -267,18 +306,7 @@ func collect_snapshot(
 		var visual_dict: Dictionary = _collect_visual(visual_node)
 
 		var active_action: String = str(visual_dict.get("active_action", ""))
-		var prev_action: String = str(_prev_action_name.get(inst_id, ""))
-		if KICK_FOOT_ACTIONS.has(active_action):
-			if prev_action != active_action or not _action_start_tick.has(inst_id):
-				_action_start_tick[inst_id] = sim_tick
-		else:
-			_action_start_tick.erase(inst_id)
-		_prev_action_name[inst_id] = active_action
-		var action_age_ticks: int = (
-			sim_tick - int(_action_start_tick[inst_id])
-			if _action_start_tick.has(inst_id)
-			else 0
-		)
+		var action_age_ticks: int = _update_action_tracking(inst_id, active_action, sim_tick, false)
 
 		var skeleton: Skeleton3D = null
 		if is_instance_valid(visual_node) and visual_node.has_method("get_skeleton"):
@@ -633,7 +661,7 @@ func _check_anomalies(
 
 	var ik_weight: float = float(visual.get("foot_ik_weight", 0.0))
 	var min_fb_dist: float = float(metrics.get("min_foot_ball_dist", 99.0))
-	if KICK_FOOT_ACTIONS.has(active_action) and action_age_ticks <= 1 and ik_weight > 0.45 and min_fb_dist > 0.85:
+	if KICK_FOOT_ACTIONS.has(active_action) and action_age_ticks >= 0 and action_age_ticks <= 1 and ik_weight > 0.45 and min_fb_dist > 0.85:
 		out.append({
 			"code": "KICK_FOOT_MISS",
 			"severity": "P1",

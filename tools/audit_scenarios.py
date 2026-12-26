@@ -313,6 +313,7 @@ def run_match_11v11_ai(client: GodotInspectClient, session: str) -> Dict[str, An
         capture_every=20,
         session=session,
         tag="match_11v11_carrier",
+        focus_actor="carrier",
         filmstrip=True,
         filmstrip_cols=4,
     )
@@ -338,12 +339,376 @@ def run_match_11v11_ai(client: GodotInspectClient, session: str) -> Dict[str, An
     }
 
 
+def run_gk_extended_audit(client: GodotInspectClient, session: str) -> Dict[str, Any]:
+    client.load_scene("test_1v1_gk", start_paused=True)
+    filmstrips: List[Dict[str, Any]] = []
+    all_anomalies: List[Dict[str, Any]] = []
+    states_by_test: Dict[str, List[str]] = {}
+    false_dives = 0
+
+    def _setup_pitch_cam() -> None:
+        client.camera_inspect(
+            target="AwayGK",
+            absolute=True,
+            yaw_deg=-115.0,
+            pitch_deg=14.0,
+            distance=6.5,
+            height_offset=1.1,
+        )
+
+    # High upper-corner shot calibrated for g=9.8, drag=0.016:
+    # crosses x=18.6 at t=24 (y=1.68, z=1.71) and x=20.0 at t=29 (y=1.74, z=2.09).
+    _setup_pitch_cam()
+    client.setup_state(
+        actors=[
+            {"name": "Player", "pos": [-10.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0]},
+            {"name": "Opponent", "pos": [-15.0, 0.0, -9.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0]},
+            {"name": "AwayGK", "pos": [18.6, 0.0, 0.0], "yaw_deg": 180.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True},
+        ],
+        ball={"pos": [11.0, 0.35, -0.25], "vel": [20.5, 5.65, 5.25], "is_lob": False},
+    )
+    res_high = client.step(
+        ticks=42,
+        sample_every=3,
+        capture_every=5,
+        session=session,
+        tag="gk_high_dive",
+        focus_actor="AwayGK",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    # Clean saveable medium shot with Opponent positioned as an open teammate target.
+    _setup_pitch_cam()
+    client.setup_state(
+        actors=[
+            {"name": "Player", "pos": [-10.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0]},
+            {"name": "Opponent", "pos": [-4.0, 0.0, 4.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0]},
+            {"name": "AwayGK", "pos": [18.6, 0.0, 0.0], "yaw_deg": 180.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True},
+        ],
+        ball={"pos": [13.0, 0.45, 0.0], "vel": [9.5, 0.9, 0.2], "is_lob": False},
+    )
+    res_dist = client.step(
+        ticks=120,
+        sample_every=6,
+        capture_every=15,
+        session=session,
+        tag="gk_catch_distribute",
+        focus_actor="AwayGK",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    # Lateral dribble across the front of goal without shooting -> expect 0 false dives.
+    _setup_pitch_cam()
+    client.setup_state(
+        actors=[
+            {"name": "Player", "pos": [11.0, 0.0, -5.0], "yaw_deg": 90.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True},
+            {"name": "Opponent", "pos": [-15.0, 0.0, -9.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0]},
+            {"name": "AwayGK", "pos": [18.6, 0.0, 0.0], "yaw_deg": 180.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True},
+        ],
+        ball={"pos": [11.0, 0.2, -4.4], "vel": [0.0, 0.0, 0.0], "is_lob": False},
+    )
+    res_lat = client.sequence(
+        segments=[
+            {"label": "LAT_DRIB", "ticks": 60, "input": {"move": [0.0, 1.0]}, "sample_every": 5, "capture_every": 10},
+        ],
+        session=session,
+        tag="gk_lateral_shuffle",
+        focus_actor="AwayGK",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+    client.clear_input()
+    client.release_camera()
+
+    for tag, res in [
+        ("gk_high_dive", res_high),
+        ("gk_catch_distribute", res_dist),
+        ("gk_lateral_shuffle", res_lat),
+    ]:
+        if res.get("filmstrip"):
+            filmstrips.append(res["filmstrip"])
+        seen = sorted({
+            str(p.get("state", ""))
+            for s in res.get("samples", [])
+            for p in s.get("players", [])
+            if p.get("is_gk")
+        })
+        states_by_test[tag] = seen
+        anoms = list(res.get("anomalies", []))
+        all_anomalies.extend(anoms)
+        false_dives += sum(1 for a in anoms if a.get("code") == "GK_FALSE_DIVE")
+
+    return {
+        "scenario": "gk_extended_audit",
+        "filmstrips": filmstrips,
+        "states_by_test": states_by_test,
+        "gk_false_dives": false_dives,
+        "anomalies": _summarize_anomalies(all_anomalies),
+    }
+
+
+def run_aerial_and_curl(client: GodotInspectClient, session: str) -> Dict[str, Any]:
+    client.load_scene("test_ball_launcher", start_paused=True)
+    client.setup_state(launcher_auto_serve=False)
+
+    filmstrips: List[Dict[str, Any]] = []
+    all_anomalies: List[Dict[str, Any]] = []
+    actions_seen = set()
+
+    # Aerial trap
+    client.clear_input()
+    client.setup_state(
+        actors=[{"name": "Player", "pos": [0.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
+        ball={"pos": [6.0, 2.4, 0.0], "vel": [-6.2, 1.8, 0.0], "is_lob": True},
+    )
+    client.camera_inspect(target="Player", preset="side_profile")
+    res_trap = client.step(
+        ticks=60,
+        sample_every=4,
+        capture_every=8,
+        session=session,
+        tag="aerial_trap",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    # First-time volley
+    client.clear_input()
+    client.setup_state(
+        actors=[{"name": "Player", "pos": [0.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
+        ball={"pos": [3.0, 1.15, 1.8], "vel": [-6.5, 0.4, -3.5], "is_lob": True},
+    )
+    client.camera_inspect(target="Player", preset="front_3q")
+    res_volley = client.sequence(
+        segments=[
+            {"label": "VOLLEY_CHG", "ticks": 18, "input": {"aim_world": [18.0, 0.0, 0.0], "kick_shot": True}, "sample_every": 3, "capture_every": 6},
+            {"label": "VOLLEY_REL", "ticks": 24, "input": {"aim_world": [18.0, 0.0, 0.0], "kick_shot": False}, "sample_every": 2, "capture_every": 4},
+        ],
+        session=session,
+        tag="first_time_volley",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    # Curl shots (right and left Magnus spin)
+    curl_deflections: Dict[str, float] = {}
+    curl_runs: List[Dict[str, Any]] = []
+    for spin_key, tag in [("spin_right", "curl_shot_right"), ("spin_left", "curl_shot_left")]:
+        client.clear_input()
+        client.setup_state(
+            actors=[{"name": "Player", "pos": [0.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
+            ball={"pos": [0.65, 0.2, 0.0], "vel": [0.0, 0.0, 0.0], "is_lob": False},
+        )
+        client.camera_inspect(target="Player", preset="back_follow")
+        res_curl = client.sequence(
+            segments=[
+                {"label": f"{tag}_CHG", "ticks": 16, "input": {"aim_world": [18.0, 0.0, 0.0], "kick_shot": True, spin_key: True}, "sample_every": 8, "capture_every": 16},
+                {"label": f"{tag}_REL", "ticks": 36, "input": {"aim_world": [18.0, 0.0, 0.0], "kick_shot": False, spin_key: True}, "sample_every": 4, "capture_every": 6},
+            ],
+            session=session,
+            tag=tag,
+            focus_actor="Player",
+            filmstrip=True,
+            filmstrip_cols=4,
+        )
+        curl_runs.append(res_curl)
+        final_bpos = res_curl.get("final_state", {}).get("ball", {}).get("pos", [0.0, 0.0, 0.0])
+        curl_deflections[tag] = round(float(final_bpos[2]), 3)
+
+    client.clear_input()
+    client.release_camera()
+
+    for r in [res_trap, res_volley, *curl_runs]:
+        if r.get("filmstrip"):
+            filmstrips.append(r["filmstrip"])
+        all_anomalies.extend(r.get("anomalies", []))
+        for s in r.get("samples", []):
+            for p in s.get("players", []):
+                if p.get("active_action"):
+                    actions_seen.add(str(p["active_action"]))
+
+    return {
+        "scenario": "aerial_and_curl",
+        "filmstrips": filmstrips,
+        "actions_seen": sorted(actions_seen),
+        "curl_lateral_z_deflection_m": curl_deflections,
+        "anomalies": _summarize_anomalies(all_anomalies),
+    }
+
+
+def run_agility_and_cuts(client: GodotInspectClient, session: str) -> Dict[str, Any]:
+    client.load_scene("test_pitch_camera", start_paused=True)
+    client.clear_input()
+    client.setup_state(
+        actors=[{"name": "Player", "pos": [-6.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True}],
+        ball={"pos": [-5.2, 0.2, 0.0], "vel": [0.0, 0.0, 0.0]},
+    )
+    client.camera_inspect(target="Player", preset="front_3q")
+
+    segments = [
+        {"label": "SPRINT_E", "ticks": 30, "input": {"move": [1.0, 0.0], "sprint": True}, "sample_every": 6, "capture_every": 12},
+        {"label": "HARD_STOP", "ticks": 18, "input": {"move": [0.0, 0.0], "close_control": True}, "sample_every": 6, "capture_every": 12},
+        {"label": "SETTLE_N", "ticks": 12, "input": {"move": [0.0, -1.0], "close_control": True}, "sample_every": 6, "capture_every": 12},
+        {"label": "CUT_N", "ticks": 20, "input": {"move": [0.0, -1.0]}, "sample_every": 6, "capture_every": 12},
+        {"label": "SETTLE_E", "ticks": 10, "input": {"move": [1.0, 0.0], "close_control": True}, "sample_every": 5, "capture_every": 10},
+        {"label": "CUT_E", "ticks": 20, "input": {"move": [1.0, 0.0]}, "sample_every": 6, "capture_every": 12},
+        {"label": "SETTLE_S", "ticks": 10, "input": {"move": [0.0, 1.0], "close_control": True}, "sample_every": 5, "capture_every": 10},
+        {"label": "CUT_S", "ticks": 20, "input": {"move": [0.0, 1.0]}, "sample_every": 6, "capture_every": 12},
+        {"label": "CLOSE_W", "ticks": 24, "input": {"move": [-1.0, 0.0], "close_control": True}, "sample_every": 6, "capture_every": 12},
+    ]
+    res = client.sequence(
+        segments=segments,
+        session=session,
+        tag="sprint_stop_slalom",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+    client.clear_input()
+    client.release_camera()
+
+    actions_seen = sorted({
+        str(p.get("active_action", ""))
+        for s in res.get("samples", [])
+        for p in s.get("players", [])
+        if p.get("active_action")
+    })
+    return {
+        "scenario": "agility_and_cuts",
+        "filmstrips": [res.get("filmstrip", {})],
+        "actions_seen": actions_seen,
+        "anomalies": _summarize_anomalies(list(res.get("anomalies", []))),
+    }
+
+
+def run_duel_1v1_live(client: GodotInspectClient, session: str) -> Dict[str, Any]:
+    client.load_scene("test_1v1", start_paused=True)
+
+    # Player attacking duel -> diagonal cut -> shot
+    client.clear_input()
+    client.setup_state(
+        actors=[
+            {"name": "Player", "pos": [-7.0, 0.0, 0.0], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True},
+            {"name": "Opponent", "pos": [2.0, 0.0, 0.3], "yaw_deg": 180.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True},
+        ],
+        ball={"pos": [-6.2, 0.2, 0.0], "vel": [0.0, 0.0, 0.0]},
+    )
+    client.camera_inspect(target="Player", preset="back_follow")
+    res_p_att = client.sequence(
+        segments=[
+            {"label": "DRIBBLE_E", "ticks": 36, "input": {"move": [1.0, 0.0]}, "sample_every": 6, "capture_every": 12},
+            {"label": "CUT_DIAG", "ticks": 20, "input": {"move": [0.85, -0.55], "close_control": True}, "sample_every": 5, "capture_every": 10},
+            {"label": "SHOT_CHG", "ticks": 10, "input": {"move": [0.85, -0.55], "close_control": True, "aim_world": [20.0, 0.0, 1.8], "kick_shot": True}, "sample_every": 5, "capture_every": 5},
+            {"label": "SHOT_REL", "ticks": 24, "input": {"aim_world": [20.0, 0.0, 1.8], "kick_shot": False}, "sample_every": 4, "capture_every": 6},
+        ],
+        session=session,
+        tag="duel_player_attack",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    # AI attacking West goal while Player closes in and tackles
+    client.clear_input()
+    client.setup_state(
+        actors=[
+            {"name": "Opponent", "pos": [6.0, 0.0, 0.0], "yaw_deg": 180.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True},
+            {"name": "Player", "pos": [-4.0, 0.0, 0.4], "yaw_deg": 0.0, "vel": [0.0, 0.0, 0.0], "reset_visual": True, "reset_state": True},
+        ],
+        ball={"pos": [5.2, 0.2, 0.0], "vel": [0.0, 0.0, 0.0]},
+    )
+    client.camera_inspect(target="Player", preset="front_3q")
+    res_ai_att = client.sequence(
+        segments=[
+            {"label": "CLOSE_IN", "ticks": 48, "input": {"move": [1.0, 0.0]}, "sample_every": 8, "capture_every": 12},
+            {"label": "TACKLE", "ticks": 16, "input": {"move": [1.0, 0.0], "tackle": True}, "sample_every": 4, "capture_every": 4},
+            {"label": "AFTER", "ticks": 20, "input": {"move": [0.0, 0.0]}, "sample_every": 5, "capture_every": 10},
+        ],
+        session=session,
+        tag="duel_ai_attack",
+        focus_actor="Player",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+    client.clear_input()
+    client.release_camera()
+
+    anomalies = list(res_p_att.get("anomalies", [])) + list(res_ai_att.get("anomalies", []))
+    return {
+        "scenario": "duel_1v1_live",
+        "filmstrips": [res_p_att.get("filmstrip", {}), res_ai_att.get("filmstrip", {})],
+        "anomalies": _summarize_anomalies(anomalies),
+    }
+
+
+def run_match_11v11_extended(client: GodotInspectClient, session: str) -> Dict[str, Any]:
+    client.load_scene("test_11v11", start_paused=True)
+    client.setup_state(spectator_mode=True, debug_overlay="TACTICAL")
+    client.camera_inspect(preset="tactical_overhead")
+    res_open = client.step(
+        ticks=360,
+        sample_every=20,
+        capture_every=45,
+        session=session,
+        tag="match_11v11_openplay",
+        focus_actor="carrier",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+
+    client.clear_input()
+    client.setup_state(spectator_mode=False, debug_overlay="OFF")
+    client.camera_mode("FOLLOW_CARRIER")
+    res_human = client.sequence(
+        segments=[
+            {"label": "HUM_DRIB", "ticks": 48, "input": {"move": [1.0, 0.0]}, "sample_every": 10, "capture_every": 20},
+            {"label": "HUM_PASS_CHG", "ticks": 12, "input": {"move": [1.0, 0.0], "aim_world": [18.0, 0.0, 0.0], "kick_pass": True}, "sample_every": 10, "capture_every": 20},
+            {"label": "HUM_PASS_REL", "ticks": 18, "input": {"move": [1.0, 0.0], "aim_world": [18.0, 0.0, 0.0], "kick_pass": False}, "sample_every": 10, "capture_every": 20},
+            {"label": "HUM_SHOT_CHG", "ticks": 14, "input": {"aim_world": [52.0, 0.0, 0.0], "kick_shot": True}, "sample_every": 10, "capture_every": 20},
+            {"label": "HUM_SHOT_REL", "ticks": 28, "input": {"aim_world": [52.0, 0.0, 0.0], "kick_shot": False}, "sample_every": 10, "capture_every": 20},
+        ],
+        session=session,
+        tag="match_11v11_human",
+        focus_actor="carrier",
+        filmstrip=True,
+        filmstrip_cols=4,
+    )
+    client.clear_input()
+
+    samples = list(res_open.get("samples", [])) + list(res_human.get("samples", []))
+    anomalies = list(res_open.get("anomalies", [])) + list(res_human.get("anomalies", []))
+    final_players = res_human.get("final_state", {}).get("players", [])
+    brain_counts: Dict[str, int] = {}
+    for p in final_players:
+        b = str(p.get("brain", "UNKNOWN"))
+        brain_counts[b] = brain_counts.get(b, 0) + 1
+
+    return {
+        "scenario": "match_11v11_extended",
+        "filmstrips": [res_open.get("filmstrip", {}), res_human.get("filmstrip", {})],
+        "player_count_final": len(final_players),
+        "brain_distribution": brain_counts,
+        "clustering": _compute_clustering_stats(samples),
+        "gk_false_dives": sum(1 for a in anomalies if a.get("code") == "GK_FALSE_DIVE"),
+        "anomalies": _summarize_anomalies(anomalies),
+    }
+
+
 SCENARIOS = {
     "dribble_and_turn": run_dribble_and_turn,
     "kicks_and_volleys": run_kicks_and_volleys,
     "standing_tackle": run_standing_tackle,
     "goalkeeper_audit": run_goalkeeper_audit,
     "match_11v11_ai": run_match_11v11_ai,
+    "gk_extended_audit": run_gk_extended_audit,
+    "aerial_and_curl": run_aerial_and_curl,
+    "agility_and_cuts": run_agility_and_cuts,
+    "duel_1v1_live": run_duel_1v1_live,
+    "match_11v11_extended": run_match_11v11_extended,
 }
 
 

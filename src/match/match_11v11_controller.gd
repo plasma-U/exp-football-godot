@@ -1026,19 +1026,22 @@ func _update_telemetry_panel() -> void:
 	var auto_str: String = "ON" if (_capture_manager != null and _capture_manager.is_auto_capture_enabled()) else "OFF"
 
 	var lines: Array[String] = [
-		"DEBUG: %s | AUTO-CAP: %s" % [_debug_drawer.get_debug_level_name(), auto_str],
-		"POSS: %s | CARRIER: %s" % [poss_str, carrier_str],
-		"LINES: H(4 DEF / 4 MID / 2 FWD)  A(4 DEF / 4 MID / 2 FWD)",
+		"DBG:%s | CAP:%s | POSS:%s" % [_debug_drawer.get_debug_level_name(), auto_str, poss_str],
+		"CAR:%s | H:4-4-2 A:4-4-2" % carrier_str,
 		"GK: H=%s | A=%s" % [home_gk_state, away_gk_state],
 		"EVENTS:",
 	]
 	if _capture_manager != null:
 		var evs: Array[Dictionary] = _capture_manager.get_recent_events()
-		var start_i: int = maxi(0, evs.size() - 6)
+		var start_i: int = maxi(0, evs.size() - 4)
 		for i: int in range(evs.size() - 1, start_i - 1, -1):
 			var ev: Dictionary = evs[i]
 			lines.append("  - %s %s" % [str(ev.get("type", "")), str(ev.get("detail", ""))])
 	_telemetry_label.text = "\n".join(lines)
+	var line_h: float = 17.0
+	var content_h: float = maxf(68.0, float(lines.size()) * line_h + 10.0)
+	_telemetry_label.offset_bottom = content_h + 4.0
+	_telemetry_panel.offset_bottom = _telemetry_panel.offset_top + content_h + 10.0
 
 
 func reset_for_kickoff() -> void:

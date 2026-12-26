@@ -97,6 +97,10 @@ var _pending_tackle_ang_vel: Vector3 = Vector3.ZERO
 var _pending_tackle_victim: Node3D = null
 var _pending_tackle_victim_lockout: float = 0.45
 var _pending_tackle_grace: float = 0.12
+var _pending_cutback: bool = false
+var _pending_cutback_actor: Node3D = null
+var _pending_cutback_dir: Vector3 = Vector3.RIGHT
+var _pending_cutback_speed: float = 5.0
 var _registered_actors: Array[CharacterBody3D] = []
 var _actor_lockout_timers: Dictionary = {}
 var _actor_touch_cooldowns: Dictionary = {}
@@ -247,6 +251,8 @@ func request_reset() -> void:
 	_pending_tackle = false
 	_pending_tackle_actor = null
 	_pending_tackle_victim = null
+	_pending_cutback = false
+	_pending_cutback_actor = null
 	_actor_lockout_timers.clear()
 	_actor_touch_cooldowns.clear()
 	_last_touch_actor = null
@@ -303,6 +309,18 @@ func request_tackle_impulse(
 	_pending_tackle_grace = maxf(0.0, touch_grace)
 	sleeping = false
 
+func request_cutback_touch(actor: Node3D, desired_dir: Vector3, target_speed: float = 5.8) -> void:
+	if actor == null or not is_instance_valid(actor):
+		return
+	var flat_dir := Vector3(desired_dir.x, 0.0, desired_dir.z)
+	if flat_dir.length_squared() < 0.0001:
+		return
+	_pending_cutback = true
+	_pending_cutback_actor = actor
+	_pending_cutback_dir = flat_dir.normalized()
+	_pending_cutback_speed = clampf(target_speed, 3.8, 6.5)
+	sleeping = false
+
 func request_serve(spawn_pos: Vector3, launch_vel: Vector3, launch_ang_vel: Vector3 = Vector3.ZERO, is_lob: bool = false) -> void:
 	_pending_serve = true
 	_pending_serve_pos = spawn_pos
@@ -327,6 +345,8 @@ func request_gk_catch(keeper: Node3D) -> void:
 	_pending_tackle = false
 	_pending_gk_release = false
 	_pending_gk_parry = false
+	_pending_cutback = false
+	_pending_cutback_actor = null
 	_actor_touch_cooldowns.clear()
 	sleeping = false
 
@@ -403,6 +423,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_pending_tackle = false
 		_pending_tackle_actor = null
 		_pending_tackle_victim = null
+		_pending_cutback = false
+		_pending_cutback_actor = null
 		_actor_lockout_timers.clear()
 		_actor_touch_cooldowns.clear()
 		_last_touch_actor = null
@@ -432,6 +454,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_pending_tackle = false
 		_pending_tackle_actor = null
 		_pending_tackle_victim = null
+		_pending_cutback = false
+		_pending_cutback_actor = null
 		_actor_lockout_timers.clear()
 		_actor_touch_cooldowns.clear()
 		_last_touch_actor = null
@@ -764,6 +788,44 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		gk_ball_parried.emit(parry_keeper, pos, deflect_dir)
 
 	var actors: Array[CharacterBody3D] = _collect_actors()
+
+	if _pending_cutback:
+		_pending_cutback = false
+		var cb_actor: Node3D = _pending_cutback_actor
+		var cb_dir: Vector3 = _pending_cutback_dir
+		var cb_speed: float = _pending_cutback_speed
+		_pending_cutback_actor = null
+		if (
+			is_instance_valid(cb_actor)
+			and cb_actor == _last_touch_actor
+			and _last_touch_age <= 0.85
+			and not is_actor_touch_locked(cb_actor)
+			and _kick_grace_timer <= 0.0
+		):
+			var cb_rel_y: float = pos.y - cb_actor.global_position.y
+			var cb_flat := Vector3(pos.x - cb_actor.global_position.x, 0.0, pos.z - cb_actor.global_position.z)
+			var cb_dist: float = cb_flat.length()
+			var cb_ball_horiz := Vector3(vel.x, 0.0, vel.z)
+			var cb_ball_speed: float = cb_ball_horiz.length()
+			if (
+				cb_rel_y >= 0.0
+				and cb_rel_y <= touch_max_height
+				and cb_dist <= 1.65
+				and cb_ball_speed >= 0.5
+				and (cb_ball_horiz / cb_ball_speed).dot(cb_dir) <= -0.25
+			):
+				var pocket_pt := Vector3(cb_actor.global_position.x, 0.0, cb_actor.global_position.z) + cb_dir * 0.60
+				var to_pocket := pocket_pt - Vector3(pos.x, 0.0, pos.z)
+				var push_dir: Vector3 = to_pocket.normalized() if to_pocket.length_squared() > 0.0001 else cb_dir
+				vel.x = push_dir.x * cb_speed
+				vel.z = push_dir.z * cb_speed
+				_set_actor_touch_cooldown(cb_actor, 0.14)
+				_last_touch_actor = cb_actor
+				_last_touch_age = 0.0
+				var cb_contact: Vector3 = pos - (cb_flat / cb_dist) * ball_radius if cb_dist > 0.0001 else pos
+				actor_dribble_touched.emit(cb_actor, cb_contact, push_dir, 0.14)
+				if cb_actor == player:
+					dribble_touched.emit(cb_contact, push_dir, 0.14)
 
 	if _touch_cooldown_timer <= 0.0 and not actors.is_empty():
 		var sorted_actors: Array[CharacterBody3D] = actors.duplicate()
