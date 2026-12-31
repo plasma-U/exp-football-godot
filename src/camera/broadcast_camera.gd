@@ -28,11 +28,20 @@ enum CameraMode {
 @export var zoom_smooth_speed: float = 5.0
 @export var free_roam_speed: float = 28.0
 @export var free_roam_zoom_speed: float = 22.0
+@export var look_ahead_enabled: bool = false
+@export var velocity_lead_scale: float = 0.48
+@export var max_lead_x: float = 6.5
+@export var max_lead_z: float = 3.2
+@export var midfield_zoom_scale: float = 1.12
+@export var box_zoom_scale: float = 0.94
 
 var _fixed_basis: Basis
 var _current_zoom_scale: float = 1.0
 var _carrier_target: Node3D = null
 var _free_roam_pos: Vector3 = Vector3(0.0, 28.0, 32.0)
+var _smoothed_lead: Vector3 = Vector3.ZERO
+var _set_piece_focus_active: bool = false
+var _set_piece_focus_pos: Vector3 = Vector3.ZERO
 
 
 func _ready() -> void:
@@ -85,6 +94,15 @@ func set_carrier_target(node: Node3D) -> void:
 
 func set_ball_target(node: Node3D) -> void:
 	ball_target = node
+
+
+func set_set_piece_focus(active: bool, world_focus: Vector3 = Vector3.ZERO) -> void:
+	_set_piece_focus_active = active
+	_set_piece_focus_pos = world_focus
+
+
+func get_smoothed_lead() -> Vector3:
+	return _smoothed_lead
 
 
 func _physics_process(delta: float) -> void:
@@ -159,6 +177,23 @@ func _update_camera(delta: float) -> void:
 					var d: float = sqrt(dx * dx + dz * dz)
 					var zoom_t: float = clampf((d - zoom_start_dist) / maxf(0.1, zoom_max_dist - zoom_start_dist), 0.0, 1.0)
 					target_zoom = lerpf(1.0, maxf(1.0, max_zoom_scale), zoom_t)
+
+			if _set_piece_focus_active and look_ahead_enabled:
+				focus_pos = focus_pos.lerp(_set_piece_focus_pos, 0.45)
+			elif look_ahead_enabled and is_instance_valid(ball_target):
+				var bvel := Vector3.ZERO
+				if ball_target is RigidBody3D:
+					bvel = (ball_target as RigidBody3D).linear_velocity
+				var lead_target := Vector3(
+					clampf(bvel.x * velocity_lead_scale, -max_lead_x, max_lead_x),
+					0.0,
+					clampf(bvel.z * (velocity_lead_scale * 0.62), -max_lead_z, max_lead_z)
+				)
+				_smoothed_lead = _smoothed_lead.lerp(lead_target, 1.0 - exp(-3.5 * delta))
+				focus_pos += _smoothed_lead
+				var abs_bx: float = absf(ball_target.global_position.x)
+				var zone_zoom: float = midfield_zoom_scale if abs_bx < 26.0 else lerpf(midfield_zoom_scale, box_zoom_scale, clampf((abs_bx - 26.0) / 14.0, 0.0, 1.0))
+				target_zoom *= zone_zoom
 
 			var zoom_weight: float = 1.0 - exp(-zoom_smooth_speed * delta)
 			_current_zoom_scale = lerpf(_current_zoom_scale, target_zoom, zoom_weight)

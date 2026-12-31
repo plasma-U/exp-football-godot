@@ -23,10 +23,24 @@ var _roles: Dictionary = {}
 var _anchors: Dictionary = {}
 var _slot_indices: Dictionary = {}
 var _mark_targets: Dictionary = {}
+var forced_presser: CharacterBody3D = null
+var triggered_runner: CharacterBody3D = null
+var triggered_run_timer: float = 0.0
 
 
-func _physics_process(_delta: float) -> void:
+func _physics_process(delta: float) -> void:
+	if triggered_run_timer > 0.0:
+		triggered_run_timer = maxf(0.0, triggered_run_timer - delta)
+		if triggered_run_timer <= 0.0:
+			triggered_runner = null
 	update_assignments()
+
+
+func trigger_run(actor: CharacterBody3D, duration: float = 2.8) -> void:
+	if not is_instance_valid(actor):
+		return
+	triggered_runner = actor
+	triggered_run_timer = maxf(0.5, duration)
 
 
 func set_match_context(ctx: MatchContext) -> void:
@@ -225,6 +239,22 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 	var attack_dir_x: float = -float(team_side)
 	var ball_pos: Vector3 = _ctx.ball_pos
 
+	# Dedicated pass receiver lock-on while a team pass is in flight.
+	if _ctx.is_pass_in_flight() and _ctx.pass_team == team_side and is_instance_valid(_ctx.pass_receiver) and roster.has(_ctx.pass_receiver):
+		var rec_id: int = _ctx.pass_receiver.get_instance_id()
+		_roles[rec_id] = TacticalRole.CONTEST_LOOSE
+		_anchors[rec_id] = _ctx.get_intercept_point(_ctx.pass_receiver)
+		assigned[rec_id] = true
+
+	# Manual trigger-run override (E key while attacking).
+	if is_instance_valid(triggered_runner) and roster.has(triggered_runner) and not assigned.has(triggered_runner.get_instance_id()):
+		var tr_id: int = triggered_runner.get_instance_id()
+		_roles[tr_id] = TacticalRole.RUN_IN_BEHIND
+		assigned[tr_id] = true
+		var base_tr: Vector3 = _anchors[tr_id]
+		var tr_x: float = base_tr.x + attack_dir_x * 9.0
+		_anchors[tr_id] = _clamp_pitch(Vector3(tr_x, 0.0, base_tr.z))
+
 	# Best nearby open teammate -> SUPPORT_SHORT
 	var support_actor: CharacterBody3D = null
 	var best_support_score: float = -INF
@@ -359,6 +389,13 @@ func _assign_defending(roster: Array[CharacterBody3D]) -> void:
 		_roles[pid] = TacticalRole.PRESSER
 		_anchors[pid] = Vector3(ball_pos.x, 0.0, ball_pos.z)
 		assigned[pid] = true
+
+	# Optional Second-Man Press (Q key while defending off-ball).
+	if is_instance_valid(forced_presser) and roster.has(forced_presser) and not assigned.has(forced_presser.get_instance_id()):
+		var fp_id: int = forced_presser.get_instance_id()
+		_roles[fp_id] = TacticalRole.PRESSER
+		_anchors[fp_id] = Vector3(ball_pos.x, 0.0, ball_pos.z)
+		assigned[fp_id] = true
 
 	# Exactly 1 COVER when roster >= 2 (positioned 5.2m behind presser toward own goal).
 	if roster.size() >= 2 and presser != null:

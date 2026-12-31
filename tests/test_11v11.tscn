@@ -634,6 +634,7 @@ dynamic_zoom_enabled = true
 zoom_start_dist = 8.0
 zoom_max_dist = 28.0
 max_zoom_scale = 1.55
+look_ahead_enabled = true
 
 [node name="AimLine" type="MeshInstance3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.035, 0)
@@ -727,7 +728,7 @@ offset_right = 610.0
 offset_bottom = -8.0
 grow_horizontal = 2
 grow_vertical = 0
-text = "WASD Move | Shift Sprint | Ctrl Close | LMB Shot | RMB Pass | Space Lob | Q/E Curl | C Skill | X Slide | Tab/F Switch | F2/1-5 Cam | V Spec | M Audio | P Pause | R Reset"
+text = "WASD Move | Shift Sprint | Ctrl Close/Shield/Finesse | LMB Shot | RMB Pass | Space Lob | Q 2nd Press | E Run | C Skill | X Slide | Tab/F Switch | F2/1-5 Cam | M Audio | R Reset"
 label_settings = SubResource("LabelSettings_hint")
 horizontal_alignment = 1
 vertical_alignment = 1

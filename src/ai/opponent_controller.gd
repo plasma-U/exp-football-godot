@@ -143,6 +143,7 @@ var _tackle_hit_ball: bool = false
 var _tackle_foul_emitted: bool = false
 var _tackle_dir: Vector3 = Vector3.LEFT
 var _stamina: float = 1.0
+var _wrong_foot_timer: float = 0.0
 
 var _shot_charging: bool = false
 var _shot_is_lob: bool = false
@@ -401,6 +402,11 @@ func apply_tackle_knockback(push_vel: Vector3, duration: float = 0.14) -> void:
 	_stagger_push_timer = maxf(_stagger_push_timer, maxf(0.0, duration))
 
 
+func apply_wrong_foot_delay(duration: float = 0.28) -> void:
+	_wrong_foot_timer = maxf(_wrong_foot_timer, maxf(0.0, duration))
+	_tackle_reaction_timer = 0.0
+
+
 func reset_to_start() -> void:
 	position = spawn_position
 	velocity = Vector3.ZERO
@@ -420,6 +426,7 @@ func reset_to_start() -> void:
 	_tackle_hit_ball = false
 	_tackle_foul_emitted = false
 	_stamina = 1.0
+	_wrong_foot_timer = 0.0
 	_tackle_dir = Vector3(-float(team_side), 0.0, 0.0)
 	_shot_cooldown_timer = 0.0
 	_shot_variance_idx = 0
@@ -469,6 +476,7 @@ func _physics_process(delta: float) -> void:
 	_wrap_commit_timer = maxf(0.0, _wrap_commit_timer - delta)
 	_yaw_flip_hold_timer = maxf(0.0, _yaw_flip_hold_timer - delta)
 	_skill_cooldown_timer = maxf(0.0, _skill_cooldown_timer - delta)
+	_wrong_foot_timer = maxf(0.0, _wrong_foot_timer - delta)
 
 	if _tackle_active_timer > 0.0:
 		_ai_state = AIState.TACKLE_LUNGE
@@ -719,11 +727,21 @@ func _process_coordinated_ai(
 		TeamCoordinator.TacticalRole.CONTEST_LOOSE:
 			_tackle_reaction_timer = 0.0
 			var intercept_pt: Vector3 = _match_context.get_intercept_point(self)
-			var loose_res: Dictionary = _compute_chase_loose(ball_pos, to_ball_dir, ai_ball_dist, intercept_pt)
-			desired_dir = loose_res["dir"]
-			desired_band = loose_res["band"]
-			face_dir = loose_res["face_dir"]
-			_last_intent_label = &"CONTEST_LOOSE"
+			var is_intended_receiver: bool = _match_context.is_pass_in_flight() and _match_context.pass_receiver == self
+			if is_intended_receiver:
+				var to_int := Vector3(intercept_pt.x - global_position.x, 0.0, intercept_pt.z - global_position.z)
+				var int_dist: float = to_int.length()
+				desired_dir = to_int / int_dist if int_dist > 0.25 else Vector3.ZERO
+				desired_band = &"sprint" if int_dist > 2.5 else &"close_control"
+				face_dir = to_ball_dir
+				_ai_state = AIState.CHASE_LOOSE
+				_last_intent_label = &"RECEIVE_PASS"
+			else:
+				var loose_res: Dictionary = _compute_chase_loose(ball_pos, to_ball_dir, ai_ball_dist, intercept_pt)
+				desired_dir = loose_res["dir"]
+				desired_band = loose_res["band"]
+				face_dir = loose_res["face_dir"]
+				_last_intent_label = &"CONTEST_LOOSE"
 
 		TeamCoordinator.TacticalRole.BALL_CARRIER:
 			_tackle_reaction_timer = 0.0
@@ -1094,6 +1112,8 @@ func _fire_pass(target_pos: Vector3, target_actor: CharacterBody3D, pass_speed: 
 			_ball.call("request_kick", pass_dir, 14.5, 6.8, true, 0.30, right_axis * 5.0, &"lob", self)
 		else:
 			_ball.call("request_kick", pass_dir, clampf(pass_speed, 9.5, 19.0), 0.25, false, 0.26, Vector3.ZERO, &"pass", self)
+		if is_instance_valid(_match_context) and is_instance_valid(target_actor):
+			_match_context.set_pass_in_flight(target_actor, team_side)
 	_pass_cooldown_timer = 0.45
 
 
@@ -1260,6 +1280,8 @@ func _apply_locomotion(desired_dir: Vector3, band: StringName, speed_scale: floa
 		active_turn_high = sprint_turn_rate_high
 
 	active_speed *= speed_scale
+	if _wrong_foot_timer > 0.0:
+		active_speed *= 0.42
 
 	var horiz_vel := Vector3(velocity.x, 0.0, velocity.z)
 	var speed: float = horiz_vel.length()

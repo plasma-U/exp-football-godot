@@ -6,6 +6,7 @@ signal skill_move_started(skill_name: StringName, side: StringName)
 signal tackle_staggered(duration: float)
 signal shoulder_barge_started(side: StringName)
 signal foul_committed(offender: Node3D, victim: Node3D, foul_pos: Vector3, is_slide: bool)
+signal pass_targeted(passer: Node3D, receiver: Node3D, kick_type: StringName)
 
 @export var jog_speed: float = 5.2
 @export var jog_accel: float = 18.0
@@ -70,9 +71,11 @@ signal foul_committed(offender: Node3D, victim: Node3D, foul_pos: Vector3, is_sl
 @export var kick_max_height: float = 0.95
 @export var header_max_height: float = 2.25
 @export var post_kick_cooldown: float = 0.28
-@export var kick_buffer_duration: float = 0.28
+@export var kick_buffer_duration: float = 0.62
 @export var kick_min_aim_dist: float = 0.05
 @export var kick_face_align_duration: float = 0.22
+@export var pass_lock_cone_deg: float = 32.0
+@export var finesse_curl_spin: float = 24.0
 
 @export var charge_bar_base_y: float = 2.05
 @export var charge_bar_max_height: float = 1.0
@@ -128,6 +131,8 @@ var _pass_targets: Array[Node3D] = []
 var _stamina: float = 1.0
 var _tackle_foul_emitted: bool = false
 var _slide_foul_emitted: bool = false
+var _skill_burst_timer: float = 0.0
+var _locked_pass_target: Node3D = null
 
 var _active_kick_action: StringName = &""
 var _kick_charge: float = 0.0
@@ -135,6 +140,10 @@ var _buffered_kick_type: StringName = &""
 var _buffered_kick_charge: float = 0.0
 var _buffered_kick_spin: float = 0.0
 var _buffered_kick_timer: float = 0.0
+var _buffered_kick_finesse: bool = false
+var _buffered_kick_driven: bool = false
+var _charge_finesse: bool = false
+var _charge_driven: bool = false
 var _tackle_active_timer: float = 0.0
 var _tackle_recovery_timer: float = 0.0
 var _tackle_cooldown_timer: float = 0.0
@@ -190,6 +199,7 @@ func _physics_process(delta: float) -> void:
 	_barge_cooldown_timer = maxf(0.0, _barge_cooldown_timer - delta)
 	_stagger_timer = maxf(0.0, _stagger_timer - delta)
 	_kick_face_timer = maxf(0.0, _kick_face_timer - delta)
+	_skill_burst_timer = maxf(0.0, _skill_burst_timer - delta)
 
 	if _slide_active_timer > 0.0:
 		var s_ratio: float = clampf(_slide_active_timer / maxf(0.01, slide_tackle_duration), 0.0, 1.0)
@@ -263,7 +273,12 @@ func _physics_process(delta: float) -> void:
 	var active_color: Color = color_jog
 
 	if is_close:
-		active_speed = close_control_speed
+		var defending_jockey: bool = false
+		if is_instance_valid(_ball) and _ball.has_method("get_possession_actor"):
+			var poss_n: Node3D = _ball.call("get_possession_actor") as Node3D
+			if is_instance_valid(poss_n) and poss_n != self and not _pass_targets.has(poss_n):
+				defending_jockey = true
+		active_speed = 4.2 if defending_jockey else close_control_speed
 		active_accel = close_control_accel
 		active_decel = close_control_decel
 		active_turn_high = close_control_turn_rate_high
@@ -278,6 +293,9 @@ func _physics_process(delta: float) -> void:
 		active_turn_high = sprint_turn_rate_high
 		active_color = color_sprint
 
+	if _skill_burst_timer > 0.0:
+		active_speed += 1.5
+
 	if _tackle_recovery_timer > 0.0:
 		active_speed *= tackle_miss_speed_scale
 	elif _stagger_timer > 0.0:
@@ -290,6 +308,18 @@ func _physics_process(delta: float) -> void:
 	var desired_dir: Vector3 = Vector3(input_vec.x, 0.0, input_vec.y)
 	if desired_dir.length_squared() > 1.0:
 		desired_dir = desired_dir.normalized()
+
+	# Magnetic short approach step while charging or buffering a kick so the player doesn't whiff.
+	if is_instance_valid(_ball) and (_buffered_kick_type != &"" or _active_kick_action != &""):
+		var mb_pos: Vector3 = _ball.global_position
+		var to_mb := Vector3(mb_pos.x - global_position.x, 0.0, mb_pos.z - global_position.z)
+		var mb_dist: float = to_mb.length()
+		if mb_dist > 1.05 and mb_dist <= 2.65 and mb_pos.y <= 1.25:
+			var mb_dir: Vector3 = to_mb / mb_dist
+			if desired_dir.length_squared() < 0.01 or desired_dir.dot(mb_dir) > -0.25:
+				desired_dir = mb_dir
+				if _buffered_kick_type != &"":
+					active_speed = maxf(active_speed, jog_speed + 0.6)
 
 	var horiz_vel: Vector3 = Vector3(velocity.x, 0.0, velocity.z)
 	var speed: float = horiz_vel.length()
@@ -360,17 +390,24 @@ func _physics_process(delta: float) -> void:
 
 	var has_face_dir: bool = false
 	var face_dir: Vector3 = Vector3.ZERO
-	if is_close and _aim_reticle != null:
+	if is_close and is_instance_valid(_ball) and _ball.has_method("get_possession_actor"):
+		var p_owner: Node3D = _ball.call("get_possession_actor") as Node3D
+		if is_instance_valid(p_owner) and p_owner != self and not _pass_targets.has(p_owner):
+			var to_b_face := Vector3(_ball.global_position.x - global_position.x, 0.0, _ball.global_position.z - global_position.z)
+			if to_b_face.length_squared() > 0.01:
+				face_dir = to_b_face
+				has_face_dir = true
+	if not has_face_dir and is_close and _aim_reticle != null:
 		var reticle_world_var: Variant = _aim_reticle.get("aim_world_position")
 		var reticle_pos: Vector3 = reticle_world_var as Vector3 if reticle_world_var is Vector3 else _aim_reticle.global_position
 		var to_reticle := Vector3(reticle_pos.x - global_position.x, 0.0, reticle_pos.z - global_position.z)
 		if to_reticle.length() >= close_control_facing_min_dist:
 			face_dir = to_reticle
 			has_face_dir = true
-	elif _kick_face_timer > 0.0 and _kick_face_dir.length_squared() > 0.001:
+	elif not has_face_dir and _kick_face_timer > 0.0 and _kick_face_dir.length_squared() > 0.001:
 		face_dir = _kick_face_dir
 		has_face_dir = true
-	else:
+	elif not has_face_dir:
 		face_dir = desired_dir if desired_dir.length_squared() >= 0.0001 else Vector3(velocity.x, 0.0, velocity.z)
 		has_face_dir = face_dir.length_squared() > 0.001
 
@@ -384,6 +421,7 @@ func _physics_process(delta: float) -> void:
 		rotation.y = wrapf(rotation.y + clampf(exp_step, -max_step, max_step), -PI, PI)
 
 	_update_kick_input(delta)
+	_update_locked_pass_target()
 
 func get_speed_band() -> StringName:
 	if Input.is_action_pressed("close_control"):
@@ -440,6 +478,26 @@ func set_nearby_opponents(opps: Array[CharacterBody3D]) -> void:
 
 func get_stamina() -> float:
 	return _stamina
+
+func get_locked_pass_target() -> Node3D:
+	return _locked_pass_target if is_instance_valid(_locked_pass_target) else null
+
+func get_shield_offset_dir() -> Vector3:
+	if not is_close_control_active():
+		return Vector3.ZERO
+	var nearest_opp: CharacterBody3D = null
+	var best_d_sq: float = 3.2 * 3.2
+	for opp: CharacterBody3D in _get_contact_opponents():
+		var dx: float = global_position.x - opp.global_position.x
+		var dz: float = global_position.z - opp.global_position.z
+		var d_sq: float = dx * dx + dz * dz
+		if d_sq > 0.001 and d_sq < best_d_sq:
+			best_d_sq = d_sq
+			nearest_opp = opp
+	if nearest_opp == null:
+		return Vector3.ZERO
+	var away := Vector3(global_position.x - nearest_opp.global_position.x, 0.0, global_position.z - nearest_opp.global_position.z)
+	return away.normalized() if away.length_squared() > 0.0001 else Vector3.ZERO
 
 func set_pass_targets(targets: Array[Node3D]) -> void:
 	_pass_targets.clear()
@@ -605,6 +663,14 @@ func try_skill_move(forced_skill: StringName = &"") -> bool:
 					touch_speed = 4.5
 			if touch_dir.length_squared() > 0.0001:
 				_ball.call("request_skill_touch", self, touch_dir.normalized(), touch_speed)
+				_skill_burst_timer = 0.32
+				# 1v1 reward: briefly wrong-foot nearby defenders in front.
+				for opp: CharacterBody3D in _get_contact_opponents():
+					var to_opp := Vector3(opp.global_position.x - global_position.x, 0.0, opp.global_position.z - global_position.z)
+					var o_dist: float = to_opp.length()
+					if o_dist <= 3.2 and o_dist > 0.1 and (to_opp / o_dist).dot(facing) > 0.1:
+						if opp.has_method("apply_wrong_foot_delay"):
+							opp.call("apply_wrong_foot_delay", 0.28)
 
 	_skill_cooldown_timer = skill_move_cooldown
 	skill_move_started.emit(skill_name, side)
@@ -757,6 +823,8 @@ func reset_to_start() -> void:
 	_tackle_cooldown_timer = 0.0
 	_stagger_timer = 0.0
 	_stamina = 1.0
+	_skill_burst_timer = 0.0
+	_locked_pass_target = null
 	_tackle_foul_emitted = false
 	_slide_foul_emitted = false
 	_tackle_hit_ball = false
@@ -816,21 +884,31 @@ func _update_kick_input(delta: float) -> void:
 			return
 		elif Input.is_action_pressed(_active_kick_action):
 			_kick_charge = clampf(_kick_charge + delta / maxf(0.01, kick_charge_duration), 0.0, 1.0)
+			if Input.is_action_pressed("close_control"):
+				_charge_finesse = true
+			if Input.is_action_pressed("sprint"):
+				_charge_driven = true
 			_update_charge_bar()
 		else:
 			var released_type: StringName = _action_to_kick_type(_active_kick_action)
 			var released_charge: float = _kick_charge
 			var released_spin: float = _get_spin_dir()
+			var rel_finesse: bool = _charge_finesse or Input.is_action_pressed("close_control")
+			var rel_driven: bool = _charge_driven or Input.is_action_pressed("sprint")
 			_active_kick_action = &""
 			_kick_charge = 0.0
+			_charge_finesse = false
+			_charge_driven = false
 			_update_charge_bar()
 			if is_ball_in_kick_reach():
 				_clear_kick_buffer()
-				_execute_kick(released_type, released_charge, released_spin)
+				_execute_kick(released_type, released_charge, released_spin, rel_finesse, rel_driven)
 			else:
 				_buffered_kick_type = released_type
 				_buffered_kick_charge = released_charge
 				_buffered_kick_spin = released_spin
+				_buffered_kick_finesse = rel_finesse
+				_buffered_kick_driven = rel_driven
 				_buffered_kick_timer = kick_buffer_duration
 
 	if _active_kick_action == &"":
@@ -841,6 +919,8 @@ func _update_kick_input(delta: float) -> void:
 		if next_action != &"":
 			_active_kick_action = next_action
 			_kick_charge = 0.0
+			_charge_finesse = Input.is_action_pressed("close_control")
+			_charge_driven = Input.is_action_pressed("sprint")
 			_update_charge_bar()
 
 	if _buffered_kick_type != &"":
@@ -848,8 +928,10 @@ func _update_kick_input(delta: float) -> void:
 			var buffered_type: StringName = _buffered_kick_type
 			var buffered_charge: float = _buffered_kick_charge
 			var buffered_spin: float = _buffered_kick_spin
+			var buffered_fin: bool = _buffered_kick_finesse
+			var buffered_drv: bool = _buffered_kick_driven
 			_clear_kick_buffer()
-			_execute_kick(buffered_type, buffered_charge, buffered_spin)
+			_execute_kick(buffered_type, buffered_charge, buffered_spin, buffered_fin, buffered_drv)
 		else:
 			_buffered_kick_timer -= delta
 			if _buffered_kick_timer <= 0.0:
@@ -879,6 +961,8 @@ func _clear_kick_buffer() -> void:
 	_buffered_kick_charge = 0.0
 	_buffered_kick_spin = 0.0
 	_buffered_kick_timer = 0.0
+	_buffered_kick_finesse = false
+	_buffered_kick_driven = false
 
 func _get_spin_dir() -> float:
 	var left: float = 1.0 if Input.is_action_pressed("spin_left") else 0.0
@@ -941,6 +1025,84 @@ func _get_manual_kick_dir(origin: Vector3) -> Vector3:
 		return from_player.normalized()
 	return fallback_fwd
 
+func _update_locked_pass_target() -> void:
+	if _ball == null or _pass_targets.is_empty():
+		_locked_pass_target = null
+		return
+	var bpos: Vector3 = _ball.global_position
+	var flat_dist: float = Vector2(bpos.x - global_position.x, bpos.z - global_position.z).length()
+	if flat_dist > 4.8 and _active_kick_action == &"":
+		_locked_pass_target = null
+		return
+	var has_char_targets: bool = false
+	for t: Node3D in _pass_targets:
+		if is_instance_valid(t) and t is CharacterBody3D:
+			has_char_targets = true
+			break
+	if not has_char_targets:
+		_locked_pass_target = null
+		return
+	var manual_dir: Vector3 = _get_manual_kick_dir(bpos)
+	var charge_ref: float = _kick_charge if _active_kick_action == &"kick_pass" else 0.35
+	_locked_pass_target = _resolve_best_pass_target(manual_dir, bpos, charge_ref)
+
+func _resolve_best_pass_target(manual_dir: Vector3, origin: Vector3, charge: float) -> Node3D:
+	var cone_rad: float = deg_to_rad(pass_lock_cone_deg)
+	var desired_dist: float = lerpf(8.0, 32.0, clampf(charge, 0.0, 1.0))
+	var opps: Array[CharacterBody3D] = _get_contact_opponents()
+	var best_target: Node3D = null
+	var best_score: float = -INF
+	for target: Node3D in _pass_targets:
+		if target == null or not is_instance_valid(target) or not (target is CharacterBody3D):
+			continue
+		var t_pos: Vector3 = target.global_position
+		var to_t := Vector3(t_pos.x - origin.x, 0.0, t_pos.z - origin.z)
+		var dist: float = to_t.length()
+		if dist < 1.8 or dist > 48.0:
+			continue
+		var angle: float = manual_dir.angle_to(to_t / dist)
+		if angle > cone_rad:
+			continue
+		var angle_score: float = (1.0 - angle / cone_rad) * 2.4
+		var dist_score: float = -absf(dist - desired_dist) * 0.035
+		var lane_score: float = 0.0
+		var seg_a := Vector2(origin.x, origin.z)
+		var seg_b := Vector2(t_pos.x, t_pos.z)
+		var ab: Vector2 = seg_b - seg_a
+		var ab_len_sq: float = maxf(0.001, ab.length_squared())
+		for opp: CharacterBody3D in opps:
+			var o2 := Vector2(opp.global_position.x, opp.global_position.z)
+			var proj_t: float = clampf((o2 - seg_a).dot(ab) / ab_len_sq, 0.0, 1.0)
+			var d_lane: float = o2.distance_to(seg_a + ab * proj_t)
+			if d_lane < 1.4:
+				lane_score -= 1.2
+		var total: float = angle_score + dist_score + lane_score
+		if total > best_score:
+			best_score = total
+			best_target = target
+	return best_target
+
+func _compute_lane_avoid_curve(origin: Vector3, target_pos: Vector3, base_dir: Vector3) -> Dictionary:
+	var seg_a := Vector2(origin.x, origin.z)
+	var seg_b := Vector2(target_pos.x, target_pos.z)
+	var ab: Vector2 = seg_b - seg_a
+	var ab_len_sq: float = maxf(0.001, ab.length_squared())
+	for opp: CharacterBody3D in _get_contact_opponents():
+		var o2 := Vector2(opp.global_position.x, opp.global_position.z)
+		var proj_t: float = (o2 - seg_a).dot(ab) / ab_len_sq
+		if proj_t <= 0.12 or proj_t >= 0.88:
+			continue
+		var closest: Vector2 = seg_a + ab * proj_t
+		var perp: Vector2 = o2 - closest
+		var d: float = perp.length()
+		if d < 1.3:
+			var right_axis: Vector3 = base_dir.cross(Vector3.UP).normalized()
+			var blocker_side: float = Vector3(opp.global_position.x - closest.x, 0.0, opp.global_position.z - closest.y).dot(right_axis)
+			var curve_sign: float = -1.0 if blocker_side >= 0.0 else 1.0
+			var angled_dir: Vector3 = base_dir.rotated(Vector3.UP, curve_sign * deg_to_rad(6.5)).normalized()
+			return {"dir": angled_dir, "spin_y": -curve_sign * 6.5}
+	return {"dir": base_dir, "spin_y": 0.0}
+
 func _apply_pass_assist(manual_dir: Vector3, origin: Vector3) -> Vector3:
 	var cone_rad: float = deg_to_rad(pass_assist_cone_deg)
 	var best_angle: float = cone_rad + 0.0001
@@ -985,7 +1147,7 @@ func _apply_shot_assist(manual_dir: Vector3, origin: Vector3) -> Vector3:
 	var turn_sign: float = 1.0 if manual_dir.cross(goal_dir).y >= 0.0 else -1.0
 	return manual_dir.rotated(Vector3.UP, turn_sign * angle * shot_assist_blend).normalized()
 
-func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0) -> void:
+func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0, is_finesse_flag: bool = false, is_driven_flag: bool = false) -> void:
 	if _ball == null or not _ball.has_method("request_kick"):
 		return
 	var c: float = clampf(charge, 0.0, 1.0)
@@ -996,23 +1158,77 @@ func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0) 
 	var is_lob: bool = false
 	var initial_ang_vel: Vector3 = Vector3.ZERO
 	var right_axis: Vector3 = dir.cross(Vector3.UP).normalized()
+	var targeted_receiver: Node3D = null
 	match kick_type:
 		&"pass":
-			dir = _apply_pass_assist(dir, origin)
+			var locked: Node3D = _resolve_best_pass_target(dir, origin, c)
+			if is_instance_valid(locked) and locked is CharacterBody3D:
+				targeted_receiver = locked
+				var t_pos: Vector3 = locked.global_position
+				var t_vel: Vector3 = (locked as CharacterBody3D).velocity
+				var raw_dist: float = Vector2(t_pos.x - origin.x, t_pos.z - origin.z).length()
+				var est_flight: float = clampf(raw_dist / 13.0, 0.08, 0.65)
+				var lead_pos: Vector3 = t_pos + Vector3(t_vel.x, 0.0, t_vel.z) * est_flight
+				var to_lead := Vector3(lead_pos.x - origin.x, 0.0, lead_pos.z - origin.z)
+				var target_dist: float = to_lead.length()
+				if target_dist >= kick_min_aim_dist:
+					dir = to_lead / target_dist
+				var curve_info: Dictionary = _compute_lane_avoid_curve(origin, lead_pos, dir)
+				dir = curve_info["dir"] as Vector3
+				var lane_spin: float = float(curve_info["spin_y"])
+				# Kinematic ground-friction pass weight: short passes gentle, long passes crisp.
+				var v_arrive: float = clampf(3.0 + target_dist * 0.08, 3.0, 5.4)
+				horiz_speed = clampf(sqrt(v_arrive * v_arrive + 2.0 * 3.1 * target_dist), 7.8, 22.0)
+				vertical_vel = 0.0
+				if spin_dir != 0.0:
+					initial_ang_vel += Vector3.UP * (spin_dir * lerpf(pass_curl_spin_min, pass_curl_spin_max, c))
+				elif absf(lane_spin) > 0.1:
+					initial_ang_vel += Vector3.UP * lane_spin
+			else:
+				dir = _apply_pass_assist(dir, origin)
+				horiz_speed = lerpf(pass_min_speed, pass_max_speed, c)
+				vertical_vel = 0.0
+				if spin_dir != 0.0:
+					initial_ang_vel += Vector3.UP * (spin_dir * lerpf(pass_curl_spin_min, pass_curl_spin_max, c))
 			right_axis = dir.cross(Vector3.UP).normalized()
-			horiz_speed = lerpf(pass_min_speed, pass_max_speed, c)
-			vertical_vel = 0.0
-			if spin_dir != 0.0:
-				initial_ang_vel += Vector3.UP * (spin_dir * lerpf(pass_curl_spin_min, pass_curl_spin_max, c))
 		&"shot":
+			var is_finesse: bool = is_finesse_flag or Input.is_action_pressed("close_control")
+			var is_driven: bool = (not is_finesse) and (is_driven_flag or Input.is_action_pressed("sprint")) and c <= 0.65
+			var saved_blend: float = shot_assist_blend
+			if is_finesse:
+				shot_assist_blend = 0.72
 			dir = _apply_shot_assist(dir, origin)
+			shot_assist_blend = saved_blend
 			right_axis = dir.cross(Vector3.UP).normalized()
-			horiz_speed = lerpf(shot_min_speed, shot_max_speed, c)
-			vertical_vel = lerpf(shot_min_vy, shot_max_vy, c)
-			initial_ang_vel += -right_axis * lerpf(shot_topspin_min, shot_topspin_max, c)
-			if spin_dir != 0.0:
-				initial_ang_vel += Vector3.UP * (spin_dir * lerpf(shot_curl_spin_min, shot_curl_spin_max, c))
+			var dist_to_goal: float = maxf(6.0, absf(goal_mouth_x - origin.x))
+			if is_finesse:
+				horiz_speed = lerpf(15.5, 21.5, c)
+				vertical_vel = lerpf(1.4, 3.6, c)
+				initial_ang_vel += -right_axis * lerpf(8.0, 14.0, c)
+				var auto_curl_sign: float = spin_dir if spin_dir != 0.0 else (-1.0 if origin.z >= 0.0 else 1.0)
+				initial_ang_vel += Vector3.UP * (auto_curl_sign * finesse_curl_spin)
+			elif is_driven:
+				var dt: float = clampf(c / 0.65, 0.0, 1.0)
+				horiz_speed = lerpf(19.0, 24.5, dt)
+				vertical_vel = lerpf(0.5, 1.35, dt)
+				initial_ang_vel += -right_axis * lerpf(10.0, 18.0, dt)
+				if spin_dir != 0.0:
+					initial_ang_vel += Vector3.UP * (spin_dir * lerpf(shot_curl_spin_min, shot_curl_spin_max, dt))
+			else:
+				# Nonlinear sweet-spot elevation: <= 80% stays dangerous under crossbar; >80% risks blasting high.
+				horiz_speed = lerpf(shot_min_speed, shot_max_speed, c)
+				if c <= 0.80:
+					var sweet_top: float = clampf(2.6 + dist_to_goal * 0.07, 2.8, 4.4)
+					vertical_vel = lerpf(1.1, sweet_top, c / 0.80)
+				else:
+					vertical_vel = lerpf(clampf(2.6 + dist_to_goal * 0.07, 2.8, 4.4), shot_max_vy, (c - 0.80) / 0.20)
+				initial_ang_vel += -right_axis * lerpf(shot_topspin_min, shot_topspin_max, c)
+				if spin_dir != 0.0:
+					initial_ang_vel += Vector3.UP * (spin_dir * lerpf(shot_curl_spin_min, shot_curl_spin_max, c))
 		&"lob":
+			var locked_lob: Node3D = _resolve_best_pass_target(dir, origin, c)
+			if is_instance_valid(locked_lob) and locked_lob is CharacterBody3D:
+				targeted_receiver = locked_lob
 			horiz_speed = lerpf(lob_min_speed, lob_max_speed, c)
 			vertical_vel = lerpf(lob_min_vy, lob_max_vy, c)
 			is_lob = true
@@ -1024,3 +1240,5 @@ func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0) 
 	_kick_face_dir = dir
 	_kick_face_timer = kick_face_align_duration
 	_ball.call("request_kick", dir, horiz_speed, vertical_vel, is_lob, post_kick_cooldown, initial_ang_vel, kick_type)
+	if is_instance_valid(targeted_receiver):
+		pass_targeted.emit(self, targeted_receiver, kick_type)

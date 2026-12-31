@@ -21,6 +21,8 @@ const DEFAULT_ROLLING_DECEL: float = 2.0
 const DEFAULT_GROUND_DRAG: float = 0.22
 const DEFAULT_BALL_RADIUS: float = 0.20
 const NOMINAL_SPRINT_SPEED: float = 8.0
+const PERSISTENT_POSS_WINDOW: float = 1.65
+const PASS_FLIGHT_MAX_TIME: float = 2.2
 
 @export var pitch_half_extents: Vector2 = Vector2(20.0, 12.5)
 @export var goal_mouth_half_z: float = 3.66
@@ -38,12 +40,17 @@ var gk_holder: Node3D = null
 var possession: TeamPossession = TeamPossession.LOOSE
 var carrier: CharacterBody3D = null
 var ball_rest_pos: Vector3 = Vector3.ZERO
+var pass_receiver: CharacterBody3D = null
+var pass_team: int = 0
+var pass_flight_timer: float = 0.0
 
 var _ball: RigidBody3D = null
 var _actor_sides: Dictionary = {}
 var _future_positions: Array[Vector3] = []
 var _intercept_etas: Dictionary = {}
 var _intercept_points: Dictionary = {}
+var _persistent_poss_team: int = 0
+var _persistent_poss_timer: float = 0.0
 
 
 func _physics_process(delta: float) -> void:
@@ -109,6 +116,35 @@ func set_slot_actor(side: int, slot_index: int, actor: CharacterBody3D) -> void:
 
 func set_ball(ball_node: RigidBody3D) -> void:
 	_ball = ball_node
+
+
+func set_pass_in_flight(receiver: CharacterBody3D, team_side: int) -> void:
+	if not is_instance_valid(receiver) or team_side == 0:
+		clear_pass_in_flight()
+		return
+	pass_receiver = receiver
+	pass_team = TeamSide.HOME if team_side < 0 else TeamSide.AWAY
+	pass_flight_timer = PASS_FLIGHT_MAX_TIME
+	_persistent_poss_team = pass_team
+	_persistent_poss_timer = PASS_FLIGHT_MAX_TIME
+
+
+func clear_pass_in_flight() -> void:
+	pass_receiver = null
+	pass_team = 0
+	pass_flight_timer = 0.0
+
+
+func is_pass_in_flight() -> bool:
+	return pass_flight_timer > 0.0 and is_instance_valid(pass_receiver)
+
+
+func reset_possession_state() -> void:
+	clear_pass_in_flight()
+	_persistent_poss_team = 0
+	_persistent_poss_timer = 0.0
+	possession = TeamPossession.LOOSE
+	carrier = null
 
 
 func get_ball() -> RigidBody3D:
@@ -180,10 +216,22 @@ func get_defend_goal_x(side: int) -> float:
 	return float(side) * pitch_half_extents.x
 
 
-func update_context(_delta: float = 0.0) -> void:
+func update_context(delta: float = 0.0) -> void:
 	_prune_invalid_actors()
 	_intercept_etas.clear()
 	_intercept_points.clear()
+
+	if delta > 0.0:
+		if pass_flight_timer > 0.0:
+			pass_flight_timer = maxf(0.0, pass_flight_timer - delta)
+			if pass_flight_timer <= 0.0:
+				clear_pass_in_flight()
+		if _persistent_poss_timer > 0.0:
+			_persistent_poss_timer = maxf(0.0, _persistent_poss_timer - delta)
+			if _persistent_poss_timer <= 0.0:
+				_persistent_poss_team = 0
+	elif not is_instance_valid(pass_receiver):
+		clear_pass_in_flight()
 
 	if not is_instance_valid(_ball):
 		ball_pos = Vector3.ZERO
@@ -344,6 +392,9 @@ func _update_possession() -> void:
 	if ball_held_by_gk and is_instance_valid(gk_holder):
 		var holder_side: int = get_team_side(gk_holder)
 		if holder_side != 0:
+			clear_pass_in_flight()
+			_persistent_poss_team = holder_side
+			_persistent_poss_timer = PERSISTENT_POSS_WINDOW
 			possession = holder_side as TeamPossession
 			carrier = gk_holder as CharacterBody3D
 			return
@@ -353,24 +404,59 @@ func _update_possession() -> void:
 
 	if is_instance_valid(last_actor) and last_actor is CharacterBody3D:
 		var last_side: int = get_team_side(last_actor)
-		if last_side != 0 and last_age <= 0.70 and not _is_fast_ball_moving_away_from(last_actor):
-			var ldx: float = ball_pos.x - last_actor.global_position.x
-			var ldz: float = ball_pos.z - last_actor.global_position.z
-			var last_dist: float = sqrt(ldx * ldx + ldz * ldz)
-			var opp_list: Array[CharacterBody3D] = get_team_players(-last_side, true)
-			var min_opp_dist: float = _closest_actor_dist_in_list(opp_list)
-			if last_dist <= 2.35 and (min_opp_dist == INF or last_dist <= min_opp_dist + 0.20):
-				possession = last_side as TeamPossession
-				carrier = last_actor as CharacterBody3D
-				return
+		if last_side != 0:
+			# If an opponent touched the ball, cancel any active pass-in-flight lock.
+			if is_pass_in_flight() and last_side != pass_team and last_age <= 0.35:
+				clear_pass_in_flight()
+			# If the intended pass receiver reached and touched the ball, pass is completed.
+			if is_pass_in_flight() and last_actor == pass_receiver and last_age <= 0.25:
+				clear_pass_in_flight()
+			if last_age <= 0.75 and not _is_fast_ball_moving_away_from(last_actor):
+				var ldx: float = ball_pos.x - last_actor.global_position.x
+				var ldz: float = ball_pos.z - last_actor.global_position.z
+				var last_dist: float = sqrt(ldx * ldx + ldz * ldz)
+				var opp_list: Array[CharacterBody3D] = get_team_players(-last_side, true)
+				var min_opp_dist: float = _closest_actor_dist_in_list(opp_list)
+				if last_dist <= 2.35 and (min_opp_dist == INF or last_dist <= min_opp_dist + 0.20):
+					_persistent_poss_team = last_side
+					_persistent_poss_timer = PERSISTENT_POSS_WINDOW
+					possession = last_side as TeamPossession
+					carrier = last_actor as CharacterBody3D
+					return
 
 	var ball_poss: Node3D = _ball.call("get_possession_actor", 1.85) as Node3D if _ball.has_method("get_possession_actor") else null
 	if is_instance_valid(ball_poss) and ball_poss is CharacterBody3D:
 		var poss_side: int = get_team_side(ball_poss)
 		if poss_side != 0 and not _is_fast_ball_moving_away_from(ball_poss):
+			if is_pass_in_flight() and poss_side != pass_team:
+				clear_pass_in_flight()
+			_persistent_poss_team = poss_side
+			_persistent_poss_timer = PERSISTENT_POSS_WINDOW
 			possession = poss_side as TeamPossession
 			carrier = ball_poss as CharacterBody3D
 			return
+
+	# Keep team possession stable while a targeted pass is traveling in flight.
+	if is_pass_in_flight() and pass_team != 0:
+		var opp_min: float = _closest_actor_dist_in_list(get_team_players(-pass_team, true))
+		if opp_min > 1.1:
+			possession = pass_team as TeamPossession
+			carrier = pass_receiver
+			return
+		clear_pass_in_flight()
+
+	# Keep persistent possession during brief sprint knock-on dribbles.
+	if _persistent_poss_timer > 0.0 and _persistent_poss_team != 0 and is_instance_valid(last_actor) and last_actor is CharacterBody3D:
+		var persist_side: int = get_team_side(last_actor)
+		if persist_side == _persistent_poss_team:
+			var pdx: float = ball_pos.x - last_actor.global_position.x
+			var pdz: float = ball_pos.z - last_actor.global_position.z
+			var p_dist: float = sqrt(pdx * pdx + pdz * pdz)
+			var opp_near: float = _closest_actor_dist_in_list(get_team_players(-persist_side, true))
+			if p_dist <= 4.2 and opp_near > 1.35:
+				possession = persist_side as TeamPossession
+				carrier = last_actor as CharacterBody3D
+				return
 
 	var nearest_any: float = minf(
 		_closest_actor_dist_in_list(get_team_players(TeamSide.HOME, true)),

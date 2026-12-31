@@ -40,11 +40,11 @@ signal ball_post_hit(impact_speed: float)
 
 @export var touch_reach: float = 0.82
 @export var carrier_turn_reach: float = 1.05
-@export var carrier_pocket_close_dist: float = 0.58
-@export var carrier_pocket_jog_dist: float = 0.68
-@export var carrier_pocket_sprint_dist: float = 0.86
-@export var pocket_guide_strength: float = 0.52
-@export var stop_trap_reach: float = 0.88
+@export var carrier_pocket_close_dist: float = 0.52
+@export var carrier_pocket_jog_dist: float = 0.60
+@export var carrier_pocket_sprint_dist: float = 0.84
+@export var pocket_guide_strength: float = 0.62
+@export var stop_trap_reach: float = 0.95
 @export var stop_trap_max_ball_speed: float = 5.8
 @export var stop_trap_min_ball_speed: float = 0.35
 @export var carrier_soft_bounce_age: float = 0.65
@@ -63,9 +63,9 @@ signal ball_post_hit(impact_speed: float)
 @export var cut_redirect_min: float = 0.35
 @export var cut_align_threshold: float = 0.707
 
-@export var receive_reach: float = 0.85
+@export var receive_reach: float = 1.05
 @export var receive_min_ball_speed: float = 4.0
-@export var receive_approach_dot_min: float = 0.25
+@export var receive_approach_dot_min: float = 0.15
 @export var receive_cooldown: float = 0.28
 @export var receive_close_ratio_headon: float = 0.12
 @export var receive_close_ratio_angled: float = 0.22
@@ -147,6 +147,7 @@ var _has_prev_ball_pos: bool = false
 var _oob_reported: bool = false
 var _net_hit_cooldown: float = 0.0
 var _post_hit_cooldown: float = 0.0
+var _match_context: Node = null
 
 func _ready() -> void:
 	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
@@ -176,6 +177,10 @@ func unregister_actor(actor: CharacterBody3D) -> void:
 	if actor == null:
 		return
 	_registered_actors.erase(actor)
+
+
+func set_match_context(ctx: Node) -> void:
+	_match_context = ctx
 
 func set_actor_touch_lockout(actor: Node3D, duration: float) -> void:
 	if actor == null or duration <= 0.0:
@@ -1025,6 +1030,26 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		for actor_body: CharacterBody3D in sorted_actors:
 			if is_actor_touch_locked(actor_body) or is_actor_touch_on_cooldown(actor_body):
 				continue
+			# Teammate no-steal & pass-in-flight protection (opt-in via _match_context in 11v11).
+			if is_instance_valid(_match_context) and _match_context.has_method("get_team_side"):
+				var actor_side: int = int(_match_context.call("get_team_side", actor_body))
+				if actor_side != 0:
+					var pass_recv: Variant = _match_context.get("pass_receiver")
+					var pass_fl_t: float = float(_match_context.get("pass_flight_timer"))
+					var pass_t_side: int = int(_match_context.get("pass_team"))
+					if pass_fl_t > 0.0 and is_instance_valid(pass_recv) and pass_recv is CharacterBody3D and actor_side == pass_t_side and actor_body != pass_recv:
+						var recv_node := pass_recv as CharacterBody3D
+						var rdx: float = pos.x - recv_node.global_position.x
+						var rdz: float = pos.z - recv_node.global_position.z
+						if rdx * rdx + rdz * rdz <= 6.5 * 6.5:
+							continue
+					if is_instance_valid(_last_touch_actor) and _last_touch_actor != actor_body and _last_touch_age <= 0.75:
+						var last_side: int = int(_match_context.call("get_team_side", _last_touch_actor))
+						if last_side == actor_side:
+							var ldx: float = pos.x - _last_touch_actor.global_position.x
+							var ldz: float = pos.z - _last_touch_actor.global_position.z
+							if ldx * ldx + ldz * ldz <= 1.65 * 1.65:
+								continue
 			var player_pos: Vector3 = actor_body.global_position
 			var rel_y: float = pos.y - player_pos.y
 			if rel_y < 0.0 or rel_y > receive_max_height:
@@ -1152,6 +1177,10 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 						pocket_dist = lerpf(carrier_pocket_jog_dist, carrier_pocket_sprint_dist, high_t)
 
 					var pocket_pos := Vector3(player_pos.x, 0.0, player_pos.z) + move_dir * pocket_dist
+					if _actor_is_close_control(actor_body) and actor_body.has_method("get_shield_offset_dir"):
+						var shield_var: Variant = actor_body.call("get_shield_offset_dir")
+						if shield_var is Vector3 and (shield_var as Vector3).length_squared() > 0.01:
+							pocket_pos += (shield_var as Vector3).normalized() * 0.22
 					var to_pocket := pocket_pos - Vector3(pos.x, 0.0, pos.z)
 					var is_sprint_knock: bool = (not _actor_is_close_control(actor_body)) and _actor_is_sprint(actor_body) and player_speed > jog_touch_ref_speed
 					var fwd_err: float = to_pocket.dot(move_dir)

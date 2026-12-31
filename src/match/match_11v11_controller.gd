@@ -111,6 +111,13 @@ var _all_actors: Array[CharacterBody3D] = []
 var _human_slot_index: int = PLAYER_START_SLOT
 var _auto_switch_on_pass: bool = true
 var _human_passed_timer: float = 0.0
+var _pending_receiver_switch_slot: int = -1
+var _pending_receiver_switch_timer: float = 0.0
+var _carrier_switch_cooldown: float = 0.0
+var _overhead_cursor: MeshInstance3D = null
+var _pass_target_ring: MeshInstance3D = null
+var _next_switch_ring: MeshInstance3D = null
+var _next_switch_mat: StandardMaterial3D = null
 var _camera_mode_index: int = 0
 var _time_scale_index: int = 0
 var _is_spawned: bool = false
@@ -160,6 +167,7 @@ func _ready() -> void:
 	_setup_context_and_coordinators()
 	_setup_debug_tools()
 	_setup_audio()
+	_setup_tactical_indicators()
 	_configure_existing_nodes()
 	_connect_signals()
 	if _camera != null and _ball != null and _camera.has_method("set_ball_target"):
@@ -275,7 +283,67 @@ func _physics_process(delta: float) -> void:
 
 	if _human_passed_timer > 0.0:
 		_human_passed_timer = maxf(0.0, _human_passed_timer - delta)
+	if _carrier_switch_cooldown > 0.0:
+		_carrier_switch_cooldown = maxf(0.0, _carrier_switch_cooldown - delta)
 
+	# Instant receiver auto-switch shortly after human releases a targeted pass.
+	if _pending_receiver_switch_slot >= 0:
+		_pending_receiver_switch_timer -= delta
+		if _pending_receiver_switch_timer <= 0.0:
+			var sw_slot: int = _pending_receiver_switch_slot
+			_pending_receiver_switch_slot = -1
+			if _state == MatchState.PLAYING and not is_spectator_mode() and sw_slot != _human_slot_index:
+				_activate_human_on_slot(sw_slot)
+
+	# Always-control-carrier rule when attacking (never watch AI teammate dribble past you).
+	if (
+		_state == MatchState.PLAYING
+		and not is_spectator_mode()
+		and _carrier_switch_cooldown <= 0.0
+		and _pending_receiver_switch_slot < 0
+		and _match_context != null
+		and not _match_context.is_pass_in_flight()
+		and _match_context.possession == MatchContext.TeamPossession.HOME
+		and is_instance_valid(_match_context.carrier)
+		and _match_context.carrier != _player
+		and _match_context.carrier is OpponentController
+	):
+		var c_slot: int = _home_ai_pool.find(_match_context.carrier as OpponentController)
+		if c_slot >= 0 and c_slot != _human_slot_index:
+			_carrier_switch_cooldown = 0.35
+			_activate_human_on_slot(c_slot)
+
+	# Second-man press (Q held off-ball while defending) & manual trigger run (E while attacking).
+	if _home_coordinator != null:
+		if _state == MatchState.PLAYING and not is_spectator_mode() and _match_context != null and _match_context.possession == MatchContext.TeamPossession.AWAY and Input.is_action_pressed("spin_left"):
+			var press_slot: int = _find_closest_home_slot_to_ball(_human_slot_index)
+			_home_coordinator.forced_presser = _home_ai_pool[press_slot] if (press_slot >= 0 and press_slot < _home_ai_pool.size()) else null
+		else:
+			_home_coordinator.forced_presser = null
+		if _state == MatchState.PLAYING and not is_spectator_mode() and _match_context != null and _match_context.possession == MatchContext.TeamPossession.HOME and Input.is_action_just_pressed("spin_right"):
+			var charging: bool = _player != null and _player.has_method("is_charging_kick") and bool(_player.call("is_charging_kick"))
+			if not charging and _player != null and is_instance_valid(_aim_reticle):
+				var aim_d := Vector3(_aim_reticle.global_position.x - _player.global_position.x, 0.0, _aim_reticle.global_position.z - _player.global_position.z)
+				if aim_d.length_squared() > 0.1:
+					aim_d = aim_d.normalized()
+					var best_run: OpponentController = null
+					var best_run_dot: float = 0.35
+					for i: int in range(_home_ai_pool.size()):
+						if i == _human_slot_index:
+							continue
+						var m: OpponentController = _home_ai_pool[i]
+						if not is_instance_valid(m):
+							continue
+						var to_m := Vector3(m.global_position.x - _player.global_position.x, 0.0, m.global_position.z - _player.global_position.z)
+						if to_m.length() > 1.5:
+							var dot_m: float = (to_m.normalized()).dot(aim_d)
+							if dot_m > best_run_dot:
+								best_run_dot = dot_m
+								best_run = m
+					if best_run != null:
+						_home_coordinator.trigger_run(best_run, 2.8)
+
+	_update_tactical_indicators()
 	_update_player_nearest_opponent()
 
 	match _state:
@@ -385,6 +453,100 @@ func _setup_audio() -> void:
 		add_child(_match_audio)
 
 
+func _setup_tactical_indicators() -> void:
+	var scene_root: Node = get_parent()
+	if scene_root == null:
+		return
+	if _overhead_cursor == null:
+		_overhead_cursor = MeshInstance3D.new()
+		_overhead_cursor.name = "OverheadCursor"
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.22
+		cone.bottom_radius = 0.01
+		cone.height = 0.30
+		cone.radial_segments = 4
+		_overhead_cursor.mesh = cone
+		var c_mat := StandardMaterial3D.new()
+		c_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		c_mat.albedo_color = Color(1.0, 0.92, 0.14, 1.0)
+		_overhead_cursor.material_override = c_mat
+		_overhead_cursor.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		scene_root.call_deferred("add_child", _overhead_cursor)
+	if _pass_target_ring == null:
+		_pass_target_ring = MeshInstance3D.new()
+		_pass_target_ring.name = "PassTargetRing"
+		var pt := TorusMesh.new()
+		pt.inner_radius = 0.56
+		pt.outer_radius = 0.68
+		pt.rings = 24
+		pt.ring_segments = 4
+		_pass_target_ring.mesh = pt
+		var p_mat := StandardMaterial3D.new()
+		p_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		p_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		p_mat.albedo_color = Color(0.32, 0.95, 1.0, 0.78)
+		_pass_target_ring.material_override = p_mat
+		_pass_target_ring.scale = Vector3(1.0, 0.12, 1.0)
+		_pass_target_ring.visible = false
+		_pass_target_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		scene_root.call_deferred("add_child", _pass_target_ring)
+	if _next_switch_ring == null:
+		_next_switch_ring = MeshInstance3D.new()
+		_next_switch_ring.name = "NextSwitchRing"
+		var nt := TorusMesh.new()
+		nt.inner_radius = 0.50
+		nt.outer_radius = 0.60
+		nt.rings = 20
+		nt.ring_segments = 4
+		_next_switch_ring.mesh = nt
+		_next_switch_mat = StandardMaterial3D.new()
+		_next_switch_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_next_switch_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_next_switch_mat.albedo_color = Color(1.0, 0.78, 0.22, 0.42)
+		_next_switch_ring.material_override = _next_switch_mat
+		_next_switch_ring.scale = Vector3(1.0, 0.12, 1.0)
+		_next_switch_ring.visible = false
+		_next_switch_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		scene_root.call_deferred("add_child", _next_switch_ring)
+
+
+func _update_tactical_indicators() -> void:
+	if is_instance_valid(_overhead_cursor):
+		var show_cur: bool = (not is_spectator_mode()) and is_instance_valid(_player) and _player.visible
+		_overhead_cursor.visible = show_cur
+		if show_cur:
+			_overhead_cursor.global_position = Vector3(_player.global_position.x, 2.22, _player.global_position.z)
+
+	if is_instance_valid(_pass_target_ring):
+		var target: Node3D = null
+		if not is_spectator_mode() and is_instance_valid(_player) and _player.has_method("get_locked_pass_target"):
+			target = _player.call("get_locked_pass_target") as Node3D
+		if is_instance_valid(target) and target != _player:
+			_pass_target_ring.visible = true
+			_pass_target_ring.global_position = Vector3(target.global_position.x, 0.035, target.global_position.z)
+		else:
+			_pass_target_ring.visible = false
+
+	if is_instance_valid(_next_switch_ring):
+		var show_next: bool = (not is_spectator_mode()) and _match_context != null and _match_context.possession == MatchContext.TeamPossession.AWAY
+		if show_next:
+			var is_pressing: bool = _home_coordinator != null and is_instance_valid(_home_coordinator.forced_presser)
+			var mate: CharacterBody3D = _home_coordinator.forced_presser if is_pressing else null
+			if mate == null:
+				var ns_slot: int = _find_closest_home_slot_to_ball(_human_slot_index)
+				if ns_slot >= 0 and ns_slot < _home_ai_pool.size():
+					mate = _home_ai_pool[ns_slot]
+			if is_instance_valid(mate):
+				_next_switch_ring.visible = true
+				_next_switch_ring.global_position = Vector3(mate.global_position.x, 0.03, mate.global_position.z)
+				if _next_switch_mat != null:
+					_next_switch_mat.albedo_color = Color(1.0, 0.45, 0.12, 0.88) if is_pressing else Color(1.0, 0.82, 0.28, 0.40)
+			else:
+				_next_switch_ring.visible = false
+		else:
+			_next_switch_ring.visible = false
+
+
 func _configure_existing_nodes() -> void:
 	if _east_goal_zone != null:
 		_east_goal_zone.set("goal_line_x", GOAL_LINE_X)
@@ -443,6 +605,8 @@ func _configure_existing_nodes() -> void:
 	if _ball != null:
 		_ball.set("spawn_position", ball_kickoff_pos)
 		_ball.set("out_of_bounds_enabled", true)
+		if _ball.has_method("set_match_context"):
+			_ball.call("set_match_context", _match_context)
 
 
 func _spawn_ai_teams() -> void:
@@ -685,6 +849,8 @@ func _connect_signals() -> void:
 		_player.connect(&"standing_tackle_started", Callable(self, "_on_actor_tackle_started").bind(_player))
 	if _player != null and _player.has_signal(&"foul_committed"):
 		_player.connect(&"foul_committed", Callable(self, "_on_foul_committed"))
+	if _player != null and _player.has_signal(&"pass_targeted"):
+		_player.connect(&"pass_targeted", Callable(self, "_on_human_pass_targeted"))
 	if _home_gk != null and _home_gk.has_signal(&"gk_dive_started"):
 		_home_gk.connect(&"gk_dive_started", Callable(self, "_on_gk_dive_started").bind("HomeGK"))
 	if _away_gk != null and _away_gk.has_signal(&"gk_dive_started"):
@@ -766,6 +932,20 @@ func _set_all_ai_enabled(enabled: bool) -> void:
 		_home_gk.call("set_ai_enabled", enabled)
 	if _away_gk != null and _away_gk.has_method("set_ai_enabled"):
 		_away_gk.call("set_ai_enabled", enabled)
+
+
+func _on_human_pass_targeted(_passer: Node3D, receiver: Node3D, _kick_type: StringName) -> void:
+	if not is_instance_valid(receiver) or not (receiver is CharacterBody3D):
+		return
+	var rec_body := receiver as CharacterBody3D
+	if _match_context != null:
+		_match_context.set_pass_in_flight(rec_body, MatchContext.TeamSide.HOME)
+	if _auto_switch_on_pass and not is_spectator_mode() and receiver is OpponentController:
+		var slot_idx: int = _home_ai_pool.find(receiver as OpponentController)
+		if slot_idx >= 0 and slot_idx != _human_slot_index:
+			_pending_receiver_switch_slot = slot_idx
+			_pending_receiver_switch_timer = 0.09
+			_human_passed_timer = 0.0
 
 
 func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_dir: Vector3, kick_type: StringName, _spin_vec: Vector3) -> void:
@@ -950,8 +1130,16 @@ func _apply_kickoff_formation() -> void:
 	_state = MatchState.KICKOFF_WAIT
 	_kickoff_auto_timer = KICKOFF_AI_DELAY
 	_kickoff_grace_timer = 0.16
+	_pending_receiver_switch_slot = -1
 	_set_all_ai_enabled(false)
 	_clear_offside()
+	if _match_context != null:
+		_match_context.reset_possession_state()
+	if _home_coordinator != null:
+		_home_coordinator.forced_presser = null
+		_home_coordinator.triggered_runner = null
+	if _camera != null and _camera.has_method("set_set_piece_focus"):
+		_camera.call("set_set_piece_focus", false)
 	if _ball != null and _ball.has_method("request_serve"):
 		_ball.call("request_serve", ball_kickoff_pos, Vector3.ZERO, Vector3.ZERO, false)
 	if _home_gk != null and _home_gk.has_method("set_ai_enabled"):
@@ -967,6 +1155,8 @@ func _begin_play_from_restart() -> void:
 	_set_piece_type = SetPieceType.NONE
 	_set_piece_taker = null
 	_set_all_ai_enabled(true)
+	if _camera != null and _camera.has_method("set_set_piece_focus"):
+		_camera.call("set_set_piece_focus", false)
 	if _match_audio != null:
 		_match_audio.play_whistle_short()
 	_show_banner("PLAY!", 0.6)
@@ -999,7 +1189,16 @@ func _start_set_piece(sp_type: SetPieceType, team_side: int, spot: Vector3, bann
 	_set_piece_spot = Vector3(spot.x, 0.0, spot.z)
 	_set_piece_auto_timer = SET_PIECE_AI_DELAY
 	_set_piece_grace_timer = 0.18
+	_pending_receiver_switch_slot = -1
 	_human_passed_timer = 0.0
+	if _match_context != null:
+		_match_context.reset_possession_state()
+	if _camera != null and _camera.has_method("set_set_piece_focus"):
+		if sp_type == SetPieceType.CORNER_KICK or sp_type == SetPieceType.FREE_KICK or sp_type == SetPieceType.PENALTY_KICK:
+			var box_x: float = GOAL_LINE_X - 9.0 if team_side == MatchContext.TeamSide.HOME else -GOAL_LINE_X + 9.0
+			_camera.call("set_set_piece_focus", true, Vector3(box_x, 0.0, 0.0))
+		else:
+			_camera.call("set_set_piece_focus", false)
 	_set_all_ai_enabled(false)
 
 	if _ball != null and _ball.has_method("request_serve"):
