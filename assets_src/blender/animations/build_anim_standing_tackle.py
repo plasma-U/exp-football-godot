@@ -115,7 +115,7 @@ def _audit_standing_tackle(
     peak_r_foot_yaw_deg = 0.0
     hand_quats: Dict[str, List[Quaternion]] = {"L": [], "R": []}
 
-    peak_frame = frame_start + int(round((frame_end - frame_start) * 0.44))
+    peak_frame = frame_start + int(round((frame_end - frame_start) * 0.34))
 
     for f in range(frame_start, frame_end + 1):
         scene.frame_set(f)
@@ -157,7 +157,7 @@ def _audit_standing_tackle(
     assert min_boot_z >= -0.015, f"{action_name}: boot sole clipped below -0.015 m ({min_boot_z:.4f})"
     assert min_knee_flex >= -0.02, f"{action_name}: knee hyperextended ({min_knee_flex:.4f})"
     assert r_foot_sweep >= 0.45, f"{action_name}: rFootSweep {r_foot_sweep:.3f}m < 0.45m"
-    assert hips_drop >= 0.08, f"{action_name}: hipsDrop {hips_drop:.3f}m < 0.08m"
+    assert hips_drop >= 0.16, f"{action_name}: hipsDrop {hips_drop:.3f}m < 0.16m"
     assert hand_l_p2p > 5.0 and hand_r_p2p > 5.0, (
         f"{action_name}: hands too static (L={hand_l_p2p:.2f}deg, R={hand_r_p2p:.2f}deg; need > 5.0)"
     )
@@ -183,47 +183,47 @@ def _audit_standing_tackle(
 
 def main() -> None:
     # Piecewise smoothstep curves across normalized time t in [0.0, 1.0]:
-    #   0.00 -> 0.18: Coil / Drop (hips drop low, plant leg .L bends deeply, .R loads)
-    #   0.30 -> 0.56: Lunge / Block Extension Peak (.R thrusts forward low with medial block)
-    #   0.56 -> 1.00: Retract / Recovery back to athletic ready stance
+    #   0.00 -> 0.18: Fast drop & drive into deep committed football lunge
+    #   0.18 -> 0.64: Low lunge peak held ~0.07 s longer so tackle_miss T12 reads as committed lunge
+    #   0.64 -> 1.00: Retract / Recovery back to athletic ready stance
     curves: Dict[str, Sequence[Tuple[float, float]]] = {
-        "hips_z": [(0.00, -0.030), (0.18, -0.140), (0.34, -0.142), (0.56, -0.130), (1.00, -0.030)],
-        "hips_rx": [(0.00, 4.0), (0.18, 6.0), (0.34, 8.0), (0.56, 7.0), (1.00, 4.0)],
-        "hips_roll": [(0.00, 0.0), (0.18, 3.0), (0.36, -3.5), (0.56, -2.5), (1.00, 0.0)],
+        "hips_z": [(0.00, -0.030), (0.12, -0.200), (0.18, -0.215), (0.64, -0.205), (0.82, -0.105), (1.00, -0.030)],
+        "hips_rx": [(0.00, 4.0), (0.12, 10.5), (0.18, 12.0), (0.64, 11.5), (1.00, 4.0)],
+        "hips_roll": [(0.00, 0.0), (0.12, 2.5), (0.24, -5.0), (0.64, -4.0), (1.00, 0.0)],
         # +Z yaw turns R hip forward (-Y), L hip back (+Y).
-        "hips_yaw": [(0.00, 0.0), (0.18, -12.0), (0.36, 16.0), (0.56, 14.0), (1.00, 0.0)],
-        "spine_rx": [(0.00, 3.0), (0.18, 5.0), (0.34, 7.0), (0.56, 6.0), (1.00, 3.0)],
-        "spine_ry": [(0.00, 0.0), (0.36, -1.5), (0.56, -1.0), (1.00, 0.0)],
-        "spine_rz": [(0.00, 0.0), (0.18, 6.0), (0.36, -9.0), (0.56, -8.0), (1.00, 0.0)],
-        "chest_rx": [(0.00, 2.5), (0.18, 5.0), (0.34, 6.5), (0.56, 5.5), (1.00, 2.5)],
-        "chest_ry": [(0.00, 0.0), (0.36, -1.5), (0.56, -1.0), (1.00, 0.0)],
-        "chest_rz": [(0.00, 0.0), (0.18, 7.0), (0.36, -11.0), (0.56, -9.5), (1.00, 0.0)],
-        "neck_rx": [(0.00, -2.5), (0.18, -4.5), (0.36, -6.5), (1.00, -2.5)],
-        "head_rx": [(0.00, -2.0), (0.18, -4.0), (0.36, -6.0), (1.00, -2.0)],
-        # Athletic counterbalance arms: .L opens wide/back during R lunge, .R counter-balances forward.
-        "sh_l_rx": [(0.00, 0.0), (0.18, -2.0), (0.36, 3.0), (0.56, 2.5), (1.00, 0.0)],
-        "ua_l_rx": [(0.00, -5.0), (0.18, -22.0), (0.36, 26.0), (0.56, 22.0), (1.00, -5.0)],
-        # Positive UpperArm.L ry tucks inward from 30 deg A-pose; slightly less tucked during wide peak balance.
-        "ua_l_ry": [(0.00, 18.0), (0.18, 20.0), (0.36, 12.0), (0.56, 14.0), (1.00, 18.0)],
-        "la_l_rx": [(0.00, -26.0), (0.18, -44.0), (0.36, -32.0), (0.56, -38.0), (1.00, -26.0)],
-        "sh_r_rx": [(0.00, 0.0), (0.18, 2.0), (0.36, -2.5), (0.56, -2.0), (1.00, 0.0)],
-        "ua_r_rx": [(0.00, -5.0), (0.18, 16.0), (0.36, -24.0), (0.56, -20.0), (1.00, -5.0)],
-        # Negative UpperArm.R ry tucks inward from 30 deg A-pose.
-        "ua_r_ry": [(0.00, -18.0), (0.18, -22.0), (0.36, -15.0), (0.56, -16.0), (1.00, -18.0)],
-        "la_r_rx": [(0.00, -26.0), (0.18, -36.0), (0.36, -48.0), (0.56, -42.0), (1.00, -26.0)],
-        # Plant leg (.L) flexes deeply to anchor the low lunge.
-        "l_hip_rx": [(0.00, -8.0), (0.18, -24.0), (0.34, -26.0), (0.56, -24.0), (1.00, -8.0)],
-        "l_knee_rx": [(0.00, 16.0), (0.18, 52.0), (0.34, 54.0), (0.56, 50.0), (1.00, 16.0)],
-        # Tackling leg (.R): coils briefly, then thrusts forward and low with sturdy medial block.
-        "r_hip_rx": [(0.00, -6.0), (0.18, 12.0), (0.34, -56.0), (0.56, -53.0), (1.00, -6.0)],
-        "r_hip_ry": [(0.00, -1.5), (0.18, -3.0), (0.34, -6.0), (0.56, -5.0), (1.00, -1.5)],
-        "r_hip_rz": [(0.00, -2.0), (0.18, -14.0), (0.34, -28.0), (0.56, -26.0), (1.00, -2.0)],
-        "r_knee_rx": [(0.00, 14.0), (0.18, 46.0), (0.34, 24.0), (0.56, 26.0), (1.00, 14.0)],
-        "r_foot_rx": [(0.00, -8.0), (0.18, -6.0), (0.34, -10.0), (0.56, -9.0), (1.00, -8.0)],
-        "r_foot_ry": [(0.00, 0.0), (0.34, 6.0), (0.56, 5.0), (1.00, 0.0)],
+        "hips_yaw": [(0.00, 0.0), (0.12, -10.0), (0.22, 22.0), (0.64, 20.0), (1.00, 0.0)],
+        "spine_rx": [(0.00, 3.0), (0.12, 9.5), (0.18, 11.0), (0.64, 10.5), (1.00, 3.0)],
+        "spine_ry": [(0.00, 0.0), (0.24, -2.5), (0.64, -2.0), (1.00, 0.0)],
+        "spine_rz": [(0.00, 0.0), (0.12, 5.5), (0.24, -12.0), (0.64, -10.5), (1.00, 0.0)],
+        "chest_rx": [(0.00, 2.5), (0.12, 9.5), (0.18, 11.0), (0.64, 10.0), (1.00, 2.5)],
+        "chest_ry": [(0.00, 0.0), (0.24, -2.5), (0.64, -2.0), (1.00, 0.0)],
+        "chest_rz": [(0.00, 0.0), (0.12, 6.5), (0.24, -14.0), (0.64, -12.0), (1.00, 0.0)],
+        "neck_rx": [(0.00, -2.5), (0.12, -9.0), (0.24, -11.5), (0.64, -10.5), (1.00, -2.5)],
+        "head_rx": [(0.00, -2.0), (0.12, -8.5), (0.24, -11.0), (0.64, -10.0), (1.00, -2.0)],
+        # Athletic counterbalance arms: .L spreads wide/back during R lunge, .R drives forward-out.
+        "sh_l_rx": [(0.00, 0.0), (0.12, -3.0), (0.24, 4.0), (0.64, 3.5), (1.00, 0.0)],
+        "ua_l_rx": [(0.00, -5.0), (0.12, -22.0), (0.24, 34.0), (0.64, 30.0), (1.00, -5.0)],
+        # Positive UpperArm.L ry tucks inward from 30 deg A-pose; smaller value flares wider for balance.
+        "ua_l_ry": [(0.00, 18.0), (0.12, 12.0), (0.24, 6.0), (0.64, 8.0), (1.00, 18.0)],
+        "la_l_rx": [(0.00, -26.0), (0.12, -40.0), (0.24, -30.0), (0.64, -34.0), (1.00, -26.0)],
+        "sh_r_rx": [(0.00, 0.0), (0.12, 2.5), (0.24, -3.5), (0.64, -3.0), (1.00, 0.0)],
+        "ua_r_rx": [(0.00, -5.0), (0.12, 14.0), (0.24, -32.0), (0.64, -28.0), (1.00, -5.0)],
+        # Negative UpperArm.R ry tucks inward from 30 deg A-pose; smaller magnitude spreads wider.
+        "ua_r_ry": [(0.00, -18.0), (0.12, -12.0), (0.24, -8.0), (0.64, -10.0), (1.00, -18.0)],
+        "la_r_rx": [(0.00, -26.0), (0.12, -34.0), (0.24, -48.0), (0.64, -44.0), (1.00, -26.0)],
+        # Plant leg (.L) bends deeply to anchor the low lunge (~0.18-0.20 m true hip drop).
+        "l_hip_rx": [(0.00, -8.0), (0.12, -44.0), (0.18, -50.0), (0.64, -48.0), (0.82, -22.0), (1.00, -8.0)],
+        "l_knee_rx": [(0.00, 16.0), (0.12, 76.0), (0.18, 84.0), (0.64, 80.0), (0.82, 40.0), (1.00, 16.0)],
+        # Tackling leg (.R): fast coil, deep forward lunge reach with crisp medial block foot yaw.
+        "r_hip_rx": [(0.00, -6.0), (0.10, 8.0), (0.18, -74.0), (0.64, -70.0), (0.82, -32.0), (1.00, -6.0)],
+        "r_hip_ry": [(0.00, -1.5), (0.10, -3.5), (0.18, -7.5), (0.64, -6.5), (1.00, -1.5)],
+        "r_hip_rz": [(0.00, -2.0), (0.10, -14.0), (0.18, -32.0), (0.64, -30.0), (1.00, -2.0)],
+        "r_knee_rx": [(0.00, 14.0), (0.10, 42.0), (0.18, 22.0), (0.64, 24.0), (0.82, 22.0), (1.00, 14.0)],
+        "r_foot_rx": [(0.00, -8.0), (0.10, -6.0), (0.18, -10.0), (0.64, -9.0), (1.00, -8.0)],
+        "r_foot_ry": [(0.00, 0.0), (0.18, 8.0), (0.64, 7.0), (1.00, 0.0)],
         # Negative Z externally rotates right (.R) foot to present medial/instep block.
-        "r_foot_rz": [(0.00, 0.0), (0.18, -10.0), (0.34, -22.0), (0.56, -20.0), (1.00, 0.0)],
-        "r_toe_rx": [(0.00, 0.0), (0.34, -6.0), (0.56, -5.0), (1.00, 0.0)],
+        "r_foot_rz": [(0.00, 0.0), (0.10, -14.0), (0.18, -28.0), (0.64, -26.0), (1.00, 0.0)],
+        "r_toe_rx": [(0.00, 0.0), (0.18, -7.0), (0.64, -6.0), (1.00, 0.0)],
     }
 
     arm_obj, action, boots_obj = prepare_armature_only_scene(

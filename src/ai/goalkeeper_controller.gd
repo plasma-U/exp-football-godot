@@ -4,6 +4,9 @@ class_name GoalkeeperController
 signal gk_dive_started(side: StringName, is_high: bool, target_world_pos: Vector3)
 signal gk_catch_started()
 signal gk_distribute_started(dist_type: StringName)
+signal gk_recover_started()
+signal gk_smother_started()
+signal gk_punch_started(side: StringName, target_world_pos: Vector3)
 
 enum GKState {
 	SET_POSITION,
@@ -512,7 +515,9 @@ func _physics_process(delta: float) -> void:
 		_current_band = &"rush"
 		var updated_dist: float = Vector2(ball_pos.x - global_position.x, ball_pos.z - global_position.z).length()
 		if updated_dist <= glove_reach_radius and ball_pos.y <= standing_catch_max_y:
-			_attempt_catch()
+			var is_low_roll: bool = ball_pos.y <= 0.55
+			if _attempt_catch() and is_low_roll:
+				gk_smother_started.emit()
 		return
 
 	# 3. Narrow angle when attacker approaches inside danger zone
@@ -650,6 +655,7 @@ func _process_dive(is_high: bool, delta: float) -> void:
 		_state_timer = 0.0
 		_state_duration = getup_recovery_duration
 		_current_band = &"recover"
+		gk_recover_started.emit()
 
 
 func _try_glove_save(save_check_y: float, is_high_dive: bool) -> bool:
@@ -692,6 +698,13 @@ func _try_glove_save(save_check_y: float, is_high_dive: bool) -> bool:
 		var deflect_spin := Vector3(0.0, lateral_sign * 4.5, side_f * 3.0)
 		if _ball.has_method("request_gk_parry"):
 			_ball.call("request_gk_parry", self, deflect_vel, deflect_spin)
+		if ball_pos.y >= 1.75:
+			var def_x: float = side_f * goal_line_x
+			var depth_from_line: float = (def_x - ball_pos.x) * side_f
+			if depth_from_line >= 0.0 and depth_from_line <= penalty_box_depth and absf(ball_pos.z) <= penalty_box_half_z:
+				var left_dir: Vector3 = Vector3.UP.cross(get_facing_direction()).normalized()
+				var punch_side: StringName = &"L" if (Vector3(0.0, 0.0, ball_pos.z - global_position.z).dot(left_dir) >= 0.0) else &"R"
+				gk_punch_started.emit(punch_side, ball_pos)
 		_save_resolved = true
 		return true
 

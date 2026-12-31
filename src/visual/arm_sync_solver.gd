@@ -49,6 +49,7 @@ const TOTAL_PITCH_CLAMP_RAD: float = 0.55850536   # +/-32 deg
 const TOTAL_ABD_CLAMP_RAD: float = 0.61086524     # +/-35 deg
 const TOTAL_ELBOW_CLAMP_RAD: float = 0.43633231   # +/-25 deg
 const TOTAL_HAND_CLAMP_RAD: float = 0.31415927    # +/-18 deg
+const MAX_ARM_ELEV_RAD: float = -0.08726646       # -5 deg (never push arm overhead above shoulder level)
 
 var _bone_cache_skel: Skeleton3D = null
 var _idx_hips: int = -1
@@ -327,6 +328,10 @@ func apply_sync(skeleton: Skeleton3D, params: Dictionary, instant: bool = false)
 	var total_sh_r: float = clampf(_ik_sh_r, -0.20, 0.20)
 	var total_chest_yaw: float = clampf(_ik_chest_yaw, -IK_CHEST_YAW_MAX_RAD, IK_CHEST_YAW_MAX_RAD)
 
+	# Prevent high-lift abduction from stacking onto an already-raised arm (e.g. SideVolley) and spiking overhead.
+	total_abd_l = _clamp_abduction_below_shoulder(skeleton, _idx_ua_l, _idx_la_l, total_abd_l)
+	total_abd_r = _clamp_abduction_below_shoulder(skeleton, _idx_ua_r, _idx_la_r, total_abd_r)
+
 	_last_abd_l = total_abd_l
 	_last_abd_r = total_abd_r
 	_last_pitch_l = total_pitch_l
@@ -375,6 +380,17 @@ func _ensure_bone_indices(skeleton: Skeleton3D) -> void:
 	_idx_la_r = skeleton.find_bone("LowerArm.R")
 	_idx_ha_l = skeleton.find_bone("Hand.L")
 	_idx_ha_r = skeleton.find_bone("Hand.R")
+
+
+func _clamp_abduction_below_shoulder(skeleton: Skeleton3D, ua_idx: int, la_idx: int, abd_rad: float) -> float:
+	if abd_rad <= 0.0 or ua_idx < 0 or la_idx < 0:
+		return abd_rad
+	var arm_vec: Vector3 = skeleton.get_bone_global_pose(la_idx).origin - skeleton.get_bone_global_pose(ua_idx).origin
+	if not _is_finite_v3(arm_vec) or arm_vec.length_squared() < 1e-6:
+		return abd_rad
+	var cur_elev_rad: float = asin(clampf(arm_vec.normalized().y, -1.0, 1.0))
+	var max_extra_abd: float = maxf(0.0, MAX_ARM_ELEV_RAD - cur_elev_rad)
+	return minf(abd_rad, max_extra_abd)
 
 
 func _apply_additive_global_rot(skeleton: Skeleton3D, bone_idx: int, q_delta: Quaternion) -> void:

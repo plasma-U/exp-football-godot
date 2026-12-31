@@ -38,6 +38,7 @@ from export_anim_glb import (  # noqa: E402
     save_anim_blend_and_export,
     set_bone_world_delta_location,
     set_bone_world_rot,
+    smooth_action_curves,
 )
 
 GK_MODULAR_BLEND = BLENDER_DIR / "goalkeeper_modular.blend"

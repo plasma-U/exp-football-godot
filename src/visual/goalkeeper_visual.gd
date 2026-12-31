@@ -32,6 +32,9 @@ const ACTION_DIVE_HIGH: StringName = &"GK_DiveHigh"
 const ACTION_CATCH_STAND: StringName = &"GK_CatchStand"
 const ACTION_THROW_PASS: StringName = &"GK_ThrowPass"
 const ACTION_DROP_KICK: StringName = &"GK_DropKick"
+const ACTION_PUNCH_CLEAR: StringName = &"GK_PunchClear"
+const ACTION_RECOVER_GETUP: StringName = &"GK_RecoverGetup"
+const ACTION_SMOTHER_LOW: StringName = &"GK_SmotherLow"
 
 const LOCOMOTION_CLIP_PATHS: Dictionary = {
 	"GK_ReadyIdle": "res://assets/characters/goalkeeper/animations/gk_ready_idle.glb",
@@ -47,6 +50,9 @@ const ACTION_CLIP_PATHS: Dictionary = {
 	"GK_CatchStand": "res://assets/characters/goalkeeper/animations/gk_catch_stand.glb",
 	"GK_ThrowPass": "res://assets/characters/goalkeeper/animations/gk_throw_pass.glb",
 	"GK_DropKick": "res://assets/characters/goalkeeper/animations/gk_drop_kick.glb",
+	"GK_PunchClear": "res://assets/characters/goalkeeper/animations/gk_punch_clear.glb",
+	"GK_RecoverGetup": "res://assets/characters/goalkeeper/animations/gk_recover_getup.glb",
+	"GK_SmotherLow": "res://assets/characters/goalkeeper/animations/gk_smother_low.glb",
 }
 
 const MIRRORED_ACTION_NAMES: Array[StringName] = [
@@ -54,6 +60,7 @@ const MIRRORED_ACTION_NAMES: Array[StringName] = [
 	ACTION_DIVE_HIGH,
 	ACTION_THROW_PASS,
 	ACTION_DROP_KICK,
+	ACTION_PUNCH_CLEAR,
 ]
 
 const ONESHOT_INPUT_ORDER: Array[StringName] = [
@@ -66,6 +73,10 @@ const ONESHOT_INPUT_ORDER: Array[StringName] = [
 	&"GK_ThrowPass_L",
 	&"GK_DropKick",
 	&"GK_DropKick_L",
+	&"GK_PunchClear",
+	&"GK_PunchClear_L",
+	&"GK_RecoverGetup",
+	&"GK_SmotherLow",
 ]
 
 const SM_STATES: Array[StringName] = [
@@ -84,13 +95,14 @@ const ACTION_FADE_IN: float = 0.04
 const ACTION_FADE_OUT: float = 0.08
 const TIME_SCALE_MIN: float = 0.60
 const TIME_SCALE_MAX: float = 1.45
+const TIME_SCALE_SMOOTH_RATE: float = 14.0
 
 const NOMINAL_SHUFFLE_SPEED: float = 2.8
 const NOMINAL_JOG_SPEED: float = 5.0
 const NOMINAL_SPRINT_SPEED: float = 7.4
 const MIN_MOVE_SPEED: float = 0.20
 const RUSH_JOG_THRESHOLD: float = 2.4
-const RUSH_SPRINT_THRESHOLD: float = 5.4
+const RUSH_SPRINT_THRESHOLD: float = 5.8
 
 const REACH_MAX_DIVE_RAD: float = 0.34906585 # 20 deg
 const REACH_MAX_CATCH_RAD: float = 0.22689280 # 13 deg
@@ -101,6 +113,10 @@ const BALL_HOLD_FORWARD_NUDGE: float = 0.11
 const BALL_HOLD_FALLBACK_FORWARD: float = 0.42
 const BALL_HOLD_FALLBACK_HEIGHT: float = 1.15
 const DEFAULT_BALL_RADIUS: float = 0.20
+const SOLE_FOOT_OFFSET_Y: float = 0.086
+const SOLE_TOE_OFFSET_Y: float = 0.025
+const SOLE_GUARD_TRIGGER_Y: float = -0.010
+const SOLE_GUARD_MAX_LIFT: float = 0.500
 
 const SM_PLAYBACK_PARAM: StringName = &"parameters/StateMachine/playback"
 const TIME_SCALE_PARAM: StringName = &"parameters/TimeScale/scale"
@@ -132,6 +148,11 @@ var _upper_arm_l_idx: int = -1
 var _upper_arm_r_idx: int = -1
 var _lower_arm_l_idx: int = -1
 var _lower_arm_r_idx: int = -1
+var _hips_bone_idx: int = -1
+var _foot_l_idx: int = -1
+var _foot_r_idx: int = -1
+var _toe_l_idx: int = -1
+var _toe_r_idx: int = -1
 
 var _bound_actor: Node = null
 var _bound_ball: Node = null
@@ -142,6 +163,8 @@ var _last_time_scale: float = 1.0
 var _active_action_name: StringName = &""
 var _active_action_foot: StringName = &""
 var _action_fire_pending: bool = false
+var _last_dive_action: StringName = &""
+var _suppress_recover: bool = false
 
 var _hand_reach_active: bool = false
 var _hand_reach_elapsed: float = 0.0
@@ -153,6 +176,8 @@ var _hand_reach_max_rad: float = REACH_MAX_DIVE_RAD
 var _hand_reach_weight: float = 0.0
 var _save_target_world: Vector3 = Vector3.ZERO
 var _has_save_target: bool = false
+var _pose_smoother := PoseSmoother.new()
+var _last_frame_delta: float = 0.0
 
 
 func _ready() -> void:
@@ -179,6 +204,7 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	if not _anim_initialized:
 		return
+	_last_frame_delta = maxf(0.0, delta)
 	_sync_action_state()
 	_advance_hand_reach(delta)
 	var parent_node := get_parent() as Node3D
@@ -223,6 +249,11 @@ func _ensure_cached() -> void:
 		_upper_arm_r_idx = _skeleton.find_bone("UpperArm.R")
 		_lower_arm_l_idx = _skeleton.find_bone("LowerArm.L")
 		_lower_arm_r_idx = _skeleton.find_bone("LowerArm.R")
+		_hips_bone_idx = _skeleton.find_bone("Hips")
+		_foot_l_idx = _skeleton.find_bone("Foot.L")
+		_foot_r_idx = _skeleton.find_bone("Foot.R")
+		_toe_l_idx = _skeleton.find_bone("Toe.L")
+		_toe_r_idx = _skeleton.find_bone("Toe.R")
 	_parts.clear()
 	for part_name in EXPECTED_PARTS:
 		var found := model_root.find_child(part_name, true, false) as MeshInstance3D
@@ -289,8 +320,8 @@ func _ensure_animation_setup() -> void:
 	_anim_tree.anim_player = NodePath("")
 	_anim_tree.anim_player = _anim_tree.get_path_to(_anim_player)
 	_anim_tree.active = true
-	if not _anim_tree.mixer_applied.is_connected(_apply_gk_hand_reach):
-		_anim_tree.mixer_applied.connect(_apply_gk_hand_reach)
+	if not _anim_tree.mixer_applied.is_connected(_on_mixer_applied):
+		_anim_tree.mixer_applied.connect(_on_mixer_applied)
 
 	_sm_playback = _anim_tree.get(SM_PLAYBACK_PARAM) as AnimationNodeStateMachinePlayback
 	if _sm_playback != null:
@@ -305,6 +336,8 @@ func _ensure_animation_setup() -> void:
 	_active_action_name = &""
 	_active_action_foot = &""
 	_action_fire_pending = false
+	_last_dive_action = &""
+	_suppress_recover = false
 	_anim_initialized = true
 
 
@@ -409,8 +442,18 @@ func _load_and_remap_clip(
 		for ki in src_anim.track_get_key_count(ti):
 			dst.track_insert_key(ni, src_anim.track_get_key_time(ti, ki), src_anim.track_get_key_value(ti, ki))
 
+	_apply_cubic_interpolation(dst)
 	inst.free()
 	return dst
+
+
+func _apply_cubic_interpolation(anim: Animation) -> void:
+	if anim == null:
+		return
+	for ti in anim.get_track_count():
+		var ttype: Animation.TrackType = anim.track_get_type(ti)
+		if ttype == Animation.TYPE_ROTATION_3D or ttype == Animation.TYPE_POSITION_3D:
+			anim.track_set_interpolation_type(ti, Animation.INTERPOLATION_CUBIC)
 
 
 func _mirror_bone_name(bone_name: String) -> String:
@@ -567,6 +610,7 @@ func _create_mirrored_clip(src_anim: Animation, skel_rel: String) -> Animation:
 			if dst_scale_tracks.has(b):
 				dst.scale_track_insert_key(int(dst_scale_tracks[b]), t, src_anim.scale_track_interpolate(int(scale_tracks[sb]), t))
 
+	_apply_cubic_interpolation(dst)
 	return dst
 
 
@@ -609,6 +653,12 @@ func _bind_parent_actor() -> void:
 		_bound_actor.connect(&"gk_catch_started", _on_gk_catch_started)
 	if _bound_actor.has_signal(&"gk_distribute_started") and not _bound_actor.is_connected(&"gk_distribute_started", _on_gk_distribute_started):
 		_bound_actor.connect(&"gk_distribute_started", _on_gk_distribute_started)
+	if _bound_actor.has_signal(&"gk_recover_started") and not _bound_actor.is_connected(&"gk_recover_started", _on_gk_recover_started):
+		_bound_actor.connect(&"gk_recover_started", _on_gk_recover_started)
+	if _bound_actor.has_signal(&"gk_smother_started") and not _bound_actor.is_connected(&"gk_smother_started", _on_gk_smother_started):
+		_bound_actor.connect(&"gk_smother_started", _on_gk_smother_started)
+	if _bound_actor.has_signal(&"gk_punch_started") and not _bound_actor.is_connected(&"gk_punch_started", _on_gk_punch_started):
+		_bound_actor.connect(&"gk_punch_started", _on_gk_punch_started)
 
 
 func _disconnect_parent_actor() -> void:
@@ -619,6 +669,12 @@ func _disconnect_parent_actor() -> void:
 			_bound_actor.disconnect(&"gk_catch_started", _on_gk_catch_started)
 		if _bound_actor.has_signal(&"gk_distribute_started") and _bound_actor.is_connected(&"gk_distribute_started", _on_gk_distribute_started):
 			_bound_actor.disconnect(&"gk_distribute_started", _on_gk_distribute_started)
+		if _bound_actor.has_signal(&"gk_recover_started") and _bound_actor.is_connected(&"gk_recover_started", _on_gk_recover_started):
+			_bound_actor.disconnect(&"gk_recover_started", _on_gk_recover_started)
+		if _bound_actor.has_signal(&"gk_smother_started") and _bound_actor.is_connected(&"gk_smother_started", _on_gk_smother_started):
+			_bound_actor.disconnect(&"gk_smother_started", _on_gk_smother_started)
+		if _bound_actor.has_signal(&"gk_punch_started") and _bound_actor.is_connected(&"gk_punch_started", _on_gk_punch_started):
+			_bound_actor.disconnect(&"gk_punch_started", _on_gk_punch_started)
 	_bound_actor = null
 
 
@@ -676,6 +732,20 @@ func _on_gk_catch_started() -> void:
 
 func _on_gk_distribute_started(dist_type: StringName) -> void:
 	trigger_distribute(dist_type)
+
+
+func _on_gk_recover_started() -> void:
+	if _suppress_recover:
+		return
+	trigger_recover()
+
+
+func _on_gk_smother_started() -> void:
+	trigger_smother()
+
+
+func _on_gk_punch_started(side: StringName, target_world_pos: Vector3 = Vector3.ZERO) -> void:
+	trigger_punch(side, target_world_pos)
 
 
 func _on_gk_ball_caught(keeper: Node3D, contact_world_pos: Vector3) -> void:
@@ -747,6 +817,48 @@ func _advance_hand_reach(delta: float) -> void:
 		_hand_reach_weight = _hand_reach_peak * (1.0 - smooth)
 
 
+func _on_mixer_applied() -> void:
+	if _skeleton != null:
+		var smooth_dt: float = _last_frame_delta if _last_frame_delta > 0.0 else get_process_delta_time()
+		var is_impact: bool = _hand_reach_active or _active_action_name != &""
+		_pose_smoother.smooth_skeleton(_skeleton, smooth_dt, is_impact, _hips_bone_idx)
+	_apply_gk_hand_reach()
+	_apply_sole_floor_guard()
+
+
+func _apply_sole_floor_guard() -> void:
+	if _skeleton == null or _hips_bone_idx < 0:
+		return
+	# Skip lifting during low/high dives where horizontal ground contact is intentional.
+	# Always guard GK_RecoverGetup so mid-blend dive-to-getup transitions stay above turf.
+	if _active_action_name != ACTION_RECOVER_GETUP and (_active_action_name == ACTION_DIVE_LOW or _active_action_name == ACTION_DIVE_HIGH):
+		return
+	if _foot_l_idx < 0 or _foot_r_idx < 0 or _toe_l_idx < 0 or _toe_r_idx < 0:
+		return
+	var skel_xf: Transform3D = _skeleton.global_transform
+	var fl_y: float = (skel_xf * _skeleton.get_bone_global_pose(_foot_l_idx).origin).y - SOLE_FOOT_OFFSET_Y
+	var fr_y: float = (skel_xf * _skeleton.get_bone_global_pose(_foot_r_idx).origin).y - SOLE_FOOT_OFFSET_Y
+	var tl_y: float = (skel_xf * _skeleton.get_bone_global_pose(_toe_l_idx).origin).y - SOLE_TOE_OFFSET_Y
+	var tr_y: float = (skel_xf * _skeleton.get_bone_global_pose(_toe_r_idx).origin).y - SOLE_TOE_OFFSET_Y
+	if not is_finite(fl_y) or not is_finite(fr_y) or not is_finite(tl_y) or not is_finite(tr_y):
+		return
+	var min_sole_y: float = minf(minf(fl_y, fr_y), minf(tl_y, tr_y))
+	if min_sole_y >= SOLE_GUARD_TRIGGER_Y:
+		return
+	var lift_world_y: float = clampf(-min_sole_y, 0.0, SOLE_GUARD_MAX_LIFT)
+	var skel_lift: Vector3 = skel_xf.basis.inverse() * Vector3(0.0, lift_world_y, 0.0)
+	var parent_idx: int = _skeleton.get_bone_parent(_hips_bone_idx)
+	var local_lift: Vector3 = skel_lift
+	if parent_idx >= 0:
+		local_lift = _skeleton.get_bone_global_pose(parent_idx).basis.inverse() * skel_lift
+	if not _is_finite_v3(local_lift):
+		return
+	var cur_hips_pos: Vector3 = _skeleton.get_bone_pose_position(_hips_bone_idx)
+	if not _is_finite_v3(cur_hips_pos):
+		return
+	_skeleton.set_bone_pose_position(_hips_bone_idx, cur_hips_pos + local_lift)
+
+
 func _apply_gk_hand_reach() -> void:
 	if _skeleton == null or not _hand_reach_active or not _has_save_target or _hand_reach_weight <= 0.0001:
 		return
@@ -807,6 +919,17 @@ func _fire_gk_action(base_action: StringName, side: StringName = SIDE_RIGHT, tim
 	_active_action_name = base_action
 	_active_action_foot = resolved_side if MIRRORED_ACTION_NAMES.has(base_action) else &""
 	_action_fire_pending = true
+	if base_action == ACTION_DIVE_LOW or base_action == ACTION_DIVE_HIGH:
+		_last_dive_action = base_action
+		_suppress_recover = false
+	elif base_action == ACTION_PUNCH_CLEAR or base_action == ACTION_CATCH_STAND:
+		_last_dive_action = &""
+		_suppress_recover = true
+	elif base_action == ACTION_RECOVER_GETUP:
+		_last_dive_action = &""
+		_suppress_recover = false
+	elif base_action == ACTION_SMOTHER_LOW:
+		_suppress_recover = false
 	_anim_tree.set(ACTION_TRANS_REQ_PARAM, clip_req)
 	_anim_tree.set(ACTION_SCALE_PARAM, clampf(time_scale, 0.25, 3.0))
 	_anim_tree.set(ACTION_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
@@ -833,6 +956,20 @@ func trigger_distribute(dist_type: StringName, side: StringName = &"R") -> void:
 	_fire_gk_action(action, side, 1.0)
 
 
+func trigger_punch(side: StringName = SIDE_RIGHT, target_world_pos: Vector3 = Vector3.ZERO) -> void:
+	_fire_gk_action(ACTION_PUNCH_CLEAR, side, 1.0)
+	if _is_finite_v3(target_world_pos) and target_world_pos.length_squared() > 0.0001:
+		_start_hand_reach(target_world_pos, 0.05, 0.14, 0.18, REACH_PEAK_DIVE, REACH_MAX_DIVE_RAD)
+
+
+func trigger_recover() -> void:
+	_fire_gk_action(ACTION_RECOVER_GETUP, SIDE_RIGHT, 1.0)
+
+
+func trigger_smother() -> void:
+	_fire_gk_action(ACTION_SMOTHER_LOW, SIDE_RIGHT, 1.0)
+
+
 func _sync_action_state() -> void:
 	if not _anim_initialized or _anim_tree == null:
 		return
@@ -848,11 +985,13 @@ func update_locomotion(
 	horizontal_velocity: Vector3,
 	gk_state_name: StringName,
 	facing_forward: Vector3,
-	_delta: float,
+	delta: float,
 ) -> void:
 	_ensure_animation_setup()
 	if not _anim_initialized or _anim_tree == null or _sm_playback == null:
 		return
+	if delta > 0.0:
+		_last_frame_delta = delta
 
 	var parent_node := get_parent()
 	var holding: bool = false
@@ -872,7 +1011,7 @@ func update_locomotion(
 	if holding:
 		target_state = STATE_HOLD_IDLE
 		rate = 1.0
-	elif speed >= RUSH_SPRINT_THRESHOLD:
+	elif speed >= RUSH_SPRINT_THRESHOLD and state_str != "SET_POSITION" and state_str != "NARROW_ANGLE":
 		target_state = STATE_SPRINT
 		rate = clampf(speed / NOMINAL_SPRINT_SPEED, TIME_SCALE_MIN, TIME_SCALE_MAX)
 	elif speed >= RUSH_JOG_THRESHOLD and state_str != "SET_POSITION" and state_str != "NARROW_ANGLE":
@@ -888,11 +1027,15 @@ func update_locomotion(
 			target_state = STATE_JOG
 			rate = clampf(speed / NOMINAL_JOG_SPEED, TIME_SCALE_MIN, TIME_SCALE_MAX)
 
-	_last_time_scale = rate
+	if delta > 0.0:
+		var ts_w: float = 1.0 - exp(-TIME_SCALE_SMOOTH_RATE * delta)
+		_last_time_scale = lerpf(_last_time_scale, rate, ts_w)
+	else:
+		_last_time_scale = rate
 	if _current_state != target_state:
 		_current_state = target_state
 		_sm_playback.travel(target_state)
-	_anim_tree.set(TIME_SCALE_PARAM, rate)
+	_anim_tree.set(TIME_SCALE_PARAM, _last_time_scale)
 
 
 func _get_facing_direction() -> Vector3:
@@ -957,6 +1100,14 @@ func get_current_locomotion_state() -> StringName:
 	return _current_state
 
 
+func get_pose_smoother_delta_deg() -> float:
+	return _pose_smoother.get_last_max_delta_deg()
+
+
+func set_pose_smoothing_enabled(enabled: bool) -> void:
+	_pose_smoother.set_enabled(enabled)
+
+
 func get_active_action_name() -> StringName:
 	_sync_action_state()
 	return _active_action_name
@@ -994,12 +1145,21 @@ func set_part_visible(part_name: String, is_visible: bool) -> void:
 
 func get_ball_hold_world_position() -> Vector3:
 	_ensure_cached()
+	_sync_action_state()
 	var facing: Vector3 = _get_facing_direction()
 	if _skeleton != null and _hand_l_idx >= 0 and _hand_r_idx >= 0:
+		if _active_action_name == ACTION_THROW_PASS:
+			var throw_idx: int = _hand_l_idx if _active_action_foot == SIDE_LEFT else _hand_r_idx
+			var throw_hand_world: Vector3 = _skeleton.global_transform * _skeleton.get_bone_global_pose(throw_idx).origin
+			return throw_hand_world + facing * (BALL_HOLD_FORWARD_NUDGE * 0.5)
 		var hand_l_world: Vector3 = _skeleton.global_transform * _skeleton.get_bone_global_pose(_hand_l_idx).origin
 		var hand_r_world: Vector3 = _skeleton.global_transform * _skeleton.get_bone_global_pose(_hand_r_idx).origin
 		var midpoint: Vector3 = (hand_l_world + hand_r_world) * 0.5
-		return midpoint + facing * BALL_HOLD_FORWARD_NUDGE
+		var pos: Vector3 = midpoint + facing * BALL_HOLD_FORWARD_NUDGE
+		if _active_action_name == ACTION_SMOTHER_LOW:
+			var base_y: float = model_root.global_position.y if model_root != null else global_position.y
+			pos.y = minf(pos.y, base_y + 0.38)
+		return pos
 	return global_position + facing * BALL_HOLD_FALLBACK_FORWARD + Vector3(0.0, BALL_HOLD_FALLBACK_HEIGHT, 0.0)
 
 
@@ -1018,11 +1178,15 @@ func reset_visual() -> void:
 	_active_action_name = &""
 	_active_action_foot = &""
 	_action_fire_pending = false
+	_last_dive_action = &""
+	_suppress_recover = false
 	_hand_reach_active = false
 	_hand_reach_elapsed = 0.0
 	_hand_reach_weight = 0.0
 	_save_target_world = Vector3.ZERO
 	_has_save_target = false
+	_pose_smoother.reset()
+	_last_frame_delta = 0.0
 	if _anim_initialized and _anim_tree != null and _sm_playback != null:
 		_anim_tree.set(ACTION_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_ABORT)
 		_anim_tree.set(ACTION_SCALE_PARAM, 1.0)

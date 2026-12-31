@@ -23,10 +23,24 @@ var _roles: Dictionary = {}
 var _anchors: Dictionary = {}
 var _slot_indices: Dictionary = {}
 var _mark_targets: Dictionary = {}
+var forced_presser: CharacterBody3D = null
+var triggered_runner: CharacterBody3D = null
+var triggered_run_timer: float = 0.0
 
 
-func _physics_process(_delta: float) -> void:
+func _physics_process(delta: float) -> void:
+	if triggered_run_timer > 0.0:
+		triggered_run_timer = maxf(0.0, triggered_run_timer - delta)
+		if triggered_run_timer <= 0.0:
+			triggered_runner = null
 	update_assignments()
+
+
+func trigger_run(actor: CharacterBody3D, duration: float = 2.8) -> void:
+	if not is_instance_valid(actor):
+		return
+	triggered_runner = actor
+	triggered_run_timer = maxf(0.5, duration)
 
 
 func set_match_context(ctx: MatchContext) -> void:
@@ -225,6 +239,22 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 	var attack_dir_x: float = -float(team_side)
 	var ball_pos: Vector3 = _ctx.ball_pos
 
+	# Dedicated pass receiver lock-on while a team pass is in flight.
+	if _ctx.is_pass_in_flight() and _ctx.pass_team == team_side and is_instance_valid(_ctx.pass_receiver) and roster.has(_ctx.pass_receiver):
+		var rec_id: int = _ctx.pass_receiver.get_instance_id()
+		_roles[rec_id] = TacticalRole.CONTEST_LOOSE
+		_anchors[rec_id] = _ctx.get_intercept_point(_ctx.pass_receiver)
+		assigned[rec_id] = true
+
+	# Manual trigger-run override (E key while attacking).
+	if is_instance_valid(triggered_runner) and roster.has(triggered_runner) and not assigned.has(triggered_runner.get_instance_id()):
+		var tr_id: int = triggered_runner.get_instance_id()
+		_roles[tr_id] = TacticalRole.RUN_IN_BEHIND
+		assigned[tr_id] = true
+		var base_tr: Vector3 = _anchors[tr_id]
+		var tr_x: float = base_tr.x + attack_dir_x * 9.0
+		_anchors[tr_id] = _clamp_pitch(Vector3(tr_x, 0.0, base_tr.z))
+
 	# Best nearby open teammate -> SUPPORT_SHORT
 	var support_actor: CharacterBody3D = null
 	var best_support_score: float = -INF
@@ -245,7 +275,11 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 		_roles[sid] = TacticalRole.SUPPORT_SHORT
 		assigned[sid] = true
 		var lat_side: float = -1.0 if ball_pos.z >= 0.0 else 1.0
-		_anchors[sid] = _clamp_pitch(Vector3(ball_pos.x + attack_dir_x * 5.0, 0.0, ball_pos.z + lat_side * 6.0))
+		var support_pt := Vector3(ball_pos.x + attack_dir_x * 5.0, 0.0, ball_pos.z + lat_side * 6.0)
+		var to_sup := Vector3(support_pt.x - ball_pos.x, 0.0, support_pt.z - ball_pos.z)
+		if to_sup.length() < 5.5 and to_sup.length_squared() > 0.001:
+			support_pt = ball_pos + to_sup.normalized() * 5.5
+		_anchors[sid] = _clamp_pitch(support_pt)
 
 	# Best forward/wide teammate with space -> RUN_IN_BEHIND (when >= 3 outfielders)
 	if roster.size() >= 3:
@@ -269,7 +303,7 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 			var base_a: Vector3 = _anchors[rid]
 			_anchors[rid] = _clamp_pitch(Vector3(maxf(base_a.x, ball_pos.x + 8.0) if attack_dir_x > 0.0 else minf(base_a.x, ball_pos.x - 8.0), 0.0, base_a.z))
 
-	# Remaining DEF -> REST_DEFENSE; remaining MID/FWD -> WIDTH_HOLD
+	# Remaining DEF -> REST_DEFENSE; remaining MID/FWD -> WIDTH_HOLD (keep >= 6.0m from carrier)
 	for p: CharacterBody3D in roster:
 		var pid: int = p.get_instance_id()
 		if assigned.has(pid):
@@ -278,6 +312,11 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 			_roles[pid] = TacticalRole.REST_DEFENSE
 		else:
 			_roles[pid] = TacticalRole.WIDTH_HOLD
+		var cur_a: Vector3 = _anchors[pid]
+		var from_ball := Vector3(cur_a.x - ball_pos.x, 0.0, cur_a.z - ball_pos.z)
+		if from_ball.length() < 5.2:
+			var push_d: Vector3 = from_ball.normalized() if from_ball.length_squared() > 0.001 else Vector3(-attack_dir_x, 0.0, 1.0 if p.global_position.z >= ball_pos.z else -1.0).normalized()
+			_anchors[pid] = _clamp_pitch(ball_pos + push_d * 5.6)
 
 
 func _assign_loose_ball(roster: Array[CharacterBody3D], slots: Array[Dictionary]) -> void:
@@ -351,12 +390,19 @@ func _assign_defending(roster: Array[CharacterBody3D]) -> void:
 		_anchors[pid] = Vector3(ball_pos.x, 0.0, ball_pos.z)
 		assigned[pid] = true
 
-	# Exactly 1 COVER when roster >= 2 (positioned 3.5-5.5m behind presser toward own goal).
+	# Optional Second-Man Press (Q key while defending off-ball).
+	if is_instance_valid(forced_presser) and roster.has(forced_presser) and not assigned.has(forced_presser.get_instance_id()):
+		var fp_id: int = forced_presser.get_instance_id()
+		_roles[fp_id] = TacticalRole.PRESSER
+		_anchors[fp_id] = Vector3(ball_pos.x, 0.0, ball_pos.z)
+		assigned[fp_id] = true
+
+	# Exactly 1 COVER when roster >= 2 (positioned 5.2m behind presser toward own goal).
 	if roster.size() >= 2 and presser != null:
 		var to_goal: Vector3 = own_goal - ball_pos
 		to_goal.y = 0.0
 		var g_dir: Vector3 = to_goal.normalized() if to_goal.length_squared() > 0.01 else Vector3(float(team_side), 0.0, 0.0)
-		var cover_pos: Vector3 = _clamp_pitch(ball_pos + g_dir * 4.5)
+		var cover_pos: Vector3 = _clamp_pitch(ball_pos + g_dir * 5.2)
 		var cover_actor: CharacterBody3D = null
 		var best_cover_dist: float = INF
 		for p: CharacterBody3D in roster:
@@ -400,4 +446,14 @@ func _assign_defending(roster: Array[CharacterBody3D]) -> void:
 			to_own_goal.y = 0.0
 			var gs_dir: Vector3 = to_own_goal.normalized() if to_own_goal.length_squared() > 0.01 else Vector3(float(team_side), 0.0, 0.0)
 			var goal_side_pt: Vector3 = best_opp.global_position + gs_dir * 1.4
-			_anchors[id] = _clamp_pitch(base_anchor.lerp(goal_side_pt, 0.45))
+			var blended_a: Vector3 = base_anchor.lerp(goal_side_pt, 0.45)
+			var dist_to_ball: Vector3 = Vector3(blended_a.x - ball_pos.x, 0.0, blended_a.z - ball_pos.z)
+			if dist_to_ball.length() < 4.0:
+				var sep_dir: Vector3 = dist_to_ball.normalized() if dist_to_ball.length_squared() > 0.001 else gs_dir
+				blended_a = ball_pos + sep_dir * 4.0
+			_anchors[id] = _clamp_pitch(blended_a)
+		else:
+			var dist_to_ball2 := Vector3(base_anchor.x - ball_pos.x, 0.0, base_anchor.z - ball_pos.z)
+			if dist_to_ball2.length() < 4.0:
+				var sep_dir2: Vector3 = dist_to_ball2.normalized() if dist_to_ball2.length_squared() > 0.001 else Vector3(float(team_side), 0.0, 0.0)
+				_anchors[id] = _clamp_pitch(ball_pos + sep_dir2 * 4.0)
