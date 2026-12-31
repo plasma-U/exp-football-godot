@@ -180,6 +180,38 @@ func _run_all() -> void:
 	var lt: Node3D = ball.call("get_last_touch_actor") as Node3D
 	_check(lt != mate8, "Teammate no-steal guard protects active human ball carrier")
 
+	# 9. AI pass reach >= 1.0 (no dribble-vs-pass deadlock).
+	var ai_opp: OpponentController = ctrl.get_away_outfield()[4]
+	_check(ai_opp.ai_pass_kick_reach >= 1.0 and ai_opp.has_method("is_preparing_kick"), "AI pass reach >= 1.0 and is_preparing_kick() present (reach=%.2f)" % ai_opp.ai_pass_kick_reach)
+
+	# 10. Pass-receiver magnet pulls Player toward incoming pass even while holding away direction (D).
+	ctrl.reset_match()
+	await _step_physics(4)
+	ctrl.call("_begin_play_from_restart")
+	player.global_position = Vector3(5.0, 0.0, 0.0)
+	player.velocity = Vector3.ZERO
+	ball.call("request_serve", Vector3(0.0, 0.2, 0.0), Vector3(8.0, 0.0, 0.0), Vector3.ZERO, false)
+	ctx.set_pass_in_flight(player, MatchContext.TeamSide.HOME)
+	Input.action_press("move_right") # hold away from incoming pass on left
+	await _step_physics(10)
+	Input.action_release("move_right")
+	_check(player.global_position.x < 4.85, "Pass-receiver magnet pulls Player toward incoming pass despite holding D (x=%.2f)" % player.global_position.x)
+	ctx.clear_pass_in_flight()
+
+	# 11. AimLine & PassTargetRing stay hidden while defending (possession == AWAY).
+	var aim_line := scene_root.get_node_or_null("AimLine") as MeshInstance3D
+	ball.call("request_serve", Vector3(player.global_position.x + 1.0, 0.2, player.global_position.z), Vector3.ZERO, Vector3.ZERO, false)
+	var away_car: CharacterBody3D = ctrl.get_away_outfield()[0]
+	away_car.global_position = Vector3(player.global_position.x + 1.1, 0.0, player.global_position.z)
+	ball.call("request_kick", Vector3.RIGHT, 0.5, 0.0, false, 0.05, Vector3.ZERO, &"dribble", away_car)
+	ctx.possession = MatchContext.TeamPossession.AWAY
+	ctx.carrier = away_car
+	await _step_physics(2)
+	aim_reticle.call("_update_aim_line")
+	ctrl.call("_update_tactical_indicators")
+	_check(aim_line != null and not aim_line.visible, "AimLine stays hidden while defending (Poss: AWAY)")
+	_check(pass_ring != null and not pass_ring.visible, "PassTargetRing stays hidden while defending (Poss: AWAY)")
+
 	scene_root.queue_free()
 	await process_frame
 	_finish()

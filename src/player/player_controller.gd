@@ -36,7 +36,7 @@ signal pass_targeted(passer: Node3D, receiver: Node3D, kick_type: StringName)
 @export var spawn_position: Vector3 = Vector3.ZERO
 @export var spawn_yaw_rad: float = 0.0
 @export var opponent_path: NodePath
-@export var tackle_reach: float = 1.45
+@export var tackle_reach: float = 1.60
 @export var tackle_max_height: float = 0.85
 @export var tackle_cone_cos: float = 0.25
 @export var tackle_lunge_speed: float = 6.8
@@ -45,8 +45,8 @@ signal pass_targeted(passer: Node3D, receiver: Node3D, kick_type: StringName)
 @export var tackle_victim_lockout: float = 0.45
 @export var tackle_victim_stagger: float = 0.38
 @export var tackle_hit_cooldown: float = 0.22
-@export var tackle_miss_recovery_duration: float = 0.45
-@export var tackle_miss_cooldown: float = 0.35
+@export var tackle_miss_recovery_duration: float = 0.36
+@export var tackle_miss_cooldown: float = 0.30
 @export var tackle_miss_speed_scale: float = 0.40
 @export var stagger_speed_scale: float = 0.45
 @export var tackle_possess_opponent_dist: float = 1.35
@@ -124,6 +124,7 @@ var _aim_reticle: Node3D
 var _ball: RigidBody3D
 var _opponent: CharacterBody3D = null
 var _nearby_opponents: Array[CharacterBody3D] = []
+var _match_context: Node = null
 var _charge_bar: MeshInstance3D
 var _charge_bar_mat: StandardMaterial3D
 var _pass_targets: Array[Node3D] = []
@@ -309,6 +310,26 @@ func _physics_process(delta: float) -> void:
 	if desired_dir.length_squared() > 1.0:
 		desired_dir = desired_dir.normalized()
 
+	# Pass receiver magnet: steer toward incoming pass intercept so holding a run key won't flee the ball.
+	if (
+		is_instance_valid(_match_context)
+		and _match_context.has_method("is_pass_in_flight")
+		and bool(_match_context.call("is_pass_in_flight"))
+		and _match_context.get("pass_receiver") == self
+		and _match_context.has_method("get_intercept_point")
+	):
+		var intercept_pt: Vector3 = _match_context.call("get_intercept_point", self) as Vector3
+		var to_int := Vector3(intercept_pt.x - global_position.x, 0.0, intercept_pt.z - global_position.z)
+		var int_dist: float = to_int.length()
+		if int_dist > 0.35:
+			var int_dir: Vector3 = to_int / int_dist
+			if desired_dir.length_squared() < 0.01:
+				desired_dir = int_dir
+			else:
+				var magnet_blend: Vector3 = int_dir * 0.80 + desired_dir * 0.20
+				desired_dir = magnet_blend.normalized() if magnet_blend.length_squared() > 0.001 else int_dir
+			active_speed = maxf(active_speed, jog_speed + 0.5)
+
 	# Magnetic short approach step while charging or buffering a kick so the player doesn't whiff.
 	if is_instance_valid(_ball) and (_buffered_kick_type != &"" or _active_kick_action != &""):
 		var mb_pos: Vector3 = _ball.global_position
@@ -475,6 +496,9 @@ func set_nearby_opponents(opps: Array[CharacterBody3D]) -> void:
 	for o: CharacterBody3D in opps:
 		if is_instance_valid(o) and o != self:
 			_nearby_opponents.append(o)
+
+func set_match_context(ctx: Node) -> void:
+	_match_context = ctx
 
 func get_stamina() -> float:
 	return _stamina

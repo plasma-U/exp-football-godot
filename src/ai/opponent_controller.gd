@@ -87,7 +87,7 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 @export var shoot_open_range_x: float = 2.0
 @export var shoot_max_abs_z: float = 9.5
 @export var kick_reach: float = 1.25
-@export var ai_pass_kick_reach: float = 0.78
+@export var ai_pass_kick_reach: float = 1.05
 @export var kick_max_height: float = 0.95
 @export var shot_min_speed: float = 15.5
 @export var shot_max_speed: float = 21.5
@@ -277,6 +277,18 @@ func is_sprint_active() -> bool:
 
 func is_charging_kick() -> bool:
 	return _shot_charging
+
+
+func is_preparing_kick() -> bool:
+	if _shot_charging:
+		return true
+	if _ai_state == AIState.ATTACK_DRIBBLE:
+		var act: StringName = _cached_decision.get("action", &"") as StringName
+		if (act == &"PASS" or act == &"CLEAR") and _pass_cooldown_timer <= 0.0:
+			return true
+		if act == &"SHOOT" and _shot_cooldown_timer <= 0.0:
+			return true
+	return false
 
 
 func get_kick_charge() -> float:
@@ -1083,7 +1095,7 @@ func _start_shot_charge_at(ball_pos: Vector3, target_pos: Vector3, is_lob: bool)
 
 
 func _get_max_ai_kick_reach() -> float:
-	return minf(minf(kick_reach, ai_pass_kick_reach), 0.85)
+	return minf(minf(kick_reach, ai_pass_kick_reach), 1.08)
 
 
 func _is_ball_within_ai_kick_reach() -> bool:

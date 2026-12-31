@@ -1149,6 +1149,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					break
 
 			if not received_ball and rel_y <= touch_max_height and player_speed >= touch_min_player_speed:
+				if actor_body.has_method("is_preparing_kick") and bool(actor_body.call("is_preparing_kick")) and horiz_dist <= 1.05:
+					continue
 				var move_dir: Vector3 = player_horiz_vel / player_speed
 				var ball_dir_dot: float = (to_ball_horiz / horiz_dist).dot(move_dir) if horiz_dist > 0.0001 else 1.0
 				var can_normal_touch: bool = horiz_dist <= touch_reach and ball_dir_dot > -0.15

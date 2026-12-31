@@ -519,7 +519,8 @@ func _update_tactical_indicators() -> void:
 
 	if is_instance_valid(_pass_target_ring):
 		var target: Node3D = null
-		if not is_spectator_mode() and is_instance_valid(_player) and _player.has_method("get_locked_pass_target"):
+		var away_has_ball: bool = _match_context != null and _match_context.possession == MatchContext.TeamPossession.AWAY
+		if not away_has_ball and not is_spectator_mode() and is_instance_valid(_player) and _player.has_method("get_locked_pass_target"):
 			target = _player.call("get_locked_pass_target") as Node3D
 		if is_instance_valid(target) and target != _player:
 			_pass_target_ring.visible = true
@@ -569,6 +570,10 @@ func _configure_existing_nodes() -> void:
 			pvis.call("apply_kit_colors", HOME_KIT_JERSEY, HOME_KIT_SHORTS, HOME_KIT_SOCKS)
 		if pvis != null and pvis.has_method("bind_ball") and _ball != null:
 			pvis.call("bind_ball", _ball)
+		if _player.has_method("set_match_context"):
+			_player.call("set_match_context", _match_context)
+	if _aim_reticle != null and _aim_reticle.has_method("set_match_context"):
+		_aim_reticle.call("set_match_context", _match_context)
 
 	if _home_gk != null:
 		_home_gk.set("team_side", MatchContext.TeamSide.HOME)

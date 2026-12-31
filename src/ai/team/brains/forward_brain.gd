@@ -150,7 +150,8 @@ func evaluate_off_ball(
 			var outlet_x: float = clampf(base_anchor.x, outlet_min_x, outlet_max_x)
 			if absf(outlet_x - ctx.get_defend_goal_x(side)) < half_x * 0.72:
 				outlet_x = ctx.get_defend_goal_x(side) + attack_dir_x * (half_x * 0.72)
-			target_pos = Vector3(outlet_x, 0.0, base_anchor.z)
+			var outlet_z: float = clampf(base_anchor.z, -14.0, 14.0)
+			target_pos = Vector3(outlet_x, 0.0, outlet_z)
 			press_aggression = 1.0
 			intent_label = &"FWD_STRETCH_LINE"
 

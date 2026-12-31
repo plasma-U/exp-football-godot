@@ -18,6 +18,7 @@ const MIN_LINE_LENGTH: float = 0.01
 var aim_world_position: Vector3 = Vector3.ZERO
 var _aim_override_active: bool = false
 var _aim_override_world: Vector3 = Vector3.ZERO
+var _match_context: Node = null
 var _base_mat: StandardMaterial3D
 var _active_alpha: float = 0.9
 
@@ -42,6 +43,9 @@ func set_aim_override(world_pos: Vector3) -> void:
 	_aim_override_active = true
 	_aim_override_world = world_pos
 	_apply_aim_override()
+
+func set_match_context(ctx: Node) -> void:
+	_match_context = ctx
 
 func clear_aim_override() -> void:
 	_aim_override_active = false
@@ -78,6 +82,8 @@ func update_aim(screen_position: Vector2) -> void:
 func _is_aim_line_active() -> bool:
 	if ball == null or not is_instance_valid(ball) or player == null or not is_instance_valid(player):
 		return true
+	if is_instance_valid(_match_context) and int(_match_context.get("possession")) == 1:
+		return false
 	if player.has_method("is_charging_kick") and bool(player.call("is_charging_kick")):
 		return true
 	var p_pos: Vector3 = player.global_position
