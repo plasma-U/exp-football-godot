@@ -233,6 +233,9 @@ func _tick_timer_dict(timers: Dictionary, dt: float) -> void:
 	for expired_id: Variant in expired_ids:
 		timers.erase(expired_id)
 
+func is_out_of_bounds_reported() -> bool:
+	return _oob_reported
+
 func get_last_touch_actor() -> Node3D:
 	return _last_touch_actor if is_instance_valid(_last_touch_actor) else null
 
@@ -647,6 +650,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var max_x: float = pitch_half_x - ball_radius
 	var max_z: float = pitch_half_z - ball_radius
 	var in_goal_mouth: bool = absf(pos.z) < goal_mouth_half_z and pos.y < goal_mouth_height
+	var prev_in_goal_mouth: bool = _has_prev_ball_pos and absf(_prev_ball_pos.z) < goal_mouth_half_z and _prev_ball_pos.y < goal_mouth_height
 
 	# Detect solid goalpost / crossbar contact for audio feedback.
 	if _post_hit_cooldown <= 0.0 and state.get_contact_count() > 0:
@@ -660,8 +664,9 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					break
 
 	if pos.x < min_x:
-		var already_in_west_goal: bool = _has_prev_ball_pos and _prev_ball_pos.x < -pitch_half_x
-		if west_goal_enabled and (in_goal_mouth or already_in_west_goal):
+		var entering_west_goal: bool = in_goal_mouth and ((not _has_prev_ball_pos) or _prev_ball_pos.x >= -pitch_half_x)
+		var already_in_west_goal: bool = prev_in_goal_mouth and _prev_ball_pos.x < -pitch_half_x
+		if west_goal_enabled and (not _oob_reported) and (entering_west_goal or already_in_west_goal):
 			var min_goal_x: float = -goal_back_x + ball_radius
 			var max_goal_z_w: float = goal_mouth_half_z - ball_radius
 			var max_goal_y_w: float = goal_mouth_height - ball_radius
@@ -762,8 +767,9 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					vel.z = -vel.z * restitution
 
 	if pos.x > max_x:
-		var already_in_goal: bool = _has_prev_ball_pos and _prev_ball_pos.x > pitch_half_x
-		if in_goal_mouth or already_in_goal:
+		var entering_east_goal: bool = in_goal_mouth and ((not _has_prev_ball_pos) or _prev_ball_pos.x <= pitch_half_x)
+		var already_in_east_goal: bool = prev_in_goal_mouth and _prev_ball_pos.x > pitch_half_x
+		if (not _oob_reported) and (entering_east_goal or already_in_east_goal):
 			var max_goal_x: float = goal_back_x - ball_radius
 			var max_goal_z: float = goal_mouth_half_z - ball_radius
 			var max_goal_y: float = goal_mouth_height - ball_radius

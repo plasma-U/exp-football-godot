@@ -153,6 +153,32 @@ func _run_all() -> void:
 	await _step_physics(2)
 	_check(ctrl.get_active_set_piece_name() == &"CORNER_KICK", "East endline by Away triggers CORNER_KICK")
 
+	# 5b. Regression: wide shot and high shot over crossbar MUST NOT be pulled into GoalZone or count as goals.
+	ctrl.reset_match()
+	await _step_physics(4)
+	ctrl.call("_begin_play_from_restart")
+	away_gk.set_ai_enabled(false)
+	away_gk.global_position = Vector3(51.0, 0.0, -10.0)
+	ball.call("request_serve", Vector3(51.0, 0.5, 8.0), Vector3(18.0, 0.0, 0.0), Vector3.ZERO, false)
+	await _step_physics(25)
+	_check(
+		ctrl.get_home_score() == 0 and ctrl.get_match_state_name() == &"SET_PIECE_WAIT" and (ctrl.get_active_set_piece_name() == &"GOAL_KICK" or ctrl.get_active_set_piece_name() == &"CORNER_KICK"),
+		"Wide shot crossing east endline triggers goal/corner kick, NOT goal (score=%d, state=%s, sp=%s)" % [ctrl.get_home_score(), str(ctrl.get_match_state_name()), str(ctrl.get_active_set_piece_name())]
+	)
+
+	ctrl.reset_match()
+	await _step_physics(4)
+	ctrl.call("_begin_play_from_restart")
+	away_gk.set_ai_enabled(false)
+	away_gk.global_position = Vector3(51.0, 0.0, -10.0)
+	ball.call("request_serve", Vector3(51.0, 3.2, 0.0), Vector3(16.0, 0.0, 0.0), Vector3.ZERO, false)
+	await _step_physics(30)
+	_check(
+		ctrl.get_home_score() == 0 and ctrl.get_match_state_name() == &"SET_PIECE_WAIT" and (ctrl.get_active_set_piece_name() == &"GOAL_KICK" or ctrl.get_active_set_piece_name() == &"CORNER_KICK"),
+		"High shot over crossbar triggers goal/corner kick, NOT goal (score=%d, state=%s, sp=%s)" % [ctrl.get_home_score(), str(ctrl.get_match_state_name()), str(ctrl.get_active_set_piece_name())]
+	)
+	away_gk.set_ai_enabled(true)
+
 	# 6. Foul -> FREE_KICK & Penalty inside box -> PENALTY_KICK.
 	ctrl.call("_begin_play_from_restart")
 	player.emit_signal(&"foul_committed", player, away_player, Vector3(0.0, 0.0, 5.0), true)

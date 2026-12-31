@@ -89,6 +89,8 @@ func _is_ball_body(body: Node3D) -> bool:
 	return body != null and (body is RigidBody3D or body.name == "Ball")
 
 func _is_whole_ball_in_goal(body: Node3D) -> bool:
+	if body.has_method("is_out_of_bounds_reported") and bool(body.call("is_out_of_bounds_reported")):
+		return false
 	var pos: Vector3 = body.global_position
 	var past_line: bool = pos.x >= goal_line_x + ball_radius if goal_side >= 0 else pos.x <= -goal_line_x - ball_radius
 	var within_depth: bool = pos.x <= goal_line_x + goal_depth if goal_side >= 0 else pos.x >= -goal_line_x - goal_depth
