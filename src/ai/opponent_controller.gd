@@ -1380,3 +1380,33 @@ func _clamp_to_pitch() -> void:
 	if clamped_z != position.z:
 		velocity.z = 0.0
 	position = Vector3(clamped_x, 0.0, clamped_z)
+
+
+## Adjusts AI difficulty preset without altering default PRO baseline values.
+## level: 0 = AMATEUR, 1 = PRO, 2 = WORLD_CLASS
+func apply_difficulty(level: int) -> void:
+	match clampi(level, 0, 2):
+		0: # AMATEUR
+			jog_speed = 4.6
+			sprint_speed = 7.1
+			decision_interval = 0.18
+			tackle_reaction_delay = 0.34
+			shot_aim_variance_z = 1.35
+			shot_max_speed = 18.8
+			jockey_standoff_dist = 2.6
+		2: # WORLD_CLASS
+			jog_speed = 5.45
+			sprint_speed = 8.35
+			decision_interval = 0.06
+			tackle_reaction_delay = 0.11
+			shot_aim_variance_z = 0.32
+			shot_max_speed = 23.0
+			jockey_standoff_dist = 1.6
+		_: # PRO (baseline)
+			jog_speed = 5.2
+			sprint_speed = 8.0
+			decision_interval = 0.10
+			tackle_reaction_delay = 0.20
+			shot_aim_variance_z = 0.70
+			shot_max_speed = 21.5
+			jockey_standoff_dist = 2.0

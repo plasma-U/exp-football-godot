@@ -26,6 +26,7 @@ const PASS_FLIGHT_MAX_TIME: float = 2.2
 
 @export var pitch_half_extents: Vector2 = Vector2(20.0, 12.5)
 @export var goal_mouth_half_z: float = 3.66
+var attack_flip: int = 1
 
 var home_outfield: Array[CharacterBody3D] = []
 var away_outfield: Array[CharacterBody3D] = []
@@ -209,11 +210,11 @@ func get_opponents(actor: CharacterBody3D, include_gk: bool = false) -> Array[Ch
 
 
 func get_attack_goal_x(side: int) -> float:
-	return -float(side) * pitch_half_extents.x
+	return -float(side * attack_flip) * pitch_half_extents.x
 
 
 func get_defend_goal_x(side: int) -> float:
-	return float(side) * pitch_half_extents.x
+	return float(side * attack_flip) * pitch_half_extents.x
 
 
 func update_context(delta: float = 0.0) -> void:

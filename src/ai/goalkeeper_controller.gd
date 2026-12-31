@@ -937,3 +937,54 @@ func _clamp_to_penalty_box() -> void:
 	if clamped_z != position.z:
 		velocity.z = 0.0
 	position = Vector3(clamped_x, 0.0, clamped_z)
+
+
+## Adjusts GK difficulty preset without altering default PRO baseline values.
+## level: 0 = AMATEUR, 1 = PRO, 2 = WORLD_CLASS
+func apply_difficulty(level: int) -> void:
+	match clampi(level, 0, 2):
+		0: # AMATEUR
+			gk_reaction_delay = 0.25
+			dive_low_speed = 6.3
+			dive_high_speed = 6.8
+			shuffle_speed = 4.0
+			glove_reach_radius = 0.78
+		2: # WORLD_CLASS
+			gk_reaction_delay = 0.08
+			dive_low_speed = 8.0
+			dive_high_speed = 8.5
+			shuffle_speed = 5.2
+			glove_reach_radius = 0.96
+		_: # PRO (baseline)
+			gk_reaction_delay = 0.15
+			dive_low_speed = 7.2
+			dive_high_speed = 7.8
+			shuffle_speed = 4.6
+			glove_reach_radius = 0.88
+
+
+## Triggers a human-controlled goalkeeper dive during penalty shootouts.
+## dir_z: -1.0 (north/left), +1.0 (south/right), or 0.0 (stay center/catch)
+func trigger_manual_dive(dir_z: float, is_high: bool = false) -> void:
+	if is_diving():
+		return
+	_save_resolved = false
+	_state_timer = 0.0
+	_dive_start_z = global_position.z
+	if absf(dir_z) < 0.15:
+		_gk_state = GKState.INTERCEPT_CATCH
+		_state_duration = 0.45
+		_dive_target_z = global_position.z
+		_save_target_pos = global_position + Vector3(0.0, 1.0, 0.0)
+		gk_catch_started.emit()
+		return
+	var sign_z: float = 1.0 if dir_z > 0.0 else -1.0
+	var max_reach: float = dive_high_max_z if is_high else dive_low_max_z
+	_dive_target_z = clampf(sign_z * max_reach, -goal_half_z + 0.35, goal_half_z - 0.35)
+	_dive_side = &"R" if sign_z > 0.0 else &"L"
+	if goal_side > 0:
+		_dive_side = &"L" if sign_z > 0.0 else &"R"
+	_save_target_pos = Vector3(float(goal_side) * (goal_line_x - 0.6), 1.65 if is_high else 0.72, _dive_target_z)
+	_gk_state = GKState.DIVE_HIGH if is_high else GKState.DIVE_LOW
+	_state_duration = dive_high_duration if is_high else dive_low_duration
+	gk_dive_started.emit(_dive_side, is_high, _save_target_pos)

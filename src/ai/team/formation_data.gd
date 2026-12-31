@@ -7,7 +7,27 @@ enum FormationType {
 	SEVEN_A_SIDE,
 	ELEVEN_442,
 	ELEVEN_433,
+	ELEVEN_4231,
+	ELEVEN_352,
 }
+
+
+static func get_formation_display_name(formation: FormationType) -> String:
+	match formation:
+		FormationType.ONE_PLUS_GK:
+			return "1+GK"
+		FormationType.FIVE_A_SIDE:
+			return "5-a-side"
+		FormationType.SEVEN_A_SIDE:
+			return "7-a-side"
+		FormationType.ELEVEN_433:
+			return "4-3-3"
+		FormationType.ELEVEN_4231:
+			return "4-2-3-1"
+		FormationType.ELEVEN_352:
+			return "3-5-2"
+		_:
+			return "4-4-2"
 
 
 static func get_default_formation_for_count(outfield_count: int) -> FormationType:
@@ -73,6 +93,32 @@ static func get_slots(formation: FormationType) -> Array[Dictionary]:
 				_make_slot(&"ST", &"FWD", 0.74, 0.00, 0.10, -0.14),
 				_make_slot(&"RW", &"FWD", 0.68, 0.72, 0.12, -0.14),
 			]
+		FormationType.ELEVEN_4231:
+			return [
+				_make_slot(&"LB", &"DEF", 0.24, -0.74, 0.14, -0.07),
+				_make_slot(&"LCB", &"DEF", 0.20, -0.24, 0.08, -0.06),
+				_make_slot(&"RCB", &"DEF", 0.20, 0.24, 0.08, -0.06),
+				_make_slot(&"RB", &"DEF", 0.24, 0.74, 0.14, -0.07),
+				_make_slot(&"LDM", &"MID", 0.37, -0.22, 0.09, -0.08),
+				_make_slot(&"RDM", &"MID", 0.37, 0.22, 0.09, -0.08),
+				_make_slot(&"LAM", &"MID", 0.57, -0.68, 0.12, -0.11),
+				_make_slot(&"CAM", &"MID", 0.58, 0.00, 0.12, -0.11),
+				_make_slot(&"RAM", &"MID", 0.57, 0.68, 0.12, -0.11),
+				_make_slot(&"ST", &"FWD", 0.74, 0.00, 0.10, -0.14),
+			]
+		FormationType.ELEVEN_352:
+			return [
+				_make_slot(&"LCB", &"DEF", 0.21, -0.44, 0.08, -0.06),
+				_make_slot(&"CB", &"DEF", 0.19, 0.00, 0.07, -0.06),
+				_make_slot(&"RCB", &"DEF", 0.21, 0.44, 0.08, -0.06),
+				_make_slot(&"LWB", &"MID", 0.44, -0.82, 0.16, -0.12),
+				_make_slot(&"LCM", &"MID", 0.45, -0.32, 0.10, -0.09),
+				_make_slot(&"CDM", &"MID", 0.36, 0.00, 0.08, -0.08),
+				_make_slot(&"RCM", &"MID", 0.45, 0.32, 0.10, -0.09),
+				_make_slot(&"RWB", &"MID", 0.44, 0.82, 0.16, -0.12),
+				_make_slot(&"LST", &"FWD", 0.71, -0.22, 0.11, -0.14),
+				_make_slot(&"RST", &"FWD", 0.71, 0.22, 0.11, -0.14),
+			]
 		_:
 			# Default 11v11 formation: 4-4-2 (ELEVEN_442).
 			return [
@@ -95,7 +141,8 @@ static func get_dynamic_anchor(
 	formation: FormationType,
 	ball_pos: Vector3,
 	team_has_ball: bool,
-	pitch_half_extents: Vector2
+	pitch_half_extents: Vector2,
+	mentality_shift: float = 0.0
 ) -> Vector3:
 	var slots: Array[Dictionary] = get_slots(formation)
 	if slots.is_empty():
@@ -109,7 +156,8 @@ static func get_dynamic_anchor(
 	var ball_norm_x: float = clampf(absf(ball_pos.x - own_goal_x) / pitch_len, 0.0, 1.0)
 
 	var shift_x: float = float(slot["attack_shift_x"]) if team_has_ball else float(slot["defend_shift_x"])
-	var norm_x: float = clampf(float(slot["base_x"]) + shift_x + (ball_norm_x - 0.5) * 0.26, 0.08, 0.92)
+	var ment_x: float = clampf(mentality_shift, -1.0, 1.0) * 0.08
+	var norm_x: float = clampf(float(slot["base_x"]) + shift_x + ment_x + (ball_norm_x - 0.5) * 0.26, 0.08, 0.92)
 	var world_x: float = lerpf(own_goal_x, opp_goal_x, norm_x)
 
 	var z_sign: float = -float(side)

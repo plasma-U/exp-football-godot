@@ -80,6 +80,14 @@ const DEBUG_CAPTURE_SCRIPT := preload("res://src/debug/debug_capture_manager.gd"
 const MATCH_AUDIO_SCRIPT := preload("res://src/audio/match_audio.gd")
 const PLAYER_GROUND_SHADOW_SCRIPT := preload("res://src/visual/player_ground_shadow.gd")
 const MATCH_VFX_SCRIPT := preload("res://src/visual/match_vfx.gd")
+const REFEREE_RULES_SCRIPT := preload("res://src/match/referee_rules.gd")
+const MATCH_STATS_SCRIPT := preload("res://src/match/match_stats.gd")
+const PENALTY_SHOOTOUT_SCRIPT := preload("res://src/match/penalty_shootout.gd")
+const MATCH_MENUS_SCRIPT := preload("res://src/ui/match_menus.gd")
+
+const BENCH_ROSTER_NAMES: Array[String] = ["FOSTER", "IBRAHIM", "KOZAK", "MENDES", "PARK"]
+const BENCH_ROLES: Array[String] = ["DEF", "MID", "MID", "FWD", "FWD"]
+const MAX_SUBS_PER_TEAM: int = 5
 
 @export var player_path: NodePath
 @export var home_gk_path: NodePath
@@ -160,6 +168,28 @@ var _controls_hint_label: Label = null
 var _controls_help_visible: bool = false
 var _home_identities: Array[Dictionary] = []
 var _away_identities: Array[Dictionary] = []
+var _home_bench: Array[Dictionary] = []
+var _subs_remaining: int = MAX_SUBS_PER_TEAM
+var _active_home_jersey: Color = HOME_KIT_JERSEY
+var _active_home_shorts: Color = HOME_KIT_SHORTS
+var _active_home_socks: Color = HOME_KIT_SOCKS
+var _active_away_jersey: Color = AWAY_KIT_JERSEY
+var _active_away_shorts: Color = AWAY_KIT_SHORTS
+var _active_away_socks: Color = AWAY_KIT_SOCKS
+var _match_mode: int = 0          # 0=Quick Match, 1=Cup Final, 2=Penalty Shootout
+var _difficulty_level: int = 1    # 0=AMATEUR, 1=PRO, 2=WORLD_CLASS
+var _side_swap_enabled: bool = false
+var _selected_formation: int = FormationData.FormationType.ELEVEN_442
+var _ref_rules: RefereeRules = null
+var _match_stats: MatchStats = null
+var _shootout: PenaltyShootout = null
+var _match_menus: MatchMenus = null
+var _foul_counts: Dictionary = {}
+var _sent_off_home_slots: Dictionary = {}
+var _sent_off_away_slots: Dictionary = {}
+var _shootout_ai_kick_timer: float = 0.0
+var _shootout_gk_dived: bool = false
+var _menus_interactive_mode: bool = false
 var _goal_scorer: CharacterBody3D = null
 var _last_kicker_actor: Node3D = null
 var _celebration_dir := Vector3(0.0, 0.0, 1.0)
@@ -217,7 +247,12 @@ func _ready() -> void:
 	_controls_hint_label = _resolve_node(NodePath(""), "../HUD/ControlsHintLabel") as Label
 
 	_build_roster_identities()
+	_ref_rules = REFEREE_RULES_SCRIPT.new()
+	_match_stats = MATCH_STATS_SCRIPT.new()
+	_shootout = PENALTY_SHOOTOUT_SCRIPT.new()
+	_menus_interactive_mode = (DisplayServer.get_name() != "headless" and not OS.get_cmdline_user_args().has("--inspect-api"))
 	_setup_broadcast_hud_styles()
+	_setup_match_menus()
 	_setup_pitch_atmosphere()
 	_setup_goal_net_materials()
 	_setup_vfx()
@@ -264,6 +299,9 @@ func _deferred_spawn_setup() -> void:
 	_apply_kickoff_formation()
 	_update_status_label()
 	_update_stamina_hud()
+	if _menus_interactive_mode and _match_menus != null:
+		get_tree().paused = true
+		_match_menus.show_setup(true)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -294,8 +332,26 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif code >= KEY_1 and code <= KEY_5:
 		set_camera_mode(int(code - KEY_1))
 		handled = true
-	elif code == KEY_P:
-		toggle_pause()
+	elif code == KEY_P or code == KEY_ESCAPE:
+		if _match_menus != null and _match_menus.is_setup_visible():
+			handled = true
+		elif _match_menus != null and _match_menus.is_summary_visible():
+			handled = true
+		else:
+			toggle_pause()
+			handled = true
+	elif code == KEY_ENTER or code == KEY_KP_ENTER:
+		if _match_menus != null and _match_menus.is_setup_visible():
+			_on_setup_kickoff_requested(_match_menus.get_setup_config())
+			handled = true
+	elif code == KEY_F5:
+		set_team_mentality(TeamCoordinator.TeamMentality.DEFENSIVE)
+		handled = true
+	elif code == KEY_F6:
+		set_team_mentality(TeamCoordinator.TeamMentality.BALANCED)
+		handled = true
+	elif code == KEY_F7:
+		set_team_mentality(TeamCoordinator.TeamMentality.ATTACKING)
 		handled = true
 	elif code == KEY_F8:
 		cycle_time_scale()
@@ -342,6 +398,50 @@ func _physics_process(delta: float) -> void:
 
 	if is_match_paused():
 		return
+
+	if _shootout != null and _shootout.is_active():
+		_process_penalty_shootout(delta)
+		return
+
+	if _ref_rules != null:
+		_ref_rules.tick_backpass(delta)
+		if _ref_rules.advantage_active and _match_context != null:
+			var adv_team: int = _ref_rules.advantage_team
+			var has_ball: bool = int(_match_context.possession) == adv_team
+			var danger: bool = absf(_ball.global_position.x) > GOAL_LINE_X - PENALTY_BOX_DEPTH if _ball != null else false
+			var adv_res: StringName = _ref_rules.tick_advantage(delta, has_ball, danger)
+			if adv_res == &"pull_back":
+				var pending_card: StringName = _ref_rules.advantage_card_kind
+				var off_id: int = _ref_rules.advantage_offender_id
+				var off_t: int = _ref_rules.advantage_offender_team
+				var f_pos: Vector3 = _ref_rules.advantage_foul_pos
+				_ref_rules.clear_advantage()
+				if pending_card != &"" and off_id >= 0:
+					_apply_card_by_key(_slot_key_for_index(off_t, off_id), off_t, off_id, pending_card)
+				_start_set_piece(SetPieceType.FREE_KICK, adv_team, f_pos, "FREE KICK (NO ADV)")
+			elif adv_res == &"expired_play":
+				var pending_card2: StringName = _ref_rules.advantage_card_kind
+				var off_id2: int = _ref_rules.advantage_offender_id
+				var off_t2: int = _ref_rules.advantage_offender_team
+				_ref_rules.clear_advantage()
+				if pending_card2 != &"" and off_id2 >= 0:
+					_apply_card_by_key(_slot_key_for_index(off_t2, off_id2), off_t2, off_id2, pending_card2)
+
+	if _match_menus != null and _ref_rules != null:
+		var ment_tag: String = _home_coordinator.get_mentality_label() if _home_coordinator != null else "BAL"
+		_match_menus.update_live_badges(
+			_ref_rules.stoppage_minutes_display if (_state == MatchState.PLAYING or _state == MatchState.SET_PIECE_WAIT) else 0,
+			_ref_rules.advantage_active,
+			ment_tag,
+			_ref_rules.count_red_cards_for_team("H:"),
+			_ref_rules.count_red_cards_for_team("A:")
+		)
+
+	if _state == MatchState.PLAYING and _match_stats != null and _match_context != null:
+		if _match_context.possession == MatchContext.TeamPossession.HOME:
+			_match_stats.tick_possession(0, delta)
+		elif _match_context.possession == MatchContext.TeamPossession.AWAY:
+			_match_stats.tick_possession(1, delta)
 
 	if _east_net_mat != null and _east_ripple_time < 4.0:
 		_east_ripple_time += delta
@@ -434,33 +534,59 @@ func _physics_process(delta: float) -> void:
 				_stop_goal_celebration()
 				reset_for_kickoff()
 		MatchState.HALF_TIME:
+			if _match_menus != null and _match_menus.is_summary_visible():
+				return
 			_half_time_timer -= delta
 			if _half_time_timer <= 0.0:
-				_match_half = 2
-				_half_elapsed_real = 0.0
-				_kickoff_team = MatchContext.TeamSide.AWAY
-				reset_for_kickoff()
+				_begin_second_half()
 		MatchState.FULL_TIME:
 			pass
 		_:
 			# MatchState.PLAYING
 			_half_elapsed_real += delta
-			if _half_elapsed_real >= half_duration_real_sec:
+			var half_target_sec: float = half_duration_real_sec
+			var match_clock_sec: float = (_half_elapsed_real / maxf(0.05, half_duration_real_sec)) * (45.0 * 60.0)
+			var should_blow: bool = false
+			if _ref_rules != null and _ball != null:
+				should_blow = _ref_rules.should_blow_whistle(
+					match_clock_sec,
+					45.0 * 60.0,
+					half_target_sec,
+					_ball.global_position,
+					pitch_half_extents.x,
+					delta,
+					_state == MatchState.PLAYING
+				)
+			else:
+				should_blow = (_half_elapsed_real >= half_target_sec)
+			if should_blow:
 				if _match_half == 1:
 					_state = MatchState.HALF_TIME
 					_half_time_timer = maxf(0.5, half_time_duration)
 					_set_all_ai_enabled(false)
 					_clear_offside()
+					if _ref_rules != null:
+						_ref_rules.clear_advantage()
 					if _match_audio != null:
 						_match_audio.play_whistle_long()
 					_show_banner("HALF TIME", 0.0)
+					if _menus_interactive_mode and _match_menus != null and _match_stats != null:
+						_match_menus.show_summary("HALF TIME", _home_score, _away_score, _match_stats.to_summary_dict(), false, false)
 				else:
 					_state = MatchState.FULL_TIME
 					_set_all_ai_enabled(false)
 					_clear_offside()
+					if _ref_rules != null:
+						_ref_rules.clear_advantage()
 					if _match_audio != null:
 						_match_audio.play_whistle_fulltime()
-					_show_banner("FULL TIME  Home %d - %d Away  (R: Rematch)" % [_home_score, _away_score], 0.0)
+					if _match_mode == 1 and _home_score == _away_score:
+						_show_banner("FULL TIME DRAW — PENALTIES!", 1.4)
+						start_penalty_shootout()
+					else:
+						_show_banner("FULL TIME  Home %d - %d Away  (R: Rematch)" % [_home_score, _away_score], 0.0)
+						if _menus_interactive_mode and _match_menus != null and _match_stats != null:
+							_match_menus.show_summary("FULL TIME", _home_score, _away_score, _match_stats.to_summary_dict(), true, _home_score == _away_score)
 			elif _banner_timer > 0.0:
 				_banner_timer -= delta
 				if _banner_timer <= 0.0:
@@ -667,6 +793,21 @@ func _build_roster_identities() -> void:
 			"build_scale": height_scale,
 			"number_color": Color(0.98, 0.96, 0.92, 1.0),
 		})
+	_home_bench.clear()
+	for bi: int in range(MAX_SUBS_PER_TEAM):
+		_home_bench.append({
+			"number": 12 + bi,
+			"name": BENCH_ROSTER_NAMES[bi % BENCH_ROSTER_NAMES.size()],
+			"role": BENCH_ROLES[bi % BENCH_ROLES.size()],
+			"used": false,
+			"skin_color": SKIN_PALETTE[(bi + 1) % SKIN_PALETTE.size()],
+			"hair_color": HAIR_PALETTE[(bi * 2) % HAIR_PALETTE.size()],
+			"boot_color": BOOT_PALETTE[(bi + 3) % BOOT_PALETTE.size()],
+			"height_scale": 1.0,
+			"build_scale": 1.0,
+			"number_color": Color(0.96, 0.98, 1.0, 1.0),
+		})
+	_subs_remaining = MAX_SUBS_PER_TEAM
 
 
 func _setup_broadcast_hud_styles() -> void:
@@ -1363,8 +1504,11 @@ func _update_player_pass_targets() -> void:
 
 func _rebuild_active_actor_lists() -> void:
 	_home_outfield.clear()
+	_away_outfield.clear()
 	_all_actors.clear()
 	for i: int in range(_home_ai_pool.size()):
+		if bool(_sent_off_home_slots.get(i, false)):
+			continue
 		if i == _human_slot_index and _player != null:
 			_home_outfield.append(_player)
 			_all_actors.append(_player)
@@ -1373,8 +1517,12 @@ func _rebuild_active_actor_lists() -> void:
 			_all_actors.append(_home_ai_pool[i])
 	if _home_gk != null:
 		_all_actors.append(_home_gk)
-	for opp: OpponentController in _away_ai_players:
+	for j: int in range(_away_ai_players.size()):
+		if bool(_sent_off_away_slots.get(j, false)):
+			continue
+		var opp: OpponentController = _away_ai_players[j]
 		if is_instance_valid(opp):
+			_away_outfield.append(opp)
 			_all_actors.append(opp)
 	if _away_gk != null:
 		_all_actors.append(_away_gk)
@@ -1538,6 +1686,27 @@ func _on_human_pass_targeted(_passer: Node3D, receiver: Node3D, _kick_type: Stri
 func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_dir: Vector3, kick_type: StringName, _spin_vec: Vector3) -> void:
 	if is_instance_valid(actor):
 		_last_kicker_actor = actor
+	if _shootout != null and _shootout.is_active() and _shootout.phase == PenaltyShootout.Phase.WAIT_SHOT:
+		_shootout.mark_ball_kicked()
+	if _match_stats != null and _match_context != null and is_instance_valid(actor):
+		var kt_side: int = _match_context.get_team_side(actor)
+		var st_idx: int = 0 if kt_side == MatchContext.TeamSide.HOME else 1
+		var k_meta: Dictionary = _actor_meta(actor)
+		if kick_type == &"shot":
+			var goal_x: float = _match_context.get_attack_goal_x(kt_side)
+			var to_goal_x: float = goal_x - _contact_world_pos.x
+			var on_tgt: bool = false
+			if _kick_dir.x * to_goal_x > 0.1 and absf(_kick_dir.x) > 0.08:
+				var t_hit: float = to_goal_x / _kick_dir.x
+				var hit_z: float = _contact_world_pos.z + _kick_dir.z * t_hit
+				on_tgt = absf(hit_z) <= _match_context.goal_mouth_half_z + 0.35
+			_match_stats.record_shot(st_idx, on_tgt, str(k_meta["key"]), int(k_meta["number"]), str(k_meta["name"]))
+		elif kick_type == &"pass" or kick_type == &"lob" or kick_type == &"through":
+			_match_stats.record_pass_attempt(st_idx, str(k_meta["key"]), int(k_meta["number"]), str(k_meta["name"]))
+			if _ref_rules != null and _state == MatchState.PLAYING:
+				var own_gx: float = _match_context.get_defend_goal_x(kt_side)
+				if (_kick_dir.x * (own_gx - _contact_world_pos.x)) > 0.25 and absf(_contact_world_pos.x - own_gx) < 28.0:
+					_ref_rules.notify_backpass(kt_side, _contact_world_pos, kick_type)
 	if _match_audio != null:
 		_match_audio.play_kick(kick_type)
 	if kick_type == &"shot" and _camera != null and _camera.has_method("add_impact_shake"):
@@ -1567,6 +1736,8 @@ func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_d
 			var throw_dir := Vector3(_kick_dir.x, 0.0, _kick_dir.z)
 			throw_dir = throw_dir.normalized() if throw_dir.length_squared() > 0.001 else Vector3.FORWARD
 			_ball.call("request_serve", Vector3(t_pos.x, 1.85, t_pos.z), throw_dir * 9.5 + Vector3(0.0, 4.6, 0.0), Vector3.ZERO, true)
+		if _ref_rules != null and _state == MatchState.PLAYING and is_instance_valid(actor):
+			_ref_rules.start_set_piece_lockout(actor.get_instance_id())
 		_begin_play_from_restart()
 		if was_direct_restart:
 			_clear_offside()
@@ -1580,6 +1751,10 @@ func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_d
 func _on_actor_tackle_started(_lunge_dir: Vector3, actor: Node3D) -> void:
 	if _match_audio != null:
 		_match_audio.play_tackle()
+	if _match_stats != null and _match_context != null and is_instance_valid(actor):
+		var t_side: int = _match_context.get_team_side(actor)
+		var t_meta: Dictionary = _actor_meta(actor)
+		_match_stats.record_tackle(0 if t_side == MatchContext.TeamSide.HOME else 1, str(t_meta["key"]), int(t_meta["number"]), str(t_meta["name"]))
 	if _match_vfx != null and is_instance_valid(actor):
 		_match_vfx.spawn_turf_burst(actor.global_position, _lunge_dir, 1.0)
 	if _capture_manager != null:
@@ -1625,11 +1800,22 @@ func _on_actor_ball_touched_raw(actor: Node3D, _contact_world_pos: Vector3, _dir
 		_begin_play_from_restart()
 	elif _state == MatchState.PLAYING and actor != null and _match_context != null:
 		var actor_team: int = _match_context.get_team_side(actor)
+		if _ref_rules != null and _ref_rules.set_piece_awaiting_other_touch:
+			if _ref_rules.notify_ball_touch_for_lockout(actor.get_instance_id()):
+				_start_set_piece(SetPieceType.FREE_KICK, -actor_team, actor.global_position, "DOUBLE TOUCH — FK")
+				return
+		if _match_stats != null and is_instance_valid(_last_kicker_actor) and _last_kicker_actor != actor:
+			var lk_team: int = _match_context.get_team_side(_last_kicker_actor)
+			if lk_team == actor_team and lk_team != 0:
+				var lm: Dictionary = _actor_meta(_last_kicker_actor)
+				_match_stats.record_pass_complete(0 if lk_team == MatchContext.TeamSide.HOME else 1, str(lm["key"]), int(lm["number"]), str(lm["name"]))
 		if _offside_pass_team != 0:
 			if actor_team == -_offside_pass_team:
 				_clear_offside()
 			elif actor_team == _offside_pass_team and _offside_candidates.has(actor):
 				_clear_offside()
+				if _match_stats != null:
+					_match_stats.record_offside(0 if actor_team == MatchContext.TeamSide.HOME else 1)
 				if _capture_manager != null:
 					_capture_manager.record_event("offside", actor.name)
 				_start_set_piece(SetPieceType.FREE_KICK, -actor_team, actor.global_position, "OFFSIDE!")
@@ -1645,12 +1831,29 @@ func _on_actor_ball_touched_raw(actor: Node3D, _contact_world_pos: Vector3, _dir
 
 
 func _on_goal_scored(scoring_side: StringName) -> void:
+	if _shootout != null and _shootout.is_active():
+		if _shootout.phase == PenaltyShootout.Phase.BALL_IN_FLIGHT or _shootout.phase == PenaltyShootout.Phase.WAIT_SHOT:
+			_shootout.resolve_current_kick(true, "GOAL!")
+			if _match_audio != null:
+				_match_audio.play_goal_stinger()
+			_show_banner("PENALTY GOAL!", 1.2)
+		return
 	if _state != MatchState.PLAYING:
 		return
 
 	var banner_text: String = "GOAL!"
-	var scoring_team: int = MatchContext.TeamSide.HOME if scoring_side == &"home" else MatchContext.TeamSide.AWAY
-	if scoring_side == &"home":
+	var eff_scoring_side: StringName = scoring_side
+	var scoring_team: int = MatchContext.TeamSide.HOME if eff_scoring_side == &"home" else MatchContext.TeamSide.AWAY
+	var s_idx: int = 0 if scoring_team == MatchContext.TeamSide.HOME else 1
+	var last_touch_team_idx: int = -1
+	if is_instance_valid(_last_kicker_actor) and _match_context != null:
+		var lt_side: int = _match_context.get_team_side(_last_kicker_actor)
+		if lt_side != 0:
+			last_touch_team_idx = 0 if lt_side == MatchContext.TeamSide.HOME else 1
+	var is_og: bool = RefereeRules.is_own_goal(s_idx, last_touch_team_idx)
+	var was_pen: bool = (_set_piece_type == SetPieceType.PENALTY_KICK)
+
+	if scoring_team == MatchContext.TeamSide.HOME:
 		_home_score += 1
 		_kickoff_team = MatchContext.TeamSide.AWAY
 	else:
@@ -1658,28 +1861,45 @@ func _on_goal_scored(scoring_side: StringName) -> void:
 		_kickoff_team = MatchContext.TeamSide.HOME
 
 	_goal_scorer = null
-	if is_instance_valid(_last_kicker_actor) and _last_kicker_actor is CharacterBody3D and _match_context != null and _match_context.get_team_side(_last_kicker_actor) == scoring_team:
+	if is_og and is_instance_valid(_last_kicker_actor) and _last_kicker_actor is CharacterBody3D:
+		_goal_scorer = _last_kicker_actor as CharacterBody3D
+	elif is_instance_valid(_last_kicker_actor) and _last_kicker_actor is CharacterBody3D and _match_context != null and _match_context.get_team_side(_last_kicker_actor) == scoring_team:
 		_goal_scorer = _last_kicker_actor as CharacterBody3D
 	elif _match_context != null:
 		var list: Array[CharacterBody3D] = _match_context.get_team_outfield(scoring_team)
 		if not list.is_empty():
 			_goal_scorer = list[list.size() - 1]
-	var scorer_tag: String = "HOME" if scoring_side == &"home" else "AWAY"
+	var scorer_tag: String = "HOME" if scoring_team == MatchContext.TeamSide.HOME else "AWAY"
+	var sc_num: int = 0
+	var sc_name: String = scorer_tag
+	var sc_key: String = ""
 	if is_instance_valid(_goal_scorer):
+		var sm: Dictionary = _actor_meta(_goal_scorer)
+		sc_num = int(sm["number"])
+		sc_name = str(sm["name"])
+		sc_key = str(sm["key"])
+		if sc_num > 0 and not sc_name.is_empty():
+			scorer_tag = "#%d %s" % [sc_num, sc_name]
 		var vis: Node = _goal_scorer.get_node_or_null("PlayerVisual")
-		if vis != null and vis.has_method("get_player_identity"):
-			var prof: Dictionary = vis.call("get_player_identity") as Dictionary
-			var s_num: int = int(prof.get("number", 0))
-			var s_name: String = str(prof.get("name", ""))
-			if s_num > 0 and not s_name.is_empty():
-				scorer_tag = "#%d %s" % [s_num, s_name]
-		if vis != null and vis.has_method("set_celebrating"):
+		if vis != null and vis.has_method("set_celebrating") and not is_og:
 			vis.call("set_celebrating", true)
 		var sc_z: float = -1.0 if _goal_scorer.global_position.z >= 0.0 else 1.0
 		_celebration_dir = Vector3(-float(scoring_team) * 0.35, 0.0, sc_z).normalized()
 		if _camera != null and _camera.has_method("start_goal_celebration"):
 			_camera.call("start_goal_celebration", _goal_scorer)
-	banner_text = "GOAL!  %s" % scorer_tag
+	if is_og:
+		banner_text = "OWN GOAL!  %s" % scorer_tag
+	else:
+		banner_text = "GOAL!  %s" % scorer_tag
+
+	if _ref_rules != null:
+		_ref_rules.record_stoppage_goal()
+		_ref_rules.clear_advantage()
+	if _match_stats != null:
+		var match_min: int = _get_display_minute()
+		_match_stats.record_goal(s_idx, match_min, sc_name, sc_num, sc_key, was_pen, is_og)
+	if _match_menus != null:
+		_match_menus.show_ticker(banner_text, Color(0.22, 0.90, 0.44, 0.92), 3.6)
 
 	_state = MatchState.GOAL_PAUSE
 	_pause_timer = maxf(0.0, goal_pause_duration)
@@ -1718,7 +1938,16 @@ func _stop_goal_celebration() -> void:
 
 
 func _on_gk_ball_parried(keeper: Node3D, _contact_world_pos: Vector3, _deflect_dir: Vector3) -> void:
+	if _shootout != null and _shootout.is_active():
+		_shootout.resolve_current_kick(false, "SAVED!")
+		if _match_audio != null:
+			_match_audio.play_gk_save()
+		_show_banner("SAVED!", 1.2)
+		return
 	_clear_offside()
+	if _match_stats != null and _match_context != null and is_instance_valid(keeper):
+		var ks: int = _match_context.get_team_side(keeper)
+		_match_stats.record_save(0 if ks == MatchContext.TeamSide.HOME else 1, "H:GK" if ks == MatchContext.TeamSide.HOME else "A:GK", 1, "GK")
 	if _match_audio != null:
 		_match_audio.play_gk_save()
 	if _capture_manager != null:
@@ -1728,7 +1957,22 @@ func _on_gk_ball_parried(keeper: Node3D, _contact_world_pos: Vector3, _deflect_d
 
 
 func _on_gk_ball_caught(keeper: Node3D, _contact_world_pos: Vector3) -> void:
+	if _shootout != null and _shootout.is_active():
+		_shootout.resolve_current_kick(false, "CAUGHT!")
+		if _match_audio != null:
+			_match_audio.play_gk_save()
+		_show_banner("SAVED!", 1.2)
+		return
 	_clear_offside()
+	if _match_stats != null and _match_context != null and is_instance_valid(keeper):
+		var ks: int = _match_context.get_team_side(keeper)
+		_match_stats.record_save(0 if ks == MatchContext.TeamSide.HOME else 1, "H:GK" if ks == MatchContext.TeamSide.HOME else "A:GK", 1, "GK")
+		if _ref_rules != null and _state == MatchState.PLAYING and _ref_rules.check_gk_backpass_violation(ks, true):
+			var box_edge_x: float = (-GOAL_LINE_X + PENALTY_BOX_DEPTH + 0.5) if ks == MatchContext.TeamSide.HOME else (GOAL_LINE_X - PENALTY_BOX_DEPTH - 0.5)
+			if _match_menus != null:
+				_match_menus.show_ticker("BACK-PASS! Indirect Free Kick", Color(0.96, 0.72, 0.16, 0.92), 3.4)
+			_start_set_piece(SetPieceType.FREE_KICK, -ks, Vector3(box_edge_x, 0.0, clampf(keeper.global_position.z, -10.0, 10.0)), "BACK-PASS — FK")
+			return
 	if _match_audio != null:
 		_match_audio.play_gk_save()
 	if _capture_manager != null:
@@ -1738,6 +1982,11 @@ func _on_gk_ball_caught(keeper: Node3D, _contact_world_pos: Vector3) -> void:
 
 
 func _on_ball_out_of_bounds(boundary: StringName, exit_pos: Vector3, last_touch_actor: Node3D) -> void:
+	if _shootout != null and _shootout.is_active():
+		if _shootout.phase == PenaltyShootout.Phase.BALL_IN_FLIGHT or _shootout.phase == PenaltyShootout.Phase.WAIT_SHOT:
+			_shootout.resolve_current_kick(false, "MISSED!")
+			_show_banner("MISSED!", 1.2)
+		return
 	if _state != MatchState.PLAYING:
 		return
 	_clear_offside()
@@ -1763,27 +2012,56 @@ func _on_ball_out_of_bounds(boundary: StringName, exit_pos: Vector3, last_touch_
 			if last_team == MatchContext.TeamSide.HOME:
 				_start_set_piece(SetPieceType.GOAL_KICK, MatchContext.TeamSide.AWAY, Vector3(47.0, 0.0, z_sign * 4.5), "GOAL KICK")
 			else:
+				if _match_stats != null:
+					_match_stats.record_corner(0)
 				_start_set_piece(SetPieceType.CORNER_KICK, MatchContext.TeamSide.HOME, Vector3(GOAL_LINE_X - 0.65, 0.0, z_sign * (pitch_half_extents.y - 0.65)), "CORNER KICK")
 		&"endline_west":
 			if last_team == MatchContext.TeamSide.AWAY:
 				_start_set_piece(SetPieceType.GOAL_KICK, MatchContext.TeamSide.HOME, Vector3(-47.0, 0.0, z_sign * 4.5), "GOAL KICK")
 			else:
+				if _match_stats != null:
+					_match_stats.record_corner(1)
 				_start_set_piece(SetPieceType.CORNER_KICK, MatchContext.TeamSide.AWAY, Vector3(-GOAL_LINE_X + 0.65, 0.0, z_sign * (pitch_half_extents.y - 0.65)), "CORNER KICK")
 
 
-func _on_foul_committed(offender: Node3D, _victim: Node3D, foul_pos: Vector3, _is_slide: bool) -> void:
+func _on_foul_committed(offender: Node3D, _victim: Node3D, foul_pos: Vector3, is_slide: bool) -> void:
 	if _state != MatchState.PLAYING or _match_context == null or not is_instance_valid(offender):
 		return
 	var off_team: int = _match_context.get_team_side(offender)
 	var award_team: int = -off_team
-	var in_own_box: bool = false
-	if off_team == MatchContext.TeamSide.HOME:
-		in_own_box = (foul_pos.x <= -GOAL_LINE_X + PENALTY_BOX_DEPTH and absf(foul_pos.z) <= PENALTY_BOX_HALF_Z)
-	else:
-		in_own_box = (foul_pos.x >= GOAL_LINE_X - PENALTY_BOX_DEPTH and absf(foul_pos.z) <= PENALTY_BOX_HALF_Z)
+	var off_slot: int = _find_slot_for_actor(offender, off_team)
+	var off_key: String = _slot_key_for_index(off_team, off_slot)
+	var off_fouls: int = int(_foul_counts.get(off_key, 0)) + 1
+	_foul_counts[off_key] = off_fouls
+	var off_meta: Dictionary = _actor_meta(offender)
+
+	if _match_stats != null:
+		_match_stats.record_foul(0 if off_team == MatchContext.TeamSide.HOME else 1, off_key, int(off_meta["number"]), str(off_meta["name"]))
+
+	var def_gx: float = _match_context.get_defend_goal_x(off_team)
+	var in_own_box: bool = absf(foul_pos.x - def_gx) <= PENALTY_BOX_DEPTH and absf(foul_pos.z) <= PENALTY_BOX_HALF_Z
+	var is_dogso: bool = absf(foul_pos.x - def_gx) <= 22.0 and absf(foul_pos.z) <= 13.0 and is_slide
+	var is_reckless: bool = is_slide or (off_fouls >= 3)
+
+	var card_req: StringName = &""
+	if _ref_rules != null:
+		card_req = _ref_rules.evaluate_foul_card(is_slide, is_dogso, is_reckless, off_fouls)
+
+	# Advantage check (never on penalty or direct red)
+	var award_has_ball: bool = int(_match_context.possession) == award_team
+	if _ref_rules != null and _ref_rules.try_start_advantage(award_team, foul_pos, in_own_box, card_req, off_slot, off_team, award_has_ball):
+		if _match_menus != null:
+			_match_menus.show_ticker("ADVANTAGE — PLAY ON", Color(0.96, 0.78, 0.14, 0.92), 2.2)
+		return
+
 	_clear_offside()
+	if card_req != &"" and off_slot >= 0:
+		_apply_card_by_key(off_key, off_team, off_slot, card_req)
+	if _ref_rules != null:
+		_ref_rules.record_stoppage_set_piece()
+
 	if in_own_box:
-		var pen_x: float = (-GOAL_LINE_X + 11.0) if off_team == MatchContext.TeamSide.HOME else (GOAL_LINE_X - 11.0)
+		var pen_x: float = (def_gx - signf(def_gx) * 11.0)
 		if _capture_manager != null:
 			_capture_manager.record_event("penalty", offender.name)
 		_start_set_piece(SetPieceType.PENALTY_KICK, award_team, Vector3(pen_x, 0.0, 0.0), "PENALTY!")
@@ -2083,6 +2361,8 @@ func _activate_human_on_slot(slot_idx: int) -> bool:
 		return false
 	if slot_idx < 0 or slot_idx >= _home_ai_pool.size():
 		return false
+	if bool(_sent_off_home_slots.get(slot_idx, false)):
+		return false
 	if slot_idx == _human_slot_index:
 		return false
 
@@ -2199,7 +2479,7 @@ func _find_closest_home_slot_to_ball(exclude_slot: int) -> int:
 	var best_slot: int = -1
 	var best_dist_sq: float = INF
 	for i: int in range(_home_ai_pool.size()):
-		if i == exclude_slot:
+		if i == exclude_slot or bool(_sent_off_home_slots.get(i, false)):
 			continue
 		var actor: CharacterBody3D = _player if (i == _human_slot_index and _player != null) else _home_ai_pool[i]
 		if not is_instance_valid(actor):
@@ -2326,6 +2606,12 @@ func toggle_pause() -> void:
 	var tree: SceneTree = get_tree()
 	if tree != null:
 		tree.paused = not tree.paused
+		if _match_menus != null:
+			if tree.paused:
+				if _menus_interactive_mode:
+					_match_menus.show_pause(_build_pause_data())
+			else:
+				_match_menus.hide_pause()
 		_update_status_label()
 
 
@@ -2526,6 +2812,27 @@ func reset_match() -> void:
 	_half_elapsed_real = 0.0
 	_half_time_timer = 0.0
 	_kickoff_team = MatchContext.TeamSide.HOME
+	_foul_counts.clear()
+	_sent_off_home_slots.clear()
+	_sent_off_away_slots.clear()
+	_subs_remaining = MAX_SUBS_PER_TEAM
+	_build_roster_identities()
+	if _ref_rules != null:
+		_ref_rules.reset_match()
+	if _match_stats != null:
+		_match_stats.reset()
+	if _shootout != null:
+		_shootout.reset()
+	if _match_context != null:
+		_match_context.attack_flip = 1
+	_apply_side_swap_to_world(1)
+	if _match_menus != null:
+		_match_menus.hide_summary()
+		_match_menus.hide_pause()
+		_match_menus.update_shootout_tracker({"active": false}, false)
+	var tree: SceneTree = get_tree()
+	if tree != null:
+		tree.paused = false
 	reset_for_kickoff()
 	_update_score_label()
 	_update_clock_label()
@@ -2699,13 +3006,17 @@ func _update_status_label() -> void:
 		if not slots.is_empty():
 			var idx: int = clampi(_human_slot_index, 0, slots.size() - 1)
 			slot_name = str(slots[idx].get("slot_name", &"LST"))
-	_status_label.text = "4-4-2 | Poss: %s | Cam: %s | Speed: %s%s | Slot: %s%s" % [
-		poss_text, get_camera_mode_name(), speed_str, paused_str, slot_name, spec_tag
+	var form_name: String = FormationData.get_formation_display_name(_selected_formation as FormationData.FormationType)
+	_status_label.text = "%s | Poss: %s | Cam: %s | Speed: %s%s | Slot: %s%s" % [
+		form_name, poss_text, get_camera_mode_name(), speed_str, paused_str, slot_name, spec_tag
 	]
 
 
 func _show_banner(text: String, duration: float) -> void:
 	if _banner_label != null:
+		var top_y: float = 104.0 if (_shootout != null and _shootout.is_active()) else 76.0
+		_banner_label.offset_top = top_y
+		_banner_label.offset_bottom = top_y + 42.0
 		_banner_label.text = text
 		_banner_label.visible = true
 		_banner_label.scale = Vector2(0.90, 0.90)
@@ -2717,3 +3028,460 @@ func _show_banner(text: String, duration: float) -> void:
 		_banner_tween.tween_property(_banner_label, "scale", Vector2(1.0, 1.0), 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 		_banner_tween.tween_property(_banner_label, "modulate", Color(1.0, 1.0, 1.0, 1.0), 0.14)
 	_banner_timer = maxf(0.0, duration)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Menus, Laws of the Game, Tactics, Substitutions & Penalty Shootout API
+# ──────────────────────────────────────────────────────────────────────────────
+
+func _setup_match_menus() -> void:
+	var hud: Node = _resolve_node(NodePath(""), "../HUD")
+	if hud == null:
+		return
+	_match_menus = MATCH_MENUS_SCRIPT.new() as MatchMenus
+	_match_menus.name = "MatchMenus"
+	add_child(_match_menus)
+	_match_menus.bind_hud(hud)
+	_match_menus.kickoff_requested.connect(_on_setup_kickoff_requested)
+	_match_menus.resume_requested.connect(func() -> void:
+		if is_match_paused():
+			toggle_pause()
+	)
+	_match_menus.restart_requested.connect(func() -> void:
+		reset_match()
+	)
+	_match_menus.open_setup_requested.connect(func() -> void:
+		get_tree().paused = true
+		_match_menus.show_setup(true)
+	)
+	_match_menus.start_second_half_requested.connect(func() -> void:
+		if _match_menus != null:
+			_match_menus.hide_summary()
+		get_tree().paused = false
+		_begin_second_half()
+	)
+	_match_menus.start_penalties_requested.connect(func() -> void:
+		if _match_menus != null:
+			_match_menus.hide_summary()
+		get_tree().paused = false
+		start_penalty_shootout()
+	)
+	_match_menus.formation_changed.connect(func(f_id: int) -> void:
+		set_team_formation(f_id)
+		if _match_menus != null and _match_menus.is_pause_visible():
+			_match_menus.show_pause(_build_pause_data())
+	)
+	_match_menus.mentality_changed.connect(func(m_val: int) -> void:
+		set_team_mentality(m_val as TeamCoordinator.TeamMentality)
+		if _match_menus != null and _match_menus.is_pause_visible():
+			_match_menus.show_pause(_build_pause_data())
+	)
+	_match_menus.substitution_requested.connect(func(slot_i: int, bench_i: int) -> void:
+		substitute_player(slot_i, bench_i)
+		if _match_menus != null and _match_menus.is_pause_visible():
+			_match_menus.show_pause(_build_pause_data())
+	)
+
+
+func _on_setup_kickoff_requested(config: Dictionary) -> void:
+	_match_mode = int(config.get("mode", 0))
+	_difficulty_level = int(config.get("difficulty", 1))
+	half_duration_real_sec = float(config.get("half_duration_sec", 180.0))
+	_side_swap_enabled = bool(config.get("side_swap", true))
+	var f_id: int = int(config.get("formation", FormationData.FormationType.ELEVEN_442))
+	var hk: Dictionary = config.get("home_kit", {})
+	var ak: Dictionary = config.get("away_kit", {})
+	if not hk.is_empty():
+		_active_home_jersey = hk["jersey"]
+		_active_home_shorts = hk["shorts"]
+		_active_home_socks = hk["socks"]
+	if not ak.is_empty():
+		_active_away_jersey = ak["jersey"]
+		_active_away_shorts = ak["shorts"]
+		_active_away_socks = ak["socks"]
+	_apply_team_kits()
+	set_team_formation(f_id)
+	set_difficulty(_difficulty_level)
+	if _match_menus != null:
+		_match_menus.show_setup(false)
+	var tree: SceneTree = get_tree()
+	if tree != null:
+		tree.paused = false
+	reset_match()
+	if _match_mode == 2:
+		start_penalty_shootout()
+
+
+func _apply_team_kits() -> void:
+	if _player != null:
+		var pv: Node = _player.get_node_or_null("PlayerVisual")
+		if pv != null and pv.has_method("apply_kit_colors"):
+			pv.call("apply_kit_colors", _active_home_jersey, _active_home_shorts, _active_home_socks)
+	for ai in _home_ai_pool:
+		if is_instance_valid(ai):
+			var v: Node = ai.get_node_or_null("PlayerVisual")
+			if v != null and v.has_method("apply_kit_colors"):
+				v.call("apply_kit_colors", _active_home_jersey, _active_home_shorts, _active_home_socks)
+	for opp in _away_ai_players:
+		if is_instance_valid(opp):
+			var v2: Node = opp.get_node_or_null("PlayerVisual")
+			if v2 != null and v2.has_method("apply_kit_colors"):
+				v2.call("apply_kit_colors", _active_away_jersey, _active_away_shorts, _active_away_socks)
+
+
+func set_team_formation(f_id: int) -> void:
+	_selected_formation = f_id
+	if _home_coordinator != null:
+		_home_coordinator.formation = f_id as FormationData.FormationType
+		_home_coordinator.update_assignments()
+	_update_status_label()
+
+
+func set_team_mentality(m: TeamCoordinator.TeamMentality) -> void:
+	if _home_coordinator != null:
+		_home_coordinator.set_mentality(m)
+		_home_coordinator.update_assignments()
+		if _match_menus != null:
+			_match_menus.show_ticker("MENTALITY: %s" % _home_coordinator.get_mentality_label(), Color(0.32, 0.72, 1.0, 0.90), 1.8)
+
+
+func set_difficulty(level: int) -> void:
+	_difficulty_level = clampi(level, 0, 2)
+	for opp in _away_ai_players:
+		if is_instance_valid(opp) and opp.has_method("apply_difficulty"):
+			opp.apply_difficulty(_difficulty_level)
+	for mate in _home_ai_pool:
+		if is_instance_valid(mate) and mate.has_method("apply_difficulty"):
+			mate.apply_difficulty(1) # Keep friendly AI balanced at PRO
+	if is_instance_valid(_home_gk) and _home_gk.has_method("apply_difficulty"):
+		_home_gk.call("apply_difficulty", 1)
+	if is_instance_valid(_away_gk) and _away_gk.has_method("apply_difficulty"):
+		_away_gk.call("apply_difficulty", _difficulty_level)
+
+
+func substitute_player(slot_idx: int, bench_idx: int) -> bool:
+	if _subs_remaining <= 0:
+		return false
+	if slot_idx < 0 or slot_idx >= _home_identities.size():
+		return false
+	if bench_idx < 0 or bench_idx >= _home_bench.size():
+		return false
+	if bool(_sent_off_home_slots.get(slot_idx, false)):
+		return false
+	var bench_entry: Dictionary = _home_bench[bench_idx]
+	if bool(bench_entry.get("used", false)):
+		return false
+
+	bench_entry["used"] = true
+	_home_bench[bench_idx] = bench_entry
+	var new_id: Dictionary = bench_entry.duplicate()
+	_home_identities[slot_idx] = new_id
+	_subs_remaining -= 1
+	if _ref_rules != null:
+		_ref_rules.record_stoppage_sub()
+
+	var actor: CharacterBody3D = _player if (slot_idx == _human_slot_index and _player != null) else (_home_ai_pool[slot_idx] if slot_idx < _home_ai_pool.size() else null)
+	if is_instance_valid(actor):
+		if actor.get("_stamina") != null:
+			actor.set("_stamina", 1.0)
+		var vis: Node = actor.get_node_or_null("PlayerVisual")
+		if vis != null and vis.has_method("apply_player_identity"):
+			vis.call("apply_player_identity", new_id)
+
+	if _match_menus != null:
+		_match_menus.show_ticker("SUB IN: #%d %s" % [int(new_id["number"]), String(new_id["name"])], Color(0.20, 0.88, 0.44, 0.92), 3.0)
+	_update_stamina_hud()
+	return true
+
+
+func _begin_second_half() -> void:
+	_match_half = 2
+	_half_elapsed_real = 0.0
+	_kickoff_team = MatchContext.TeamSide.AWAY
+	if _ref_rules != null:
+		_ref_rules.reset_half_stoppage()
+	if _side_swap_enabled and _match_context != null:
+		_match_context.attack_flip = -1
+		_apply_side_swap_to_world(-1)
+	reset_for_kickoff()
+
+
+func _apply_side_swap_to_world(flip: int) -> void:
+	if _east_goal_zone != null:
+		_east_goal_zone.set("scoring_side", &"home" if flip == 1 else &"away")
+	if _west_goal_zone != null:
+		_west_goal_zone.set("scoring_side", &"away" if flip == 1 else &"home")
+	if _player != null:
+		_player.set("goal_mouth_x", GOAL_LINE_X if flip == 1 else -GOAL_LINE_X)
+	if _home_gk != null:
+		var h_gx: float = -51.0 if flip == 1 else 51.0
+		_home_gk.set("goal_side", -1 if flip == 1 else 1)
+		_home_gk.set("spawn_position", Vector3(h_gx, 0.0, 0.0))
+		_home_gk.set("spawn_yaw_rad", 0.0 if flip == 1 else PI)
+	if _away_gk != null:
+		var a_gx: float = 51.0 if flip == 1 else -51.0
+		_away_gk.set("goal_side", 1 if flip == 1 else -1)
+		_away_gk.set("spawn_position", Vector3(a_gx, 0.0, 0.0))
+		_away_gk.set("spawn_yaw_rad", PI if flip == 1 else 0.0)
+	for mate in _home_ai_pool:
+		if is_instance_valid(mate):
+			mate.attack_goal_x = GOAL_LINE_X if flip == 1 else -GOAL_LINE_X
+			mate.defend_goal_x = -GOAL_LINE_X if flip == 1 else GOAL_LINE_X
+	for opp in _away_ai_players:
+		if is_instance_valid(opp):
+			opp.attack_goal_x = -GOAL_LINE_X if flip == 1 else GOAL_LINE_X
+			opp.defend_goal_x = GOAL_LINE_X if flip == 1 else -GOAL_LINE_X
+
+
+func _get_display_minute() -> int:
+	var half_frac: float = clampf(_half_elapsed_real / maxf(0.1, half_duration_real_sec), 0.0, 1.15)
+	var base_min: int = 0 if _match_half == 1 else 45
+	return maxi(1, base_min + int(ceil(half_frac * 45.0)))
+
+
+func _slot_key_for_index(team_side: int, slot_idx: int) -> String:
+	var prefix: String = "H:" if team_side == MatchContext.TeamSide.HOME else "A:"
+	return prefix + str(maxi(0, slot_idx))
+
+
+func _find_slot_for_actor(actor: Node3D, team_side: int) -> int:
+	if team_side == MatchContext.TeamSide.HOME:
+		if actor == _player:
+			return _human_slot_index
+		if actor is OpponentController:
+			return _home_ai_pool.find(actor as OpponentController)
+	else:
+		if actor is OpponentController:
+			return _away_ai_players.find(actor as OpponentController)
+	return -1
+
+
+func _actor_meta(actor: Node3D) -> Dictionary:
+	if not is_instance_valid(actor) or _match_context == null:
+		return {"key": "", "number": 0, "name": "Player"}
+	var ts: int = _match_context.get_team_side(actor)
+	var sl: int = _find_slot_for_actor(actor, ts)
+	var k: String = _slot_key_for_index(ts, sl)
+	var vis: Node = actor.get_node_or_null("PlayerVisual")
+	if vis != null and vis.has_method("get_player_identity"):
+		var id_d: Dictionary = vis.call("get_player_identity") as Dictionary
+		return {"key": k, "number": int(id_d.get("number", sl + 2)), "name": str(id_d.get("name", actor.name))}
+	return {"key": k, "number": sl + 2, "name": actor.name}
+
+
+func _apply_card_by_key(actor_key: String, team_side: int, slot_idx: int, req_card: StringName) -> StringName:
+	if _ref_rules == null:
+		return &"none"
+	var result: StringName = _ref_rules.issue_card(actor_key, req_card)
+	if result == &"none":
+		return result
+	var ids: Array[Dictionary] = _home_identities if team_side == MatchContext.TeamSide.HOME else _away_identities
+	var pname: String = String(ids[slot_idx].get("name", "#%d" % (slot_idx + 2))) if (slot_idx >= 0 and slot_idx < ids.size()) else "Player"
+	var pnum: int = int(ids[slot_idx].get("number", slot_idx + 2)) if (slot_idx >= 0 and slot_idx < ids.size()) else slot_idx + 2
+	var st_team: int = 0 if team_side == MatchContext.TeamSide.HOME else 1
+	if result == &"yellow":
+		if _match_stats != null:
+			_match_stats.record_card(st_team, false, actor_key, pnum, pname)
+		if _match_menus != null:
+			_match_menus.show_ticker("YELLOW CARD  #%d %s" % [pnum, pname], Color(0.98, 0.84, 0.12, 0.96), 3.4)
+	elif result == &"second_yellow" or result == &"red":
+		if _match_stats != null:
+			_match_stats.record_card(st_team, true, actor_key, pnum, pname)
+		var label_t: String = "2ND YELLOW -> RED!" if result == &"second_yellow" else "RED CARD!"
+		if _match_menus != null:
+			_match_menus.show_ticker("%s  #%d %s" % [label_t, pnum, pname], Color(0.96, 0.18, 0.20, 0.98), 4.0)
+		_send_off_slot(team_side, slot_idx)
+	return result
+
+
+func _send_off_slot(team_side: int, slot_idx: int) -> void:
+	if slot_idx < 0:
+		return
+	if team_side == MatchContext.TeamSide.HOME:
+		_sent_off_home_slots[slot_idx] = true
+		if slot_idx == _human_slot_index:
+			var next_slot: int = _find_closest_home_slot_to_ball(slot_idx)
+			if next_slot >= 0:
+				_activate_human_on_slot(next_slot)
+			else:
+				set_spectator_mode(true)
+		if slot_idx < _home_ai_pool.size() and is_instance_valid(_home_ai_pool[slot_idx]):
+			_park_actor(_home_ai_pool[slot_idx])
+			if _match_context != null:
+				_match_context.unregister_player(_home_ai_pool[slot_idx])
+	else:
+		_sent_off_away_slots[slot_idx] = true
+		if slot_idx < _away_ai_players.size() and is_instance_valid(_away_ai_players[slot_idx]):
+			_park_actor(_away_ai_players[slot_idx])
+			if _match_context != null:
+				_match_context.unregister_player(_away_ai_players[slot_idx])
+	_rebuild_active_actor_lists()
+	_update_player_pass_targets()
+	if _home_coordinator != null:
+		_home_coordinator.update_assignments()
+	if _away_coordinator != null:
+		_away_coordinator.update_assignments()
+
+
+func _build_pause_data() -> Dictionary:
+	var slots: Array[Dictionary] = FormationData.get_slots(_selected_formation as FormationData.FormationType)
+	var active_list: Array[Dictionary] = []
+	for i: int in range(_home_identities.size()):
+		var id_d: Dictionary = _home_identities[i]
+		var actor: CharacterBody3D = _player if (i == _human_slot_index and _player != null) else (_home_ai_pool[i] if i < _home_ai_pool.size() else null)
+		var sta: float = 1.0
+		if is_instance_valid(actor) and actor.has_method("get_stamina"):
+			sta = float(actor.call("get_stamina"))
+		var key: String = _slot_key_for_index(MatchContext.TeamSide.HOME, i)
+		var role_str: String = String(slots[i].get("slot_name", "SUB")) if i < slots.size() else "SUB"
+		active_list.append({
+			"slot": i,
+			"number": int(id_d.get("number", i + 2)),
+			"name": String(id_d.get("name", "")),
+			"role": role_str,
+			"stamina": sta,
+			"yellow": _ref_rules.get_yellow_count(key) if _ref_rules != null else 0,
+			"red": bool(_sent_off_home_slots.get(i, false)),
+		})
+	return {
+		"formation": _selected_formation,
+		"mentality": int(_home_coordinator.mentality) if _home_coordinator != null else 0,
+		"subs_remaining": _subs_remaining,
+		"active_players": active_list,
+		"bench_players": _home_bench.duplicate(true),
+	}
+
+
+func start_penalty_shootout() -> void:
+	if _shootout == null:
+		return
+	_stop_goal_celebration()
+	_clear_offside()
+	_shootout.start(0)
+	_setup_shootout_kick()
+
+
+func _setup_shootout_kick() -> void:
+	if _shootout == null or _ball == null:
+		return
+	var human_kicking: bool = (_shootout.current_team == 0)
+	_shootout_gk_dived = false
+	_shootout_ai_kick_timer = PenaltyShootout.WAIT_AI_SHOT_SEC
+	_state = MatchState.SET_PIECE_WAIT
+	_set_piece_type = SetPieceType.PENALTY_KICK
+	_set_piece_team = MatchContext.TeamSide.HOME if human_kicking else MatchContext.TeamSide.AWAY
+	_set_all_ai_enabled(false)
+
+	# Park all outfielders out of the way, keep only taker + defending GK on the East penalty box.
+	var pen_spot := Vector3(GOAL_LINE_X - 11.0, 0.20, 0.0)
+	_set_piece_spot = Vector3(pen_spot.x, 0.0, 0.0)
+	for m in _home_ai_pool:
+		if is_instance_valid(m):
+			m.global_position = Vector3(12.0, 0.0, float(_home_ai_pool.find(m) - 5) * 1.8)
+			m.velocity = Vector3.ZERO
+	for o in _away_ai_players:
+		if is_instance_valid(o):
+			o.global_position = Vector3(8.0, 0.0, float(_away_ai_players.find(o) - 5) * 1.8)
+			o.velocity = Vector3.ZERO
+
+	var taker: CharacterBody3D = null
+	var gk: CharacterBody3D = _away_gk if human_kicking else _home_gk
+	if is_instance_valid(gk):
+		gk.global_position = Vector3(GOAL_LINE_X - 0.55, 0.0, 0.0)
+		gk.velocity = Vector3.ZERO
+		gk.rotation.y = PI
+		if gk.has_method("set_ai_enabled"):
+			gk.call("set_ai_enabled", human_kicking)
+		gk.reset_physics_interpolation()
+
+	if is_instance_valid(_home_gk if human_kicking else _away_gk):
+		var idle_gk: CharacterBody3D = _home_gk if human_kicking else _away_gk
+		idle_gk.global_position = Vector3(0.0, 0.0, -18.0)
+		idle_gk.velocity = Vector3.ZERO
+		if idle_gk.has_method("set_ai_enabled"):
+			idle_gk.call("set_ai_enabled", false)
+
+	if human_kicking:
+		if is_instance_valid(_player):
+			_unpark_actor(_player, Vector3(pen_spot.x - 1.1, 0.0, 0.0), Vector3.ZERO, 0.0)
+			taker = _player
+	else:
+		if not _away_ai_players.is_empty():
+			var idx: int = _shootout.kick_index_away % _away_ai_players.size()
+			taker = _away_ai_players[idx]
+			if is_instance_valid(taker):
+				_unpark_actor(taker, Vector3(pen_spot.x - 1.1, 0.0, 0.0), Vector3.ZERO, 0.0)
+				taker.set_ai_enabled(false)
+
+	_set_piece_taker = taker
+	_ball.call("request_serve", pen_spot, Vector3.ZERO, Vector3.ZERO, false)
+	if _camera != null and _camera.has_method("set_penalty_camera"):
+		_camera.call("set_penalty_camera", true, taker, GOAL_LINE_X)
+	_shootout.mark_setup_done()
+	if _match_menus != null:
+		_match_menus.update_shootout_tracker(_shootout.get_tracker_state(), human_kicking)
+	if _banner_label != null:
+		_banner_label.visible = false
+
+
+func _process_penalty_shootout(delta: float) -> void:
+	if _shootout == null:
+		return
+	var human_kicking: bool = (_shootout.current_team == 0)
+
+	# Human controls defending GK when AWAY kicks
+	if not human_kicking and (_shootout.phase == PenaltyShootout.Phase.WAIT_SHOT or _shootout.phase == PenaltyShootout.Phase.BALL_IN_FLIGHT):
+		if is_instance_valid(_home_gk) and not _shootout_gk_dived:
+			var move_z: float = 0.0
+			if Input.is_action_pressed("move_up") or Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+				move_z -= 1.0
+			if Input.is_action_pressed("move_down") or Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+				move_z += 1.0
+			var want_dive: bool = Input.is_action_just_pressed("kick_lob") or Input.is_action_just_pressed("kick_shot") or Input.is_key_pressed(KEY_SPACE)
+			if want_dive and _home_gk.has_method("trigger_manual_dive"):
+				_shootout_gk_dived = true
+				_home_gk.call("trigger_manual_dive", move_z, Input.is_key_pressed(KEY_SHIFT))
+			else:
+				_home_gk.global_position.z = clampf(_home_gk.global_position.z + move_z * 4.4 * delta, -3.1, 3.1)
+
+		if _shootout.phase == PenaltyShootout.Phase.WAIT_SHOT:
+			_shootout_ai_kick_timer -= delta
+			if _shootout_ai_kick_timer <= 0.0 and _ball != null:
+				var aim_z: float = [-2.6, 2.5, -1.8, 2.7, 0.2][_shootout.kick_index_away % 5]
+				var s_dir := Vector3(11.0, 0.0, aim_z).normalized()
+				_ball.call("request_kick", s_dir, 22.0, 1.5 + float(_shootout.kick_index_away % 2) * 1.4, false, 0.5, Vector3.ZERO, &"shot", _set_piece_taker)
+				_shootout.mark_ball_kicked()
+
+	var ev: StringName = _shootout.tick(delta)
+	if ev == &"next_kick":
+		_setup_shootout_kick()
+	elif ev == &"finished":
+		_state = MatchState.FULL_TIME
+		if _camera != null and _camera.has_method("set_penalty_camera"):
+			_camera.call("set_penalty_camera", false)
+		if _match_audio != null:
+			_match_audio.play_whistle_fulltime()
+		if _match_menus != null:
+			_match_menus.update_shootout_tracker({"active": false}, false)
+			var w_str: String = "HOME" if _shootout.winner_team == 0 else "AWAY"
+			_show_banner("SHOOTOUT WINNER: %s (%d-%d)" % [w_str, _shootout.home_score, _shootout.away_score], 0.0)
+			if _menus_interactive_mode and _match_stats != null:
+				_match_menus.show_summary("PENALTY SHOOTOUT", _shootout.home_score, _shootout.away_score, _match_stats.to_summary_dict(), true, false, _shootout.winner_team)
+	elif _match_menus != null:
+		_match_menus.update_shootout_tracker(_shootout.get_tracker_state(), human_kicking)
+
+
+func get_referee_rules() -> RefereeRules:
+	return _ref_rules
+
+
+func get_match_stats() -> MatchStats:
+	return _match_stats
+
+
+func get_penalty_shootout() -> PenaltyShootout:
+	return _shootout
+
+
+func get_match_menus() -> MatchMenus:
+	return _match_menus

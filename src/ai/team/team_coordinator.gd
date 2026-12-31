@@ -14,9 +14,16 @@ enum TacticalRole {
 	SUPPORT_GK_BUILDUP,
 }
 
+enum TeamMentality {
+	DEFENSIVE = -1,
+	BALANCED = 0,
+	ATTACKING = 1,
+}
+
 @export var team_side: int = 1
 @export var formation: FormationData.FormationType = FormationData.FormationType.ELEVEN_442
 @export var auto_select_formation: bool = true
+@export var mentality: TeamMentality = TeamMentality.BALANCED
 
 var _ctx: MatchContext = null
 var _roles: Dictionary = {}
@@ -47,11 +54,28 @@ func set_match_context(ctx: MatchContext) -> void:
 	_ctx = ctx
 
 
+func set_mentality(m: TeamMentality) -> void:
+	mentality = m
+
+
+func get_mentality_label() -> String:
+	match mentality:
+		TeamMentality.DEFENSIVE:
+			return "DEF"
+		TeamMentality.ATTACKING:
+			return "ATT"
+		_:
+			return "BAL"
+
+
 func get_effective_formation() -> FormationData.FormationType:
 	if auto_select_formation and is_instance_valid(_ctx):
 		var count: int = _ctx.get_team_outfield(team_side).size()
 		if count >= 7:
-			if formation == FormationData.FormationType.ELEVEN_442 or formation == FormationData.FormationType.ELEVEN_433:
+			if formation == FormationData.FormationType.ELEVEN_442 \
+				or formation == FormationData.FormationType.ELEVEN_433 \
+				or formation == FormationData.FormationType.ELEVEN_4231 \
+				or formation == FormationData.FormationType.ELEVEN_352:
 				return formation
 			return FormationData.FormationType.ELEVEN_442
 		return FormationData.get_default_formation_for_count(count)
@@ -150,18 +174,20 @@ func update_assignments() -> void:
 	var own_gk: CharacterBody3D = _ctx.get_team_gk(team_side)
 	var own_gk_holding: bool = _ctx.ball_held_by_gk and is_instance_valid(own_gk) and _ctx.gk_holder == own_gk
 
+	var eff_side: int = team_side * (_ctx.attack_flip if is_instance_valid(_ctx) else 1)
 	for i: int in range(roster.size()):
 		var actor: CharacterBody3D = roster[i]
 		var slot_idx: int = i % maxi(1, slots.size())
 		var id: int = actor.get_instance_id()
 		_slot_indices[id] = slot_idx
 		_anchors[id] = FormationData.get_dynamic_anchor(
-			team_side,
+			eff_side,
 			slot_idx,
 			eff_form,
 			_ctx.ball_pos,
 			team_has_ball,
-			_ctx.pitch_half_extents
+			_ctx.pitch_half_extents,
+			float(mentality)
 		)
 
 	if own_gk_holding:
@@ -236,7 +262,8 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 		_anchors[cid] = Vector3(_ctx.ball_pos.x, 0.0, _ctx.ball_pos.z)
 		assigned[cid] = true
 
-	var attack_dir_x: float = -float(team_side)
+	var eff_side: int = team_side * (_ctx.attack_flip if is_instance_valid(_ctx) else 1)
+	var attack_dir_x: float = -float(eff_side)
 	var ball_pos: Vector3 = _ctx.ball_pos
 
 	# Dedicated pass receiver lock-on while a team pass is in flight.
@@ -305,6 +332,7 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 
 	# Remaining DEF -> REST_DEFENSE (push ball-side fullback into overlap when ball is in midfield/attack).
 	var ball_prog_norm: float = clampf((ball_pos.x * attack_dir_x + _ctx.pitch_half_extents.x) / maxf(1.0, _ctx.pitch_half_extents.x * 2.0), 0.0, 1.0)
+	var overlap_thresh: float = 0.56 if mentality == TeamMentality.DEFENSIVE else (0.28 if mentality == TeamMentality.ATTACKING else 0.42)
 	for p: CharacterBody3D in roster:
 		var pid: int = p.get_instance_id()
 		if assigned.has(pid):
@@ -314,7 +342,7 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 		var line_nm: StringName = slot_inf.get("line", &"MID") as StringName
 		if line_nm == &"DEF":
 			_roles[pid] = TacticalRole.REST_DEFENSE
-			if (slot_nm == &"LB" or slot_nm == &"RB") and ball_prog_norm >= 0.42:
+			if (slot_nm == &"LB" or slot_nm == &"RB") and ball_prog_norm >= overlap_thresh:
 				var same_flank: bool = (ball_pos.z * p.global_position.z) >= -2.0
 				if same_flank:
 					var ov_a: Vector3 = _anchors[pid]
