@@ -5,6 +5,7 @@ signal standing_tackle_started(lunge_dir: Vector3)
 signal skill_move_started(skill_name: StringName, side: StringName)
 signal tackle_staggered(duration: float)
 signal shoulder_barge_started(side: StringName)
+signal foul_committed(offender: Node3D, victim: Node3D, foul_pos: Vector3, is_slide: bool)
 
 enum AIState {
 	DEFEND_JOCKEY,
@@ -48,7 +49,13 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 @export var team_side: int = 1
 @export var formation_slot_index: int = 0
 @export var decision_interval: float = 0.10
-@export var teammate_separation_dist: float = 1.65
+@export var teammate_separation_dist: float = 1.85
+
+@export var stamina_enabled: bool = true
+@export var sprint_drain_rate: float = 0.08
+@export var jog_regen_rate: float = 0.07
+@export var idle_regen_rate: float = 0.15
+@export var low_stamina_threshold: float = 0.25
 
 @export var player_path: NodePath
 @export var ball_path: NodePath
@@ -133,7 +140,9 @@ var _stagger_timer: float = 0.0
 var _stagger_push_timer: float = 0.0
 var _stagger_push_vel: Vector3 = Vector3.ZERO
 var _tackle_hit_ball: bool = false
+var _tackle_foul_emitted: bool = false
 var _tackle_dir: Vector3 = Vector3.LEFT
+var _stamina: float = 1.0
 
 var _shot_charging: bool = false
 var _shot_is_lob: bool = false
@@ -291,6 +300,10 @@ func is_staggered() -> bool:
 	return _stagger_timer > 0.0
 
 
+func get_stamina() -> float:
+	return _stamina
+
+
 func can_start_tackle() -> bool:
 	return _tackle_active_timer <= 0.0 and _tackle_recovery_timer <= 0.0 and _tackle_cooldown_timer <= 0.0 and _stagger_timer <= 0.0
 
@@ -363,6 +376,7 @@ func try_standing_tackle() -> bool:
 	_tackle_reaction_timer = 0.0
 	_tackle_active_timer = tackle_active_duration
 	_tackle_hit_ball = false
+	_tackle_foul_emitted = false
 	_tackle_dir = dir
 	_ai_state = AIState.TACKLE_LUNGE
 	_current_band = &"sprint"
@@ -404,6 +418,8 @@ func reset_to_start() -> void:
 	_stagger_push_timer = 0.0
 	_stagger_push_vel = Vector3.ZERO
 	_tackle_hit_ball = false
+	_tackle_foul_emitted = false
+	_stamina = 1.0
 	_tackle_dir = Vector3(-float(team_side), 0.0, 0.0)
 	_shot_cooldown_timer = 0.0
 	_shot_variance_idx = 0
@@ -806,6 +822,16 @@ func _process_coordinated_ai(
 			_last_offball_decision = offball
 			_last_intent_label = offball.get("intent_label", &"") as StringName
 			var target_pos: Vector3 = offball.get("target_pos", _team_coordinator.get_anchor(self)) as Vector3
+			if (
+				role != TeamCoordinator.TacticalRole.SUPPORT_SHORT
+				and is_instance_valid(_match_context.carrier)
+				and _match_context.carrier != self
+				and _match_context.get_team_side(_match_context.carrier) == team_side
+			):
+				var from_car := Vector3(target_pos.x - _match_context.carrier.global_position.x, 0.0, target_pos.z - _match_context.carrier.global_position.z)
+				if from_car.length() < 4.5:
+					var car_push: Vector3 = from_car.normalized() if from_car.length_squared() > 0.001 else Vector3(-float(team_side), 0.0, 1.0 if global_position.z >= _match_context.carrier.global_position.z else -1.0).normalized()
+					target_pos = _clamp_point_to_pitch(_match_context.carrier.global_position + car_push * 4.8)
 			var to_anchor := Vector3(target_pos.x - global_position.x, 0.0, target_pos.z - global_position.z)
 			var a_dist: float = to_anchor.length()
 			var raw_dir: Vector3 = to_anchor / a_dist if a_dist > 0.45 else Vector3.ZERO
@@ -1173,6 +1199,7 @@ func _check_tackle_hit() -> bool:
 	var ball_pos: Vector3 = _ball.global_position
 	var rel_y: float = ball_pos.y - global_position.y
 	if rel_y < 0.0 or rel_y > tackle_max_height:
+		_check_ai_foul_contact()
 		return false
 	var to_ball := Vector3(ball_pos.x - global_position.x, 0.0, ball_pos.z - global_position.z)
 	var dist: float = to_ball.length()
@@ -1190,7 +1217,25 @@ func _check_tackle_hit() -> bool:
 			if sqrt(bp_dx * bp_dx + bp_dz * bp_dz) <= 1.75 or sqrt(op_dx * op_dx + op_dz * op_dz) <= 1.95:
 				victim.call("apply_tackle_stagger", tackle_victim_stagger)
 		return true
+	_check_ai_foul_contact()
 	return false
+
+
+func _check_ai_foul_contact() -> void:
+	if _tackle_foul_emitted or _tackle_hit_ball or not is_instance_valid(_ball):
+		return
+	var bpos: Vector3 = _ball.global_position
+	var ball_dist: float = Vector2(bpos.x - global_position.x, bpos.z - global_position.z).length()
+	if ball_dist <= 1.55:
+		return
+	var opp: CharacterBody3D = _get_nearest_opponent(global_position)
+	if is_instance_valid(opp):
+		var odist: float = Vector2(opp.global_position.x - global_position.x, opp.global_position.z - global_position.z).length()
+		if odist <= 0.78:
+			_tackle_foul_emitted = true
+			if opp.has_method("apply_tackle_stagger"):
+				opp.call("apply_tackle_stagger", tackle_victim_stagger)
+			foul_committed.emit(self, opp, opp.global_position, false)
 
 
 func _apply_locomotion(desired_dir: Vector3, band: StringName, speed_scale: float, delta: float) -> void:
@@ -1207,6 +1252,9 @@ func _apply_locomotion(desired_dir: Vector3, band: StringName, speed_scale: floa
 		active_turn_high = close_control_turn_rate_high
 	elif band == &"sprint":
 		active_speed = sprint_speed
+		if stamina_enabled and _stamina < low_stamina_threshold:
+			var stam_t: float = clampf(_stamina / maxf(0.01, low_stamina_threshold), 0.0, 1.0)
+			active_speed = lerpf(jog_speed * 1.05, sprint_speed, stam_t)
 		active_accel = sprint_accel
 		active_decel = sprint_decel
 		active_turn_high = sprint_turn_rate_high
@@ -1245,6 +1293,14 @@ func _apply_locomotion(desired_dir: Vector3, band: StringName, speed_scale: floa
 
 	velocity = Vector3(horiz_vel.x, 0.0, horiz_vel.z)
 	move_and_slide()
+	if stamina_enabled:
+		var post_speed: float = Vector2(velocity.x, velocity.z).length()
+		if band == &"sprint" and post_speed > 5.5:
+			_stamina = maxf(0.0, _stamina - sprint_drain_rate * delta)
+		elif post_speed < 0.8:
+			_stamina = minf(1.0, _stamina + idle_regen_rate * delta)
+		else:
+			_stamina = minf(1.0, _stamina + jog_regen_rate * delta)
 	_clamp_to_pitch()
 
 

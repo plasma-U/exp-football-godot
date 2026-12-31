@@ -5,12 +5,15 @@ signal goal_scored(scoring_side: StringName)
 @export var flash_color: Color = Color(0.15, 1.0, 0.25, 0.65)
 @export var flash_duration: float = 0.9
 @export var goal_line_x: float = 20.0
+@export var goal_depth: float = 2.6
 @export var goal_side: int = 1
 @export var scoring_side: StringName = &"player"
 @export var ball_radius: float = 0.2
 @export var inner_post_z: float = 3.57
 @export var crossbar_bottom_y: float = 2.44
+@export var hide_volume_when_idle: bool = false
 
+var _volume_mesh: MeshInstance3D
 var _zone_mat: StandardMaterial3D
 var _default_color: Color = Color(0.95, 0.15, 0.15, 0.28)
 var _flash_timer: float = 0.0
@@ -19,13 +22,15 @@ var _overlapping_bodies: Array[Node3D] = []
 var _tracked_ball: Node3D
 
 func _ready() -> void:
-	var volume_mesh: MeshInstance3D = get_node_or_null("GoalVolumeMesh") as MeshInstance3D
-	if volume_mesh != null:
-		var source_mat: Material = volume_mesh.get_active_material(0)
+	_volume_mesh = get_node_or_null("GoalVolumeMesh") as MeshInstance3D
+	if _volume_mesh != null:
+		var source_mat: Material = _volume_mesh.get_active_material(0)
 		if source_mat is StandardMaterial3D:
 			_zone_mat = (source_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
-			volume_mesh.material_override = _zone_mat
+			_volume_mesh.material_override = _zone_mat
 			_default_color = _zone_mat.albedo_color
+		if hide_volume_when_idle:
+			_volume_mesh.visible = false
 	var goal_node: Node = get_parent()
 	if goal_node != null and goal_node.get_parent() != null:
 		_tracked_ball = goal_node.get_parent().get_node_or_null("Ball") as Node3D
@@ -37,6 +42,8 @@ func _physics_process(delta: float) -> void:
 		_flash_timer = maxf(0.0, _flash_timer - delta)
 		if _flash_timer <= 0.0:
 			_apply_color(_default_color)
+			if hide_volume_when_idle and _volume_mesh != null:
+				_volume_mesh.visible = false
 
 	_prune_overlapping_bodies()
 	if _has_valid_goal_ball():
@@ -51,6 +58,8 @@ func is_flashing() -> bool:
 func reset_flash(suppress_current_ball: bool = false) -> void:
 	_flash_timer = 0.0
 	_apply_color(_default_color)
+	if hide_volume_when_idle and _volume_mesh != null:
+		_volume_mesh.visible = false
 	_prune_overlapping_bodies()
 	_goal_latched = _has_valid_goal_ball() if suppress_current_ball else false
 
@@ -72,6 +81,8 @@ func _trigger_flash() -> void:
 	_goal_latched = true
 	_flash_timer = flash_duration
 	_apply_color(flash_color)
+	if _volume_mesh != null:
+		_volume_mesh.visible = true
 	goal_scored.emit(scoring_side)
 
 func _is_ball_body(body: Node3D) -> bool:
@@ -80,8 +91,10 @@ func _is_ball_body(body: Node3D) -> bool:
 func _is_whole_ball_in_goal(body: Node3D) -> bool:
 	var pos: Vector3 = body.global_position
 	var past_line: bool = pos.x >= goal_line_x + ball_radius if goal_side >= 0 else pos.x <= -goal_line_x - ball_radius
+	var within_depth: bool = pos.x <= goal_line_x + goal_depth if goal_side >= 0 else pos.x >= -goal_line_x - goal_depth
 	return (
 		past_line
+		and within_depth
 		and absf(pos.z) <= inner_post_z
 		and pos.y <= crossbar_bottom_y
 	)

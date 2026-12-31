@@ -1,12 +1,31 @@
 extends Node
 class_name Match11v11Controller
 
-enum MatchState { PLAYING, GOAL_PAUSE }
+enum MatchState {
+	KICKOFF_WAIT,
+	PLAYING,
+	GOAL_PAUSE,
+	SET_PIECE_WAIT,
+	HALF_TIME,
+	FULL_TIME,
+}
+
+enum SetPieceType {
+	NONE,
+	THROW_IN,
+	GOAL_KICK,
+	CORNER_KICK,
+	FREE_KICK,
+	PENALTY_KICK,
+}
 
 const PITCH_HALF_EXTENTS := Vector2(52.5, 34.0)
 const GOAL_LINE_X: float = 52.5
 const PENALTY_BOX_DEPTH: float = 16.5
 const PENALTY_BOX_HALF_Z: float = 20.16
+const CENTER_CIRCLE_CLEARANCE: float = 9.6
+const SET_PIECE_AI_DELAY: float = 0.72
+const KICKOFF_AI_DELAY: float = 0.35
 
 const PLAYER_START_SLOT: int = 8
 const AWAY_AI_SLOTS: Array[int] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
@@ -27,6 +46,7 @@ const PLAYER_VISUAL_SCENE := preload("res://src/visual/player_visual.tscn")
 const OPPONENT_SCRIPT := preload("res://src/ai/opponent_controller.gd")
 const DEBUG_DRAWER_SCRIPT := preload("res://src/debug/tactical_debug_drawer.gd")
 const DEBUG_CAPTURE_SCRIPT := preload("res://src/debug/debug_capture_manager.gd")
+const MATCH_AUDIO_SCRIPT := preload("res://src/audio/match_audio.gd")
 
 @export var player_path: NodePath
 @export var home_gk_path: NodePath
@@ -37,12 +57,18 @@ const DEBUG_CAPTURE_SCRIPT := preload("res://src/debug/debug_capture_manager.gd"
 @export var camera_path: NodePath
 @export var aim_reticle_path: NodePath
 @export var score_label_path: NodePath
+@export var clock_label_path: NodePath
 @export var banner_label_path: NodePath
 @export var status_label_path: NodePath
 @export var telemetry_panel_path: NodePath
 @export var telemetry_label_path: NodePath
+@export var stamina_bar_path: NodePath
+@export var stamina_role_label_path: NodePath
+@export var pitch_radar_path: NodePath
 
 @export var pitch_half_extents: Vector2 = PITCH_HALF_EXTENTS
+@export var half_duration_real_sec: float = 180.0
+@export var half_time_duration: float = 2.2
 @export var goal_pause_duration: float = 1.6
 @export var kickoff_banner_duration: float = 1.2
 @export var save_banner_duration: float = 0.85
@@ -60,16 +86,21 @@ var _west_goal_zone: Area3D = null
 var _camera: Camera3D = null
 var _aim_reticle: Node3D = null
 var _score_label: Label = null
+var _clock_label: Label = null
 var _banner_label: Label = null
 var _status_label: Label = null
 var _telemetry_panel: Control = null
 var _telemetry_label: Label = null
+var _stamina_bar: ProgressBar = null
+var _stamina_role_label: Label = null
+var _pitch_radar: Control = null
 
 var _match_context: MatchContext = null
 var _home_coordinator: TeamCoordinator = null
 var _away_coordinator: TeamCoordinator = null
 var _debug_drawer: TacticalDebugDrawer = null
 var _capture_manager: DebugCaptureManager = null
+var _match_audio: MatchAudio = null
 
 var _home_ai_pool: Array[OpponentController] = []
 var _away_ai_players: Array[OpponentController] = []
@@ -83,7 +114,21 @@ var _human_passed_timer: float = 0.0
 var _camera_mode_index: int = 0
 var _time_scale_index: int = 0
 var _is_spawned: bool = false
-var _state: MatchState = MatchState.PLAYING
+var _state: MatchState = MatchState.KICKOFF_WAIT
+var _kickoff_team: int = MatchContext.TeamSide.HOME
+var _kickoff_auto_timer: float = 0.0
+var _kickoff_grace_timer: float = 0.0
+var _set_piece_type: SetPieceType = SetPieceType.NONE
+var _set_piece_team: int = MatchContext.TeamSide.HOME
+var _set_piece_spot: Vector3 = Vector3.ZERO
+var _set_piece_taker: CharacterBody3D = null
+var _set_piece_auto_timer: float = 0.0
+var _set_piece_grace_timer: float = 0.0
+var _offside_candidates: Array[Node3D] = []
+var _offside_pass_team: int = 0
+var _match_half: int = 1
+var _half_elapsed_real: float = 0.0
+var _half_time_timer: float = 0.0
 var _home_score: int = 0
 var _away_score: int = 0
 var _pause_timer: float = 0.0
@@ -100,25 +145,37 @@ func _ready() -> void:
 	_west_goal_zone = _resolve_node(west_goal_zone_path, "../WestGoal/GoalZone") as Area3D
 	_camera = _resolve_node(camera_path, "../Camera3D") as Camera3D
 	_aim_reticle = _resolve_node(aim_reticle_path, "../AimReticle") as Node3D
-	_score_label = _resolve_node(score_label_path, "../HUD/ScoreLabel") as Label
+	_score_label = _resolve_node(score_label_path, "../HUD/ScorePanel/ScoreLabel") as Label
+	if _score_label == null:
+		_score_label = _resolve_node(score_label_path, "../HUD/ScoreLabel") as Label
+	_clock_label = _resolve_node(clock_label_path, "../HUD/ScorePanel/ClockLabel") as Label
 	_banner_label = _resolve_node(banner_label_path, "../HUD/BannerLabel") as Label
 	_status_label = _resolve_node(status_label_path, "../HUD/StatusLabel") as Label
 	_telemetry_panel = _resolve_node(telemetry_panel_path, "../HUD/TelemetryPanel") as Control
 	_telemetry_label = _resolve_node(telemetry_label_path, "../HUD/TelemetryPanel/TelemetryLabel") as Label
+	_stamina_bar = _resolve_node(stamina_bar_path, "../HUD/StaminaPanel/StaminaBar") as ProgressBar
+	_stamina_role_label = _resolve_node(stamina_role_label_path, "../HUD/StaminaPanel/RoleLabel") as Label
+	_pitch_radar = _resolve_node(pitch_radar_path, "../HUD/PitchRadar") as Control
 
 	_setup_context_and_coordinators()
 	_setup_debug_tools()
+	_setup_audio()
 	_configure_existing_nodes()
 	_connect_signals()
 	if _camera != null and _ball != null and _camera.has_method("set_ball_target"):
 		_camera.call("set_ball_target", _ball)
 	_apply_camera_mode()
 
-	_state = MatchState.PLAYING
+	_state = MatchState.KICKOFF_WAIT
+	_kickoff_team = MatchContext.TeamSide.HOME
+	_kickoff_auto_timer = KICKOFF_AI_DELAY
+	_match_half = 1
+	_half_elapsed_real = 0.0
 	_home_score = 0
 	_away_score = 0
 	_pause_timer = 0.0
 	_update_score_label()
+	_update_clock_label()
 	_update_status_label()
 	_show_banner("KICKOFF", kickoff_banner_duration)
 	call_deferred("_deferred_spawn_setup")
@@ -137,7 +194,11 @@ func _deferred_spawn_setup() -> void:
 	_spawn_ai_teams()
 	_wire_pass_targets_and_context()
 	_is_spawned = true
+	if _pitch_radar != null and _pitch_radar.has_method("bind"):
+		_pitch_radar.call("bind", _match_context, _player, _ball, pitch_half_extents)
+	_apply_kickoff_formation()
 	_update_status_label()
+	_update_stamina_hud()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -157,8 +218,13 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif code == KEY_V or code == KEY_F4:
 		toggle_spectator_mode()
 		handled = true
-	elif code == KEY_C:
+	elif code == KEY_F2:
 		toggle_camera_mode()
+		handled = true
+	elif code == KEY_M:
+		if _match_audio != null:
+			var muted: bool = _match_audio.toggle_mute()
+			_show_banner("AUDIO: %s" % ("MUTED" if muted else "ON"), 1.0)
 		handled = true
 	elif code >= KEY_1 and code <= KEY_5:
 		set_camera_mode(int(code - KEY_1))
@@ -200,6 +266,8 @@ func _physics_process(delta: float) -> void:
 	if _camera != null and _match_context != null and _camera.has_method("set_carrier_target"):
 		_camera.call("set_carrier_target", _match_context.carrier)
 	_update_status_label()
+	_update_clock_label()
+	_update_stamina_hud()
 	_update_telemetry_panel()
 
 	if is_match_paused():
@@ -210,16 +278,49 @@ func _physics_process(delta: float) -> void:
 
 	_update_player_nearest_opponent()
 
-	if _state == MatchState.GOAL_PAUSE:
-		_pause_timer -= delta
-		if _pause_timer <= 0.0:
-			reset_for_kickoff()
-	elif _banner_timer > 0.0:
-		_banner_timer -= delta
-		if _banner_timer <= 0.0:
-			_banner_timer = 0.0
-			if _banner_label != null:
-				_banner_label.visible = false
+	match _state:
+		MatchState.KICKOFF_WAIT:
+			_process_kickoff_wait(delta)
+		MatchState.SET_PIECE_WAIT:
+			_process_set_piece_wait(delta)
+		MatchState.GOAL_PAUSE:
+			_pause_timer -= delta
+			if _pause_timer <= 0.0:
+				reset_for_kickoff()
+		MatchState.HALF_TIME:
+			_half_time_timer -= delta
+			if _half_time_timer <= 0.0:
+				_match_half = 2
+				_half_elapsed_real = 0.0
+				_kickoff_team = MatchContext.TeamSide.AWAY
+				reset_for_kickoff()
+		MatchState.FULL_TIME:
+			pass
+		_:
+			# MatchState.PLAYING
+			_half_elapsed_real += delta
+			if _half_elapsed_real >= half_duration_real_sec:
+				if _match_half == 1:
+					_state = MatchState.HALF_TIME
+					_half_time_timer = maxf(0.5, half_time_duration)
+					_set_all_ai_enabled(false)
+					_clear_offside()
+					if _match_audio != null:
+						_match_audio.play_whistle_long()
+					_show_banner("HALF TIME", 0.0)
+				else:
+					_state = MatchState.FULL_TIME
+					_set_all_ai_enabled(false)
+					_clear_offside()
+					if _match_audio != null:
+						_match_audio.play_whistle_fulltime()
+					_show_banner("FULL TIME  Home %d - %d Away  (R: Rematch)" % [_home_score, _away_score], 0.0)
+			elif _banner_timer > 0.0:
+				_banner_timer -= delta
+				if _banner_timer <= 0.0:
+					_banner_timer = 0.0
+					if _banner_label != null:
+						_banner_label.visible = false
 
 
 func _setup_context_and_coordinators() -> void:
@@ -276,7 +377,21 @@ func _setup_debug_tools() -> void:
 		_telemetry_panel.visible = false
 
 
+func _setup_audio() -> void:
+	_match_audio = get_node_or_null("MatchAudio") as MatchAudio
+	if _match_audio == null:
+		_match_audio = MATCH_AUDIO_SCRIPT.new() as MatchAudio
+		_match_audio.name = "MatchAudio"
+		add_child(_match_audio)
+
+
 func _configure_existing_nodes() -> void:
+	if _east_goal_zone != null:
+		_east_goal_zone.set("goal_line_x", GOAL_LINE_X)
+		_east_goal_zone.set("hide_volume_when_idle", true)
+	if _west_goal_zone != null:
+		_west_goal_zone.set("goal_line_x", GOAL_LINE_X)
+		_west_goal_zone.set("hide_volume_when_idle", true)
 	if _player != null:
 		var player_kickoff: Vector3 = _compute_kickoff_pos(MatchContext.TeamSide.HOME, PLAYER_START_SLOT)
 		_player.set("pitch_half_extents", pitch_half_extents)
@@ -327,6 +442,7 @@ func _configure_existing_nodes() -> void:
 
 	if _ball != null:
 		_ball.set("spawn_position", ball_kickoff_pos)
+		_ball.set("out_of_bounds_enabled", true)
 
 
 func _spawn_ai_teams() -> void:
@@ -456,6 +572,8 @@ func _create_ai_player(
 		_ball.call("register_actor", ai)
 	if ai.has_signal(&"standing_tackle_started"):
 		ai.connect(&"standing_tackle_started", Callable(self, "_on_actor_tackle_started").bind(ai))
+	if ai.has_signal(&"foul_committed"):
+		ai.connect(&"foul_committed", Callable(self, "_on_foul_committed"))
 
 	if vis.has_method("apply_kit_colors"):
 		vis.call("apply_kit_colors", jersey_color, shorts_color, socks_color)
@@ -552,6 +670,12 @@ func _connect_signals() -> void:
 			_ball.connect(&"actor_ball_received", Callable(self, "_on_actor_ball_touched_raw"))
 		if _ball.has_signal(&"actor_dribble_touched"):
 			_ball.connect(&"actor_dribble_touched", Callable(self, "_on_actor_ball_touched_raw"))
+		if _ball.has_signal(&"ball_out_of_bounds"):
+			_ball.connect(&"ball_out_of_bounds", Callable(self, "_on_ball_out_of_bounds"))
+		if _ball.has_signal(&"ball_net_hit"):
+			_ball.connect(&"ball_net_hit", Callable(self, "_on_ball_net_hit"))
+		if _ball.has_signal(&"ball_post_hit"):
+			_ball.connect(&"ball_post_hit", Callable(self, "_on_ball_post_hit"))
 
 	if _east_goal_zone != null and _east_goal_zone.has_signal(&"goal_scored"):
 		_east_goal_zone.connect(&"goal_scored", Callable(self, "_on_goal_scored"))
@@ -559,6 +683,8 @@ func _connect_signals() -> void:
 		_west_goal_zone.connect(&"goal_scored", Callable(self, "_on_goal_scored"))
 	if _player != null and _player.has_signal(&"standing_tackle_started"):
 		_player.connect(&"standing_tackle_started", Callable(self, "_on_actor_tackle_started").bind(_player))
+	if _player != null and _player.has_signal(&"foul_committed"):
+		_player.connect(&"foul_committed", Callable(self, "_on_foul_committed"))
 	if _home_gk != null and _home_gk.has_signal(&"gk_dive_started"):
 		_home_gk.connect(&"gk_dive_started", Callable(self, "_on_gk_dive_started").bind("HomeGK"))
 	if _away_gk != null and _away_gk.has_signal(&"gk_dive_started"):
@@ -575,10 +701,21 @@ func _compute_kickoff_pos(side: int, slot_idx: int) -> Vector3:
 		pitch_half_extents
 	)
 	if side < 0:
-		pos.x = minf(pos.x, -2.5)
+		pos.x = minf(pos.x, -1.6)
 	else:
-		pos.x = maxf(pos.x, 2.5)
+		pos.x = maxf(pos.x, 1.6)
 	pos.y = 0.0
+	# Keep non-kicking players outside the center circle on kickoff.
+	var r: float = sqrt(pos.x * pos.x + pos.z * pos.z)
+	if side != _kickoff_team and r < CENTER_CIRCLE_CLEARANCE:
+		var push_x: float = float(side) * sqrt(maxf(0.0, CENTER_CIRCLE_CLEARANCE * CENTER_CIRCLE_CLEARANCE - pos.z * pos.z))
+		pos.x = push_x if absf(push_x) > 1.6 else float(side) * CENTER_CIRCLE_CLEARANCE
+	elif side == _kickoff_team and slot_idx == PLAYER_START_SLOT:
+		pos = Vector3(float(side) * 0.78, 0.0, 0.0)
+	elif side == _kickoff_team and slot_idx == 9:
+		pos = Vector3(float(side) * 1.6, 0.0, 3.2 if side < 0 else -3.2)
+	elif side == _kickoff_team and r < CENTER_CIRCLE_CLEARANCE and slot_idx != PLAYER_START_SLOT and slot_idx != 9:
+		pos.x = float(side) * maxf(absf(pos.x), CENTER_CIRCLE_CLEARANCE)
 	return pos
 
 
@@ -586,11 +723,14 @@ func _update_player_nearest_opponent() -> void:
 	if _player == null or _ball == null or not _player.has_method("set_opponent"):
 		return
 	var ball_pos: Vector3 = _ball.global_position
+	var player_pos: Vector3 = _player.global_position
 	var nearest: CharacterBody3D = null
 	var best_dist_sq: float = INF
+	var sorted_opps: Array[CharacterBody3D] = []
 	for opp: OpponentController in _away_ai_players:
 		if not is_instance_valid(opp):
 			continue
+		sorted_opps.append(opp)
 		var dx: float = opp.global_position.x - ball_pos.x
 		var dz: float = opp.global_position.z - ball_pos.z
 		var d_sq: float = dx * dx + dz * dz
@@ -598,6 +738,18 @@ func _update_player_nearest_opponent() -> void:
 			best_dist_sq = d_sq
 			nearest = opp
 	_player.call("set_opponent", nearest)
+	if _player.has_method("set_nearby_opponents"):
+		sorted_opps.sort_custom(func(a: CharacterBody3D, b: CharacterBody3D) -> bool:
+			var adx: float = a.global_position.x - player_pos.x
+			var adz: float = a.global_position.z - player_pos.z
+			var bdx: float = b.global_position.x - player_pos.x
+			var bdz: float = b.global_position.z - player_pos.z
+			return adx * adx + adz * adz < bdx * bdx + bdz * bdz
+		)
+		var nearby: Array[CharacterBody3D] = []
+		for k: int in range(mini(3, sorted_opps.size())):
+			nearby.append(sorted_opps[k])
+		_player.call("set_nearby_opponents", nearby)
 
 
 func _set_all_ai_enabled(enabled: bool) -> void:
@@ -617,6 +769,8 @@ func _set_all_ai_enabled(enabled: bool) -> void:
 
 
 func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_dir: Vector3, kick_type: StringName, _spin_vec: Vector3) -> void:
+	if _match_audio != null:
+		_match_audio.play_kick(kick_type)
 	if _capture_manager != null:
 		var actor_name: String = actor.name if is_instance_valid(actor) else "unknown"
 		var ev_type: String = "pass"
@@ -625,11 +779,24 @@ func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_d
 		elif kick_type == &"lob":
 			ev_type = "lob"
 		_capture_manager.record_event(ev_type, actor_name)
+	if _state == MatchState.KICKOFF_WAIT:
+		_begin_play_from_restart()
+		return
+	if _state == MatchState.SET_PIECE_WAIT:
+		var was_direct_restart: bool = (_set_piece_type == SetPieceType.THROW_IN or _set_piece_type == SetPieceType.CORNER_KICK or _set_piece_type == SetPieceType.GOAL_KICK)
+		_begin_play_from_restart()
+		if was_direct_restart:
+			_clear_offside()
+			return
+	if _state == MatchState.PLAYING and (kick_type == &"pass" or kick_type == &"lob" or kick_type == &"shot"):
+		_record_offside_snapshot(actor)
 	if _auto_switch_on_pass and not is_spectator_mode() and actor == _player and kick_type == &"pass":
 		_human_passed_timer = PASS_AUTO_SWITCH_WINDOW
 
 
 func _on_actor_tackle_started(_lunge_dir: Vector3, actor: Node3D) -> void:
+	if _match_audio != null:
+		_match_audio.play_tackle()
 	if _capture_manager != null:
 		_capture_manager.record_event("tackle", actor.name if is_instance_valid(actor) else "unknown")
 
@@ -639,7 +806,34 @@ func _on_gk_dive_started(side: StringName, _is_high: bool, _target_world_pos: Ve
 		_capture_manager.record_event("gk_dive", "%s (%s)" % [gk_name, str(side)])
 
 
+func _on_ball_net_hit(impact_speed: float) -> void:
+	if _match_audio != null:
+		_match_audio.play_net_hit(impact_speed)
+
+
+func _on_ball_post_hit(impact_speed: float) -> void:
+	if _match_audio != null:
+		_match_audio.play_post_hit(impact_speed)
+
+
 func _on_actor_ball_touched_raw(actor: Node3D, _contact_world_pos: Vector3, _dir: Vector3, _metric: float) -> void:
+	if _match_audio != null:
+		_match_audio.play_dribble()
+	if _state == MatchState.KICKOFF_WAIT:
+		_begin_play_from_restart()
+	elif _state == MatchState.SET_PIECE_WAIT and actor != null and actor != _set_piece_taker:
+		_begin_play_from_restart()
+	elif _state == MatchState.PLAYING and actor != null and _match_context != null:
+		var actor_team: int = _match_context.get_team_side(actor)
+		if _offside_pass_team != 0:
+			if actor_team == -_offside_pass_team:
+				_clear_offside()
+			elif actor_team == _offside_pass_team and _offside_candidates.has(actor):
+				_clear_offside()
+				if _capture_manager != null:
+					_capture_manager.record_event("offside", actor.name)
+				_start_set_piece(SetPieceType.FREE_KICK, -actor_team, actor.global_position, "OFFSIDE!")
+				return
 	if not _auto_switch_on_pass or _human_passed_timer <= 0.0 or is_spectator_mode():
 		return
 	if actor == null or actor == _player or not (actor is OpponentController):
@@ -657,20 +851,28 @@ func _on_goal_scored(scoring_side: StringName) -> void:
 	var banner_text: String = "AWAY SCORES!"
 	if scoring_side == &"home":
 		_home_score += 1
+		_kickoff_team = MatchContext.TeamSide.AWAY
 		banner_text = "HOME SCORES!"
 	else:
 		_away_score += 1
+		_kickoff_team = MatchContext.TeamSide.HOME
 
 	_state = MatchState.GOAL_PAUSE
 	_pause_timer = maxf(0.0, goal_pause_duration)
 	_set_all_ai_enabled(false)
+	_clear_offside()
 	_update_score_label()
+	if _match_audio != null:
+		_match_audio.play_goal_stinger()
 	if _capture_manager != null:
 		_capture_manager.record_event("goal", str(scoring_side).to_upper())
 	_show_banner(banner_text, 0.0)
 
 
 func _on_gk_ball_parried(keeper: Node3D, _contact_world_pos: Vector3, _deflect_dir: Vector3) -> void:
+	_clear_offside()
+	if _match_audio != null:
+		_match_audio.play_gk_save()
 	if _capture_manager != null:
 		_capture_manager.record_event("gk_save", "parry %s" % (keeper.name if is_instance_valid(keeper) else "GK"))
 	if _state == MatchState.PLAYING:
@@ -678,10 +880,298 @@ func _on_gk_ball_parried(keeper: Node3D, _contact_world_pos: Vector3, _deflect_d
 
 
 func _on_gk_ball_caught(keeper: Node3D, _contact_world_pos: Vector3) -> void:
+	_clear_offside()
+	if _match_audio != null:
+		_match_audio.play_gk_save()
 	if _capture_manager != null:
 		_capture_manager.record_event("gk_save", "catch %s" % (keeper.name if is_instance_valid(keeper) else "GK"))
 	if _state == MatchState.PLAYING:
 		_show_banner("SAVE!", save_banner_duration)
+
+
+func _on_ball_out_of_bounds(boundary: StringName, exit_pos: Vector3, last_touch_actor: Node3D) -> void:
+	if _state != MatchState.PLAYING:
+		return
+	_clear_offside()
+	var last_team: int = MatchContext.TeamSide.HOME
+	if _match_context != null:
+		if is_instance_valid(last_touch_actor):
+			last_team = _match_context.get_team_side(last_touch_actor)
+		elif _match_context.possession == MatchContext.TeamPossession.AWAY:
+			last_team = MatchContext.TeamSide.AWAY
+		elif _match_context.possession == MatchContext.TeamPossession.HOME:
+			last_team = MatchContext.TeamSide.HOME
+	var award_team: int = -last_team
+	var z_sign: float = 1.0 if exit_pos.z >= 0.0 else -1.0
+
+	match boundary:
+		&"touchline_north":
+			var spot_n := Vector3(clampf(exit_pos.x, -GOAL_LINE_X + 1.0, GOAL_LINE_X - 1.0), 0.0, -pitch_half_extents.y + 0.45)
+			_start_set_piece(SetPieceType.THROW_IN, award_team, spot_n, "THROW-IN")
+		&"touchline_south":
+			var spot_s := Vector3(clampf(exit_pos.x, -GOAL_LINE_X + 1.0, GOAL_LINE_X - 1.0), 0.0, pitch_half_extents.y - 0.45)
+			_start_set_piece(SetPieceType.THROW_IN, award_team, spot_s, "THROW-IN")
+		&"endline_east":
+			if last_team == MatchContext.TeamSide.HOME:
+				_start_set_piece(SetPieceType.GOAL_KICK, MatchContext.TeamSide.AWAY, Vector3(47.0, 0.0, z_sign * 4.5), "GOAL KICK")
+			else:
+				_start_set_piece(SetPieceType.CORNER_KICK, MatchContext.TeamSide.HOME, Vector3(GOAL_LINE_X - 0.65, 0.0, z_sign * (pitch_half_extents.y - 0.65)), "CORNER KICK")
+		&"endline_west":
+			if last_team == MatchContext.TeamSide.AWAY:
+				_start_set_piece(SetPieceType.GOAL_KICK, MatchContext.TeamSide.HOME, Vector3(-47.0, 0.0, z_sign * 4.5), "GOAL KICK")
+			else:
+				_start_set_piece(SetPieceType.CORNER_KICK, MatchContext.TeamSide.AWAY, Vector3(-GOAL_LINE_X + 0.65, 0.0, z_sign * (pitch_half_extents.y - 0.65)), "CORNER KICK")
+
+
+func _on_foul_committed(offender: Node3D, _victim: Node3D, foul_pos: Vector3, _is_slide: bool) -> void:
+	if _state != MatchState.PLAYING or _match_context == null or not is_instance_valid(offender):
+		return
+	var off_team: int = _match_context.get_team_side(offender)
+	var award_team: int = -off_team
+	var in_own_box: bool = false
+	if off_team == MatchContext.TeamSide.HOME:
+		in_own_box = (foul_pos.x <= -GOAL_LINE_X + PENALTY_BOX_DEPTH and absf(foul_pos.z) <= PENALTY_BOX_HALF_Z)
+	else:
+		in_own_box = (foul_pos.x >= GOAL_LINE_X - PENALTY_BOX_DEPTH and absf(foul_pos.z) <= PENALTY_BOX_HALF_Z)
+	_clear_offside()
+	if in_own_box:
+		var pen_x: float = (-GOAL_LINE_X + 11.0) if off_team == MatchContext.TeamSide.HOME else (GOAL_LINE_X - 11.0)
+		if _capture_manager != null:
+			_capture_manager.record_event("penalty", offender.name)
+		_start_set_piece(SetPieceType.PENALTY_KICK, award_team, Vector3(pen_x, 0.0, 0.0), "PENALTY!")
+	else:
+		var fk_spot := Vector3(clampf(foul_pos.x, -GOAL_LINE_X + 2.0, GOAL_LINE_X - 2.0), 0.0, clampf(foul_pos.z, -pitch_half_extents.y + 1.5, pitch_half_extents.y - 1.5))
+		if _capture_manager != null:
+			_capture_manager.record_event("foul", offender.name)
+		_start_set_piece(SetPieceType.FREE_KICK, award_team, fk_spot, "FREE KICK")
+
+
+func _apply_kickoff_formation() -> void:
+	_state = MatchState.KICKOFF_WAIT
+	_kickoff_auto_timer = KICKOFF_AI_DELAY
+	_kickoff_grace_timer = 0.16
+	_set_all_ai_enabled(false)
+	_clear_offside()
+	if _ball != null and _ball.has_method("request_serve"):
+		_ball.call("request_serve", ball_kickoff_pos, Vector3.ZERO, Vector3.ZERO, false)
+	if _home_gk != null and _home_gk.has_method("set_ai_enabled"):
+		_home_gk.call("set_ai_enabled", true)
+	if _away_gk != null and _away_gk.has_method("set_ai_enabled"):
+		_away_gk.call("set_ai_enabled", true)
+	if _pitch_radar != null and _pitch_radar.has_method("bind"):
+		_pitch_radar.call("bind", _match_context, _player, _ball, pitch_half_extents)
+
+
+func _begin_play_from_restart() -> void:
+	_state = MatchState.PLAYING
+	_set_piece_type = SetPieceType.NONE
+	_set_piece_taker = null
+	_set_all_ai_enabled(true)
+	if _match_audio != null:
+		_match_audio.play_whistle_short()
+	_show_banner("PLAY!", 0.6)
+
+
+func _process_kickoff_wait(delta: float) -> void:
+	if _kickoff_grace_timer > 0.0:
+		_kickoff_grace_timer = maxf(0.0, _kickoff_grace_timer - delta)
+	elif _ball != null:
+		var dx: float = _ball.global_position.x - ball_kickoff_pos.x
+		var dz: float = _ball.global_position.z - ball_kickoff_pos.z
+		if dx * dx + dz * dz > 0.35 * 0.35:
+			_begin_play_from_restart()
+			return
+	var is_ai_kickoff: bool = (_kickoff_team == MatchContext.TeamSide.AWAY) or is_spectator_mode()
+	if is_ai_kickoff:
+		_kickoff_auto_timer -= delta
+		if _kickoff_auto_timer <= 0.0:
+			var pass_dir := Vector3(float(_kickoff_team) * 0.85, 0.0, -0.52 if _kickoff_team < 0 else 0.52).normalized()
+			var taker: Node3D = _away_ai_players[PLAYER_START_SLOT] if (_kickoff_team == MatchContext.TeamSide.AWAY and _away_ai_players.size() > PLAYER_START_SLOT) else (_home_ai_pool[PLAYER_START_SLOT] if _home_ai_pool.size() > PLAYER_START_SLOT else null)
+			if _ball != null and _ball.has_method("request_kick"):
+				_ball.call("request_kick", pass_dir, 10.5, 0.0, false, 0.25, Vector3.ZERO, &"pass", taker)
+			_begin_play_from_restart()
+
+
+func _start_set_piece(sp_type: SetPieceType, team_side: int, spot: Vector3, banner_text: String) -> void:
+	_state = MatchState.SET_PIECE_WAIT
+	_set_piece_type = sp_type
+	_set_piece_team = team_side
+	_set_piece_spot = Vector3(spot.x, 0.0, spot.z)
+	_set_piece_auto_timer = SET_PIECE_AI_DELAY
+	_set_piece_grace_timer = 0.18
+	_human_passed_timer = 0.0
+	_set_all_ai_enabled(false)
+
+	if _ball != null and _ball.has_method("request_serve"):
+		_ball.call("request_serve", Vector3(_set_piece_spot.x, 0.20, _set_piece_spot.z), Vector3.ZERO, Vector3.ZERO, false)
+
+	var attack_dir_x: float = -float(team_side)
+	var taker: CharacterBody3D = null
+	if sp_type == SetPieceType.GOAL_KICK:
+		taker = _home_gk if team_side == MatchContext.TeamSide.HOME else _away_gk
+	else:
+		var pool: Array[CharacterBody3D] = _home_outfield if team_side == MatchContext.TeamSide.HOME else _away_outfield
+		var best_d: float = INF
+		for cand: CharacterBody3D in pool:
+			if not is_instance_valid(cand):
+				continue
+			var d: float = cand.global_position.distance_to(_set_piece_spot)
+			if d < best_d:
+				best_d = d
+				taker = cand
+		if team_side == MatchContext.TeamSide.HOME and not is_spectator_mode() and taker != null and taker != _player:
+			var slot_idx: int = _home_ai_pool.find(taker as OpponentController)
+			if slot_idx >= 0:
+				_activate_human_on_slot(slot_idx)
+				taker = _player
+
+	_set_piece_taker = taker
+	if is_instance_valid(taker):
+		var offset_x: float = -attack_dir_x * 0.65
+		var tp := Vector3(clampf(_set_piece_spot.x + offset_x, -GOAL_LINE_X + 0.5, GOAL_LINE_X - 0.5), 0.0, _set_piece_spot.z)
+		taker.global_position = tp
+		taker.velocity = Vector3.ZERO
+		taker.rotation.y = atan2(0.0, attack_dir_x)
+		taker.reset_physics_interpolation()
+
+	# Push opposing players back to legal distance.
+	var min_opp_dist: float = 2.8 if sp_type == SetPieceType.THROW_IN else 9.15
+	var opps: Array[CharacterBody3D] = _away_outfield if team_side == MatchContext.TeamSide.HOME else _home_outfield
+	for opp: CharacterBody3D in opps:
+		if not is_instance_valid(opp):
+			continue
+		var diff := Vector3(opp.global_position.x - _set_piece_spot.x, 0.0, opp.global_position.z - _set_piece_spot.z)
+		var d: float = diff.length()
+		var push_needed: bool = d < min_opp_dist
+		if sp_type == SetPieceType.GOAL_KICK or sp_type == SetPieceType.PENALTY_KICK:
+			var def_x: float = -GOAL_LINE_X if team_side == MatchContext.TeamSide.HOME else GOAL_LINE_X
+			var in_box: bool = absf(opp.global_position.x - def_x) < PENALTY_BOX_DEPTH + 0.8 and absf(opp.global_position.z) < PENALTY_BOX_HALF_Z + 0.8
+			if sp_type == SetPieceType.PENALTY_KICK:
+				var opp_def_x: float = GOAL_LINE_X if team_side == MatchContext.TeamSide.HOME else -GOAL_LINE_X
+				in_box = absf(opp.global_position.x - opp_def_x) < PENALTY_BOX_DEPTH + 0.8 and absf(opp.global_position.z) < PENALTY_BOX_HALF_Z + 0.8
+			if in_box:
+				push_needed = true
+		if push_needed:
+			var pdir: Vector3 = (diff / d) if d > 0.05 else Vector3(attack_dir_x, 0.0, 0.0)
+			var pushed: Vector3 = _set_piece_spot + pdir * (min_opp_dist + 0.6)
+			if sp_type == SetPieceType.PENALTY_KICK:
+				var att_side_f: float = float(team_side)
+				pushed.x = clampf(att_side_f * maxf(absf(pushed.x), 35.0) * -1.0, -GOAL_LINE_X + 1.5, GOAL_LINE_X - 1.5)
+				if team_side == MatchContext.TeamSide.HOME:
+					pushed.x = minf(opp.global_position.x, GOAL_LINE_X - PENALTY_BOX_DEPTH - 1.2)
+				else:
+					pushed.x = maxf(opp.global_position.x, -GOAL_LINE_X + PENALTY_BOX_DEPTH + 1.2)
+			opp.global_position = Vector3(clampf(pushed.x, -GOAL_LINE_X + 1.0, GOAL_LINE_X - 1.0), 0.0, clampf(pushed.z, -pitch_half_extents.y + 1.0, pitch_half_extents.y - 1.0))
+			opp.velocity = Vector3.ZERO
+			opp.reset_physics_interpolation()
+
+	if _match_audio != null:
+		_match_audio.play_whistle_short()
+	if _capture_manager != null:
+		_capture_manager.record_event("set_piece", "%s (%s)" % [banner_text, "HOME" if team_side == MatchContext.TeamSide.HOME else "AWAY"])
+	_show_banner(banner_text, 0.0)
+
+
+func _process_set_piece_wait(delta: float) -> void:
+	if _set_piece_grace_timer > 0.0:
+		_set_piece_grace_timer = maxf(0.0, _set_piece_grace_timer - delta)
+	elif _ball != null:
+		var dx: float = _ball.global_position.x - _set_piece_spot.x
+		var dz: float = _ball.global_position.z - _set_piece_spot.z
+		if dx * dx + dz * dz > 0.65 * 0.65:
+			_begin_play_from_restart()
+			return
+	var is_ai_restart: bool = (_set_piece_team == MatchContext.TeamSide.AWAY) or is_spectator_mode() or (_set_piece_type == SetPieceType.GOAL_KICK)
+	if is_ai_restart:
+		_set_piece_auto_timer -= delta
+		if _set_piece_auto_timer <= 0.0:
+			_execute_ai_set_piece()
+
+
+func _execute_ai_set_piece() -> void:
+	var attack_dir_x: float = -float(_set_piece_team)
+	var target_dir := Vector3(attack_dir_x, 0.0, 0.0)
+	var horiz_speed: float = 12.0
+	var vy: float = 0.0
+	var is_lob: bool = false
+	var kick_type: StringName = &"pass"
+
+	match _set_piece_type:
+		SetPieceType.PENALTY_KICK:
+			target_dir = Vector3(attack_dir_x, 0.0, 0.16 if _match_half == 1 else -0.16).normalized()
+			horiz_speed = 21.5
+			vy = 1.6
+			kick_type = &"shot"
+		SetPieceType.CORNER_KICK:
+			var pen_x: float = attack_dir_x * (GOAL_LINE_X - 9.5)
+			var to_box := Vector3(pen_x - _set_piece_spot.x, 0.0, -_set_piece_spot.z)
+			target_dir = to_box.normalized() if to_box.length_squared() > 0.01 else Vector3(attack_dir_x, 0.0, -signf(_set_piece_spot.z)).normalized()
+			horiz_speed = 13.5
+			vy = 7.6
+			is_lob = true
+			kick_type = &"lob"
+		SetPieceType.GOAL_KICK:
+			target_dir = Vector3(attack_dir_x, 0.0, -0.25 if _set_piece_spot.z > 0.0 else 0.25).normalized()
+			horiz_speed = 15.5
+			vy = 7.2
+			is_lob = true
+			kick_type = &"lob"
+		_:
+			# THROW_IN / FREE_KICK: pick nearest open teammate toward center.
+			var mates: Array[CharacterBody3D] = _home_outfield if _set_piece_team == MatchContext.TeamSide.HOME else _away_outfield
+			var best_mate: CharacterBody3D = null
+			var best_d: float = INF
+			for m: CharacterBody3D in mates:
+				if not is_instance_valid(m) or m == _set_piece_taker:
+					continue
+				var d: float = m.global_position.distance_to(_set_piece_spot)
+				if d > 2.5 and d < best_d:
+					best_d = d
+					best_mate = m
+			if best_mate != null:
+				var to_m := Vector3(best_mate.global_position.x - _set_piece_spot.x, 0.0, best_mate.global_position.z - _set_piece_spot.z)
+				if to_m.length_squared() > 0.01:
+					target_dir = to_m.normalized()
+					horiz_speed = clampf(best_d * 0.95, 9.0, 15.5)
+
+	if _ball != null and _ball.has_method("request_kick"):
+		_ball.call("request_kick", target_dir, horiz_speed, vy, is_lob, 0.25, Vector3.ZERO, kick_type, _set_piece_taker)
+	_begin_play_from_restart()
+
+
+func _record_offside_snapshot(kicker: Node3D) -> void:
+	_clear_offside()
+	if _match_context == null or _ball == null or not is_instance_valid(kicker):
+		return
+	var team_side: int = _match_context.get_team_side(kicker)
+	if team_side == 0:
+		return
+	var attack_dir: float = -float(team_side)
+	var ball_x: float = _ball.global_position.x
+	var opp_list: Array[CharacterBody3D] = _match_context.get_team_players(-team_side)
+	if opp_list.size() < 2:
+		return
+	var opp_xs: Array[float] = []
+	for opp: CharacterBody3D in opp_list:
+		if is_instance_valid(opp):
+			opp_xs.append(opp.global_position.x * attack_dir)
+	opp_xs.sort()
+	# Second-last opponent along attacking direction.
+	var second_last_x_proj: float = opp_xs[opp_xs.size() - 2]
+
+	for mate: CharacterBody3D in _match_context.get_team_outfield(team_side):
+		if not is_instance_valid(mate) or mate == kicker:
+			continue
+		var mate_x_proj: float = mate.global_position.x * attack_dir
+		if mate_x_proj > 0.0 and mate_x_proj > ball_x * attack_dir + 0.25 and mate_x_proj > second_last_x_proj + 0.25:
+			_offside_candidates.append(mate)
+	if not _offside_candidates.is_empty():
+		_offside_pass_team = team_side
+
+
+func _clear_offside() -> void:
+	_offside_candidates.clear()
+	_offside_pass_team = 0
 
 
 func _activate_human_on_slot(slot_idx: int) -> bool:
@@ -723,6 +1213,8 @@ func _activate_human_on_slot(slot_idx: int) -> bool:
 	_update_player_pass_targets()
 	if _home_coordinator != null:
 		_home_coordinator.update_assignments()
+	if _pitch_radar != null and _pitch_radar.has_method("bind"):
+		_pitch_radar.call("bind", _match_context, _player, _ball, pitch_half_extents)
 	if _capture_manager != null:
 		_capture_manager.record_event("switch", "slot %d" % slot_idx)
 	_update_status_label()
@@ -1045,9 +1537,11 @@ func _update_telemetry_panel() -> void:
 
 
 func reset_for_kickoff() -> void:
-	_state = MatchState.PLAYING
 	_pause_timer = 0.0
 	_human_passed_timer = 0.0
+	_set_piece_type = SetPieceType.NONE
+	_set_piece_taker = null
+	_clear_offside()
 	var keep_spectator: bool = is_spectator_mode()
 
 	for i: int in range(_home_ai_pool.size()):
@@ -1077,10 +1571,11 @@ func reset_for_kickoff() -> void:
 			if _match_context != null:
 				_match_context.set_slot_actor(MatchContext.TeamSide.HOME, _human_slot_index, _player)
 
-	for opp: OpponentController in _away_ai_players:
+	for i: int in range(_away_ai_players.size()):
+		var opp: OpponentController = _away_ai_players[i]
 		if is_instance_valid(opp):
+			opp.spawn_position = _compute_kickoff_pos(MatchContext.TeamSide.AWAY, i)
 			opp.reset_to_start()
-			opp.set_ai_enabled(true)
 	if _home_gk != null:
 		if _home_gk.has_method("reset_to_start"):
 			_home_gk.call("reset_to_start")
@@ -1103,15 +1598,104 @@ func reset_for_kickoff() -> void:
 	_update_player_pass_targets()
 	if _home_coordinator != null:
 		_home_coordinator.update_assignments()
+	_apply_kickoff_formation()
 	_update_status_label()
-	_show_banner("KICKOFF", kickoff_banner_duration)
+	_update_clock_label()
+	_update_stamina_hud()
+	_show_banner("KICKOFF (%s)" % ("HOME" if _kickoff_team == MatchContext.TeamSide.HOME else "AWAY"), kickoff_banner_duration)
 
 
 func reset_match() -> void:
 	_home_score = 0
 	_away_score = 0
+	_match_half = 1
+	_half_elapsed_real = 0.0
+	_half_time_timer = 0.0
+	_kickoff_team = MatchContext.TeamSide.HOME
 	reset_for_kickoff()
 	_update_score_label()
+	_update_clock_label()
+
+
+func get_match_clock_seconds() -> float:
+	return _half_elapsed_real
+
+
+func get_match_half() -> int:
+	return _match_half
+
+
+func get_match_state_name() -> StringName:
+	match _state:
+		MatchState.KICKOFF_WAIT:
+			return &"KICKOFF_WAIT"
+		MatchState.PLAYING:
+			return &"PLAYING"
+		MatchState.GOAL_PAUSE:
+			return &"GOAL_PAUSE"
+		MatchState.SET_PIECE_WAIT:
+			return &"SET_PIECE_WAIT"
+		MatchState.HALF_TIME:
+			return &"HALF_TIME"
+		MatchState.FULL_TIME:
+			return &"FULL_TIME"
+	return &"PLAYING"
+
+
+func get_active_set_piece_name() -> StringName:
+	match _set_piece_type:
+		SetPieceType.THROW_IN:
+			return &"THROW_IN"
+		SetPieceType.GOAL_KICK:
+			return &"GOAL_KICK"
+		SetPieceType.CORNER_KICK:
+			return &"CORNER_KICK"
+		SetPieceType.FREE_KICK:
+			return &"FREE_KICK"
+		SetPieceType.PENALTY_KICK:
+			return &"PENALTY_KICK"
+	return &"NONE"
+
+
+func get_match_audio() -> MatchAudio:
+	return _match_audio
+
+
+func _update_clock_label() -> void:
+	if _clock_label == null:
+		return
+	var half_frac: float = clampf(_half_elapsed_real / maxf(1.0, half_duration_real_sec), 0.0, 1.0)
+	var base_min: int = 0 if _match_half == 1 else 45
+	var disp_total_sec: int = base_min * 60 + int(round(half_frac * 45.0 * 60.0))
+	var mm: int = disp_total_sec / 60
+	var ss: int = disp_total_sec % 60
+	var tag: String = "HT" if _state == MatchState.HALF_TIME else ("FT" if _state == MatchState.FULL_TIME else ("%dH" % _match_half))
+	_clock_label.text = "%s  %02d:%02d" % [tag, mm, ss]
+
+
+func _update_stamina_hud() -> void:
+	if _stamina_bar == null:
+		return
+	var active_panel: Control = _stamina_bar.get_parent() as Control
+	if active_panel != null:
+		active_panel.visible = not is_spectator_mode()
+	if is_spectator_mode() or not is_instance_valid(_player):
+		return
+	var stam: float = float(_player.call("get_stamina")) if _player.has_method("get_stamina") else 1.0
+	_stamina_bar.value = clampf(stam * 100.0, 0.0, 100.0)
+	var tint: Color = Color(0.22, 0.88, 0.34, 1.0)
+	if stam < 0.25:
+		tint = Color(0.95, 0.22, 0.18, 1.0)
+	elif stam < 0.55:
+		tint = Color(0.96, 0.72, 0.16, 1.0)
+	_stamina_bar.modulate = tint
+	if _stamina_role_label != null:
+		var slots: Array[Dictionary] = FormationData.get_slots(FormationData.FormationType.ELEVEN_442)
+		var slot_name: String = "LST"
+		if not slots.is_empty():
+			var idx: int = clampi(_human_slot_index, 0, slots.size() - 1)
+			slot_name = str(slots[idx].get("slot_name", &"LST"))
+		_stamina_role_label.text = "%s  STA %d%%" % [slot_name, int(round(stam * 100.0))]
 
 
 func get_home_outfield() -> Array[CharacterBody3D]:

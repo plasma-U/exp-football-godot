@@ -9,6 +9,9 @@ signal actor_kick_executed(actor: Node3D, contact_world_pos: Vector3, kick_dir: 
 signal gk_ball_caught(keeper: Node3D, contact_world_pos: Vector3)
 signal gk_ball_parried(keeper: Node3D, contact_world_pos: Vector3, deflect_dir: Vector3)
 signal gk_ball_distributed(keeper: Node3D, release_world_pos: Vector3, launch_dir: Vector3, dist_type: StringName)
+signal ball_out_of_bounds(boundary: StringName, exit_pos: Vector3, last_touch_actor: Node3D)
+signal ball_net_hit(impact_speed: float)
+signal ball_post_hit(impact_speed: float)
 
 @export var player: Node3D
 @export var west_goal_enabled: bool = false
@@ -29,6 +32,11 @@ signal gk_ball_distributed(keeper: Node3D, release_world_pos: Vector3, launch_di
 @export var goal_mouth_half_z: float = 3.66
 @export var goal_mouth_height: float = 2.44
 @export var goal_back_x: float = 21.5
+@export var net_restitution: float = 0.16
+@export var net_damping: float = 0.55
+@export var out_of_bounds_enabled: bool = false
+@export var apron_margin_x: float = 2.4
+@export var apron_margin_z: float = 0.75
 
 @export var touch_reach: float = 0.82
 @export var carrier_turn_reach: float = 1.05
@@ -136,6 +144,9 @@ var _lob_has_left_ground: bool = false
 var _prev_vel_y: float = 0.0
 var _prev_ball_pos: Vector3 = Vector3.ZERO
 var _has_prev_ball_pos: bool = false
+var _oob_reported: bool = false
+var _net_hit_cooldown: float = 0.0
+var _post_hit_cooldown: float = 0.0
 
 func _ready() -> void:
 	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
@@ -143,6 +154,8 @@ func _ready() -> void:
 	angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	angular_damp = 0.0
 	can_sleep = false
+	contact_monitor = true
+	max_contacts_reported = 4
 
 	if physics_material_override == null:
 		var mat := PhysicsMaterial.new()
@@ -271,6 +284,9 @@ func request_reset() -> void:
 	_lob_has_left_ground = false
 	_prev_vel_y = 0.0
 	_has_prev_ball_pos = false
+	_oob_reported = false
+	_net_hit_cooldown = 0.0
+	_post_hit_cooldown = 0.0
 	sleeping = false
 	if player != null and player.has_method("reset_to_start"):
 		player.call("reset_to_start")
@@ -292,6 +308,7 @@ func request_kick(dir: Vector3, horiz_speed: float, vertical_vel: float, is_lob:
 	_pending_kick_cooldown = maxf(0.0, cooldown)
 	_pending_kick_type = kick_type if kick_type != &"" else (&"lob" if is_lob else &"kick")
 	_pending_kick_actor = kicker if kicker != null else player
+	_oob_reported = false
 	sleeping = false
 
 func request_tackle_impulse(
@@ -357,6 +374,7 @@ func request_serve(spawn_pos: Vector3, launch_vel: Vector3, launch_ang_vel: Vect
 	_pending_skill = false
 	_pending_skill_actor = null
 	_actor_touch_cooldowns.clear()
+	_oob_reported = false
 	sleeping = false
 
 func is_held_by_gk() -> bool:
@@ -379,6 +397,7 @@ func request_gk_catch(keeper: Node3D) -> void:
 	_pending_skill = false
 	_pending_skill_actor = null
 	_actor_touch_cooldowns.clear()
+	_oob_reported = false
 	sleeping = false
 
 func request_gk_release(keeper: Node3D, release_pos: Vector3, launch_vel: Vector3, launch_ang_vel: Vector3 = Vector3.ZERO, is_lob: bool = false, dist_type: StringName = &"throw") -> void:
@@ -390,6 +409,7 @@ func request_gk_release(keeper: Node3D, release_pos: Vector3, launch_vel: Vector
 	_pending_gk_release_is_lob = is_lob
 	_pending_gk_release_type = dist_type
 	_pending_gk_catch = false
+	_oob_reported = false
 	sleeping = false
 
 func request_gk_parry(keeper: Node3D, deflect_vel: Vector3, deflect_ang_vel: Vector3 = Vector3.ZERO) -> void:
@@ -469,6 +489,9 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_prev_vel_y = 0.0
 		_prev_ball_pos = spawn_position
 		_has_prev_ball_pos = false
+		_oob_reported = false
+		_net_hit_cooldown = 0.0
+		_post_hit_cooldown = 0.0
 		state.transform = Transform3D(Basis.IDENTITY, spawn_position)
 		state.linear_velocity = Vector3.ZERO
 		state.angular_velocity = Vector3.ZERO
@@ -500,6 +523,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_prev_vel_y = _pending_serve_vel.y
 		_prev_ball_pos = _pending_serve_pos
 		_has_prev_ball_pos = false
+		_oob_reported = false
 		state.transform = Transform3D(Basis.IDENTITY, _pending_serve_pos)
 		state.linear_velocity = _pending_serve_vel
 		state.angular_velocity = _pending_serve_ang_vel
@@ -600,62 +624,127 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var vel: Vector3 = state.linear_velocity
 	var ang_vel: Vector3 = state.angular_velocity
 	var dt: float = state.step
+	_net_hit_cooldown = maxf(0.0, _net_hit_cooldown - dt)
+	_post_hit_cooldown = maxf(0.0, _post_hit_cooldown - dt)
 
-	# Keep ball contained within playable pitch while leaving goal mouth open.
+	# Keep ball contained within playable pitch while leaving goal mouth open (or reporting OOB).
 	var min_x: float = -pitch_half_x + ball_radius
 	var max_x: float = pitch_half_x - ball_radius
 	var max_z: float = pitch_half_z - ball_radius
 	var in_goal_mouth: bool = absf(pos.z) < goal_mouth_half_z and pos.y < goal_mouth_height
 
+	# Detect solid goalpost / crossbar contact for audio feedback.
+	if _post_hit_cooldown <= 0.0 and state.get_contact_count() > 0:
+		for ci: int in range(state.get_contact_count()):
+			var collider: Object = state.get_contact_collider_object(ci)
+			if collider is Node and str((collider as Node).name) == "GoalFrame":
+				var hit_spd: float = vel.length()
+				if hit_spd >= 2.0:
+					_post_hit_cooldown = 0.25
+					ball_post_hit.emit(hit_spd)
+					break
+
 	if pos.x < min_x:
-		if west_goal_enabled:
-			var already_in_west_goal: bool = _has_prev_ball_pos and _prev_ball_pos.x < -pitch_half_x
-			if in_goal_mouth or already_in_west_goal:
-				var min_goal_x: float = -goal_back_x + ball_radius
-				var max_goal_z_w: float = goal_mouth_half_z - ball_radius
-				var max_goal_y_w: float = goal_mouth_height - ball_radius
+		var already_in_west_goal: bool = _has_prev_ball_pos and _prev_ball_pos.x < -pitch_half_x
+		if west_goal_enabled and (in_goal_mouth or already_in_west_goal):
+			var min_goal_x: float = -goal_back_x + ball_radius
+			var max_goal_z_w: float = goal_mouth_half_z - ball_radius
+			var max_goal_y_w: float = goal_mouth_height - ball_radius
 
-				if pos.y < ball_radius:
-					pos.y = ball_radius
-					if vel.y < 0.0:
-						vel.y = -vel.y * restitution if absf(vel.y) >= 0.15 else 0.0
+			if pos.y < ball_radius:
+				pos.y = ball_radius
+				if vel.y < 0.0:
+					vel.y = -vel.y * restitution if absf(vel.y) >= 0.15 else 0.0
 
-				if pos.x < min_goal_x:
-					pos.x = min_goal_x
-					if vel.x < 0.0:
-						vel.x = -vel.x * restitution
-
-				if pos.x < -pitch_half_x:
-					if pos.z < -max_goal_z_w:
-						pos.z = -max_goal_z_w
-						if vel.z < 0.0:
-							vel.z = -vel.z * restitution
-					elif pos.z > max_goal_z_w:
-						pos.z = max_goal_z_w
-						if vel.z > 0.0:
-							vel.z = -vel.z * restitution
-					if pos.y > max_goal_y_w:
-						pos.y = max_goal_y_w
-						if vel.y > 0.0:
-							vel.y = -vel.y * restitution
-			else:
-				pos.x = min_x
+			if pos.x < min_goal_x:
+				var imp_w: float = absf(vel.x)
+				pos.x = min_goal_x
 				if vel.x < 0.0:
-					vel.x = -vel.x * restitution
+					vel.x = -vel.x * net_restitution
+					vel.y *= net_damping
+					vel.z *= net_damping
+					if _net_hit_cooldown <= 0.0 and imp_w >= 1.2:
+						_net_hit_cooldown = 0.30
+						ball_net_hit.emit(imp_w)
+
+			if pos.x < -pitch_half_x:
+				if pos.z < -max_goal_z_w:
+					var imp_wn: float = absf(vel.z)
+					pos.z = -max_goal_z_w
+					if vel.z < 0.0:
+						vel.z = -vel.z * net_restitution
+						vel.x *= net_damping
+						if _net_hit_cooldown <= 0.0 and imp_wn >= 1.2:
+							_net_hit_cooldown = 0.30
+							ball_net_hit.emit(imp_wn)
+				elif pos.z > max_goal_z_w:
+					var imp_ws: float = absf(vel.z)
+					pos.z = max_goal_z_w
+					if vel.z > 0.0:
+						vel.z = -vel.z * net_restitution
+						vel.x *= net_damping
+						if _net_hit_cooldown <= 0.0 and imp_ws >= 1.2:
+							_net_hit_cooldown = 0.30
+							ball_net_hit.emit(imp_ws)
+				if pos.y > max_goal_y_w:
+					var imp_wt: float = absf(vel.y)
+					pos.y = max_goal_y_w
+					if vel.y > 0.0:
+						vel.y = -vel.y * net_restitution
+						vel.x *= net_damping
+						if _net_hit_cooldown <= 0.0 and imp_wt >= 1.2:
+							_net_hit_cooldown = 0.30
+							ball_net_hit.emit(imp_wt)
+		elif out_of_bounds_enabled:
+			if not _oob_reported and pos.x < -pitch_half_x - ball_radius:
+				_oob_reported = true
+				ball_out_of_bounds.emit(&"endline_west", pos, get_last_touch_actor())
+			var outer_min_x: float = -(pitch_half_x + apron_margin_x - ball_radius)
+			if pos.x < -pitch_half_x - ball_radius:
+				vel.x *= 0.90
+				vel.z *= 0.92
+			if pos.x < outer_min_x:
+				pos.x = outer_min_x
+				if vel.x < 0.0:
+					vel.x = -vel.x * 0.25
 		else:
 			pos.x = min_x
 			if vel.x < 0.0:
 				vel.x = -vel.x * restitution
 
 	if (absf(pos.x) <= pitch_half_x) if west_goal_enabled else (pos.x <= pitch_half_x):
-		if pos.z < -max_z:
-			pos.z = -max_z
-			if vel.z < 0.0:
-				vel.z = -vel.z * restitution
-		elif pos.z > max_z:
-			pos.z = max_z
-			if vel.z > 0.0:
-				vel.z = -vel.z * restitution
+		if out_of_bounds_enabled:
+			if pos.z < -pitch_half_z - ball_radius:
+				if not _oob_reported:
+					_oob_reported = true
+					ball_out_of_bounds.emit(&"touchline_north", pos, get_last_touch_actor())
+				vel.x *= 0.92
+				vel.z *= 0.88
+				var outer_min_z: float = -(pitch_half_z + apron_margin_z - ball_radius)
+				if pos.z < outer_min_z:
+					pos.z = outer_min_z
+					if vel.z < 0.0:
+						vel.z = -vel.z * 0.2
+			elif pos.z > pitch_half_z + ball_radius:
+				if not _oob_reported:
+					_oob_reported = true
+					ball_out_of_bounds.emit(&"touchline_south", pos, get_last_touch_actor())
+				vel.x *= 0.92
+				vel.z *= 0.88
+				var outer_max_z: float = pitch_half_z + apron_margin_z - ball_radius
+				if pos.z > outer_max_z:
+					pos.z = outer_max_z
+					if vel.z > 0.0:
+						vel.z = -vel.z * 0.2
+		else:
+			if pos.z < -max_z:
+				pos.z = -max_z
+				if vel.z < 0.0:
+					vel.z = -vel.z * restitution
+			elif pos.z > max_z:
+				pos.z = max_z
+				if vel.z > 0.0:
+					vel.z = -vel.z * restitution
 
 	if pos.x > max_x:
 		var already_in_goal: bool = _has_prev_ball_pos and _prev_ball_pos.x > pitch_half_x
@@ -671,23 +760,56 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					vel.y = -vel.y * restitution if absf(vel.y) >= 0.15 else 0.0
 
 			if pos.x > max_goal_x:
+				var imp_e: float = absf(vel.x)
 				pos.x = max_goal_x
 				if vel.x > 0.0:
-					vel.x = -vel.x * restitution
+					vel.x = -vel.x * net_restitution
+					vel.y *= net_damping
+					vel.z *= net_damping
+					if _net_hit_cooldown <= 0.0 and imp_e >= 1.2:
+						_net_hit_cooldown = 0.30
+						ball_net_hit.emit(imp_e)
 
 			if pos.x > pitch_half_x:
 				if pos.z < -max_goal_z:
+					var imp_en: float = absf(vel.z)
 					pos.z = -max_goal_z
 					if vel.z < 0.0:
-						vel.z = -vel.z * restitution
+						vel.z = -vel.z * net_restitution
+						vel.x *= net_damping
+						if _net_hit_cooldown <= 0.0 and imp_en >= 1.2:
+							_net_hit_cooldown = 0.30
+							ball_net_hit.emit(imp_en)
 				elif pos.z > max_goal_z:
+					var imp_es: float = absf(vel.z)
 					pos.z = max_goal_z
 					if vel.z > 0.0:
-						vel.z = -vel.z * restitution
+						vel.z = -vel.z * net_restitution
+						vel.x *= net_damping
+						if _net_hit_cooldown <= 0.0 and imp_es >= 1.2:
+							_net_hit_cooldown = 0.30
+							ball_net_hit.emit(imp_es)
 				if pos.y > max_goal_y:
+					var imp_et: float = absf(vel.y)
 					pos.y = max_goal_y
 					if vel.y > 0.0:
-						vel.y = -vel.y * restitution
+						vel.y = -vel.y * net_restitution
+						vel.x *= net_damping
+						if _net_hit_cooldown <= 0.0 and imp_et >= 1.2:
+							_net_hit_cooldown = 0.30
+							ball_net_hit.emit(imp_et)
+		elif out_of_bounds_enabled:
+			if not _oob_reported and pos.x > pitch_half_x + ball_radius:
+				_oob_reported = true
+				ball_out_of_bounds.emit(&"endline_east", pos, get_last_touch_actor())
+			var outer_max_x: float = pitch_half_x + apron_margin_x - ball_radius
+			if pos.x > pitch_half_x + ball_radius:
+				vel.x *= 0.90
+				vel.z *= 0.92
+			if pos.x > outer_max_x:
+				pos.x = outer_max_x
+				if vel.x > 0.0:
+					vel.x = -vel.x * 0.25
 		else:
 			pos.x = max_x
 			if vel.x > 0.0:

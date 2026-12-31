@@ -5,6 +5,7 @@ signal slide_tackle_started(dir: Vector3)
 signal skill_move_started(skill_name: StringName, side: StringName)
 signal tackle_staggered(duration: float)
 signal shoulder_barge_started(side: StringName)
+signal foul_committed(offender: Node3D, victim: Node3D, foul_pos: Vector3, is_slide: bool)
 
 @export var jog_speed: float = 5.2
 @export var jog_accel: float = 18.0
@@ -58,7 +59,13 @@ signal shoulder_barge_started(side: StringName)
 @export var skill_move_cooldown: float = 0.50
 @export var shoulder_barge_cooldown: float = 0.75
 
-@export var kick_charge_duration: float = 0.85
+@export var stamina_enabled: bool = true
+@export var sprint_drain_rate: float = 0.095
+@export var jog_regen_rate: float = 0.07
+@export var idle_regen_rate: float = 0.16
+@export var low_stamina_threshold: float = 0.25
+
+@export var kick_charge_duration: float = 0.72
 @export var kick_reach: float = 1.15
 @export var kick_max_height: float = 0.95
 @export var header_max_height: float = 2.25
@@ -73,7 +80,7 @@ signal shoulder_barge_started(side: StringName)
 @export var charge_color_mid: Color = Color(1.0, 0.52, 0.08, 1.0)
 @export var charge_color_high: Color = Color(0.95, 0.14, 0.12, 1.0)
 
-@export var pass_min_speed: float = 7.0
+@export var pass_min_speed: float = 8.5
 @export var pass_max_speed: float = 17.5
 @export var pass_assist_cone_deg: float = 14.0
 @export var pass_assist_blend: float = 0.5
@@ -113,9 +120,14 @@ var _coast_decel: float = 16.0
 var _aim_reticle: Node3D
 var _ball: RigidBody3D
 var _opponent: CharacterBody3D = null
+var _nearby_opponents: Array[CharacterBody3D] = []
 var _charge_bar: MeshInstance3D
 var _charge_bar_mat: StandardMaterial3D
 var _pass_targets: Array[Node3D] = []
+
+var _stamina: float = 1.0
+var _tackle_foul_emitted: bool = false
+var _slide_foul_emitted: bool = false
 
 var _active_kick_action: StringName = &""
 var _kick_charge: float = 0.0
@@ -258,6 +270,9 @@ func _physics_process(delta: float) -> void:
 		active_color = color_close_control
 	elif is_sprint:
 		active_speed = sprint_speed
+		if stamina_enabled and _stamina < low_stamina_threshold:
+			var stam_t: float = clampf(_stamina / maxf(0.01, low_stamina_threshold), 0.0, 1.0)
+			active_speed = lerpf(jog_speed * 1.05, sprint_speed, stam_t)
 		active_accel = sprint_accel
 		active_decel = sprint_decel
 		active_turn_high = sprint_turn_rate_high
@@ -322,6 +337,15 @@ func _physics_process(delta: float) -> void:
 
 	velocity = Vector3(horiz_vel.x, 0.0, horiz_vel.z)
 	move_and_slide()
+
+	if stamina_enabled:
+		var post_speed: float = Vector2(velocity.x, velocity.z).length()
+		if is_sprint and post_speed > 5.5:
+			_stamina = maxf(0.0, _stamina - sprint_drain_rate * delta)
+		elif post_speed < 0.8:
+			_stamina = minf(1.0, _stamina + idle_regen_rate * delta)
+		else:
+			_stamina = minf(1.0, _stamina + jog_regen_rate * delta)
 
 	var max_x: float = pitch_half_extents.x - body_radius
 	var max_z: float = pitch_half_extents.y - body_radius
@@ -408,6 +432,15 @@ func is_ball_in_kick_reach() -> bool:
 func set_opponent(node: CharacterBody3D) -> void:
 	_opponent = node
 
+func set_nearby_opponents(opps: Array[CharacterBody3D]) -> void:
+	_nearby_opponents.clear()
+	for o: CharacterBody3D in opps:
+		if is_instance_valid(o) and o != self:
+			_nearby_opponents.append(o)
+
+func get_stamina() -> float:
+	return _stamina
+
 func set_pass_targets(targets: Array[Node3D]) -> void:
 	_pass_targets.clear()
 	for target: Node3D in targets:
@@ -471,6 +504,7 @@ func try_standing_tackle() -> bool:
 	_tackle_suppress_kick_hold = true
 	_tackle_active_timer = tackle_active_duration
 	_tackle_hit_ball = false
+	_tackle_foul_emitted = false
 	_tackle_dir = dir
 	_update_charge_bar()
 	var tackle_yaw: float = atan2(-_tackle_dir.z, _tackle_dir.x)
@@ -501,6 +535,7 @@ func try_slide_tackle() -> bool:
 	_slide_active_timer = slide_tackle_duration
 	_slide_cooldown_timer = slide_tackle_cooldown
 	_slide_hit_ball = false
+	_slide_foul_emitted = false
 	_slide_dir = dir
 	_update_charge_bar()
 	var slide_yaw: float = atan2(-_slide_dir.z, _slide_dir.x)
@@ -613,12 +648,47 @@ func _apply_tackle_opponent_hit(ball_pos: Vector3, dir: Vector3) -> void:
 			if tackler_speed > 0.8:
 				velocity = (tackler_horiz / tackler_speed) * 0.8
 
+func _get_contact_opponents() -> Array[CharacterBody3D]:
+	var list: Array[CharacterBody3D] = []
+	if is_instance_valid(_opponent):
+		list.append(_opponent)
+	for o: CharacterBody3D in _nearby_opponents:
+		if is_instance_valid(o) and not list.has(o):
+			list.append(o)
+	return list
+
+func _check_foul_contact(is_slide: bool, hit_ball: bool) -> void:
+	if hit_ball or _ball == null:
+		return
+	if is_slide and _slide_foul_emitted:
+		return
+	if (not is_slide) and _tackle_foul_emitted:
+		return
+	var bpos: Vector3 = _ball.global_position
+	var ball_dist: float = Vector2(bpos.x - global_position.x, bpos.z - global_position.z).length()
+	var min_ball_miss_dist: float = 1.35 if is_slide else 1.50
+	if ball_dist <= min_ball_miss_dist:
+		return
+	var hit_radius: float = 0.85 if is_slide else 0.78
+	for opp: CharacterBody3D in _get_contact_opponents():
+		var odist: float = Vector2(opp.global_position.x - global_position.x, opp.global_position.z - global_position.z).length()
+		if odist <= hit_radius:
+			if opp.has_method("apply_tackle_stagger"):
+				opp.call("apply_tackle_stagger", tackle_victim_stagger)
+			if is_slide:
+				_slide_foul_emitted = true
+			else:
+				_tackle_foul_emitted = true
+			foul_committed.emit(self, opp, opp.global_position, is_slide)
+			return
+
 func _check_slide_tackle_hit() -> bool:
 	if _slide_hit_ball or _ball == null or not _ball.has_method("request_tackle_impulse"):
 		return false
 	var ball_pos: Vector3 = _ball.global_position
 	var rel_y: float = ball_pos.y - global_position.y
 	if rel_y < 0.0 or rel_y > tackle_max_height:
+		_check_foul_contact(true, false)
 		return false
 	var to_ball := Vector3(ball_pos.x - global_position.x, 0.0, ball_pos.z - global_position.z)
 	var dist: float = to_ball.length()
@@ -628,6 +698,7 @@ func _check_slide_tackle_hit() -> bool:
 		_ball.call("request_tackle_impulse", self, _slide_dir, slide_tackle_hit_push_speed, _opponent, tackle_victim_lockout, 0.12, false)
 		_apply_tackle_opponent_hit(ball_pos, _slide_dir)
 		return true
+	_check_foul_contact(true, false)
 	return false
 
 func _check_tackle_hit() -> bool:
@@ -636,6 +707,7 @@ func _check_tackle_hit() -> bool:
 	var ball_pos: Vector3 = _ball.global_position
 	var rel_y: float = ball_pos.y - global_position.y
 	if rel_y < 0.0 or rel_y > tackle_max_height:
+		_check_foul_contact(false, false)
 		return false
 	var to_ball := Vector3(ball_pos.x - global_position.x, 0.0, ball_pos.z - global_position.z)
 	var dist: float = to_ball.length()
@@ -646,23 +718,27 @@ func _check_tackle_hit() -> bool:
 		_ball.call("request_tackle_impulse", self, _tackle_dir, tackle_hit_push_speed, _opponent, tackle_victim_lockout)
 		_apply_tackle_opponent_hit(ball_pos, _tackle_dir)
 		return true
+	_check_foul_contact(false, false)
 	return false
 
 func _depenetrate_from_opponent(max_x: float, max_z: float) -> void:
-	if not is_instance_valid(_opponent):
+	var opps: Array[CharacterBody3D] = _get_contact_opponents()
+	if opps.is_empty():
 		return
 	var min_dist: float = body_radius * 2.1
-	var offset := Vector3(position.x - _opponent.global_position.x, 0.0, position.z - _opponent.global_position.z)
-	var dist: float = offset.length()
-	if dist < min_dist:
-		var push_dir: Vector3 = (offset / dist) if dist > 0.001 else -get_facing_direction()
-		var pushed: Vector3 = position + push_dir * (min_dist - dist)
-		position = Vector3(clampf(pushed.x, -max_x, max_x), 0.0, clampf(pushed.z, -max_z, max_z))
-		if _barge_cooldown_timer <= 0.0:
-			var right_dir: Vector3 = get_facing_direction().cross(Vector3.UP).normalized()
-			var barge_side: StringName = &"R" if (-push_dir).dot(right_dir) >= 0.0 else &"L"
-			_barge_cooldown_timer = shoulder_barge_cooldown
-			shoulder_barge_started.emit(barge_side)
+	var horiz_speed_sq: float = velocity.x * velocity.x + velocity.z * velocity.z
+	for opp: CharacterBody3D in opps:
+		var offset := Vector3(position.x - opp.global_position.x, 0.0, position.z - opp.global_position.z)
+		var dist: float = offset.length()
+		if dist < min_dist:
+			var push_dir: Vector3 = (offset / dist) if dist > 0.001 else -get_facing_direction()
+			var pushed: Vector3 = position + push_dir * (min_dist - dist)
+			position = Vector3(clampf(pushed.x, -max_x, max_x), 0.0, clampf(pushed.z, -max_z, max_z))
+			if _barge_cooldown_timer <= 0.0 and horiz_speed_sq > 1.0 and not is_charging_kick():
+				var right_dir: Vector3 = get_facing_direction().cross(Vector3.UP).normalized()
+				var barge_side: StringName = &"R" if (-push_dir).dot(right_dir) >= 0.0 else &"L"
+				_barge_cooldown_timer = shoulder_barge_cooldown
+				shoulder_barge_started.emit(barge_side)
 
 func reset_to_start() -> void:
 	position = spawn_position
@@ -680,6 +756,9 @@ func reset_to_start() -> void:
 	_tackle_recovery_timer = 0.0
 	_tackle_cooldown_timer = 0.0
 	_stagger_timer = 0.0
+	_stamina = 1.0
+	_tackle_foul_emitted = false
+	_slide_foul_emitted = false
 	_tackle_hit_ball = false
 	_tackle_suppress_kick_hold = false
 	_tackle_dir = Vector3.RIGHT
@@ -868,9 +947,14 @@ func _apply_pass_assist(manual_dir: Vector3, origin: Vector3) -> Vector3:
 	var best_dir: Vector3 = Vector3.ZERO
 	var found_target: bool = false
 	for target: Node3D in _pass_targets:
-		if target == null:
+		if target == null or not is_instance_valid(target):
 			continue
-		var to_target := Vector3(target.global_position.x - origin.x, 0.0, target.global_position.z - origin.z)
+		var t_pos: Vector3 = target.global_position
+		if target is CharacterBody3D:
+			var t_vel: Vector3 = (target as CharacterBody3D).velocity
+			var lead_t: float = clampf(origin.distance_to(t_pos) / 16.0, 0.0, 0.45)
+			t_pos += Vector3(t_vel.x, 0.0, t_vel.z) * lead_t
+		var to_target := Vector3(t_pos.x - origin.x, 0.0, t_pos.z - origin.z)
 		if to_target.length() < kick_min_aim_dist:
 			continue
 		var target_dir: Vector3 = to_target.normalized()
