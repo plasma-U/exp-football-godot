@@ -13,26 +13,71 @@
 [ext_resource type="Script" path="res://src/ui/pitch_radar.gd" id="11_pitch_radar"]
 [ext_resource type="Script" path="res://src/visual/ball_ground_shadow.gd" id="12_ball_ground_shadow"]
 
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_match"]
+sky_top_color = Color(0.24, 0.44, 0.72, 1)
+sky_horizon_color = Color(0.76, 0.82, 0.88, 1)
+ground_bottom_color = Color(0.12, 0.24, 0.14, 1)
+ground_horizon_color = Color(0.56, 0.66, 0.60, 1)
+sun_angle_max = 28.0
+sun_curve = 0.08
+
+[sub_resource type="Sky" id="Sky_match"]
+sky_material = SubResource("ProceduralSkyMaterial_match")
+
 [sub_resource type="Environment" id="Environment_sky"]
-background_mode = 1
-background_color = Color(0.46, 0.56, 0.68, 1)
-ambient_light_source = 2
-ambient_light_color = Color(0.86, 0.90, 0.94, 1)
-ambient_light_energy = 0.42
+background_mode = 2
+sky = SubResource("Sky_match")
+ambient_light_source = 3
+ambient_light_energy = 0.45
+tonemap_mode = 3
+tonemap_exposure = 1.04
+fog_enabled = true
+fog_light_color = Color(0.72, 0.80, 0.86, 1)
+fog_density = 0.0022
+fog_sky_affect = 0.35
 
 [sub_resource type="Shader" id="Shader_pitch_stripes"]
 code = "shader_type spatial;
-uniform vec3 color_a : source_color = vec3(0.16, 0.46, 0.20);
-uniform vec3 color_b : source_color = vec3(0.20, 0.52, 0.24);
+uniform vec3 color_a : source_color = vec3(0.14, 0.43, 0.17);
+uniform vec3 color_b : source_color = vec3(0.19, 0.51, 0.21);
+uniform vec3 wear_color : source_color = vec3(0.27, 0.35, 0.18);
 uniform float stripe_count = 18.0;
 varying vec3 world_pos;
+float hash21(vec2 p) {
+	p = fract(p * vec2(127.1, 311.7));
+	p += dot(p, p + 34.23);
+	return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	float a = hash21(i);
+	float b = hash21(i + vec2(1.0, 0.0));
+	float c = hash21(i + vec2(0.0, 1.0));
+	float d = hash21(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
 void vertex() {
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 void fragment() {
 	float stripe = mod(floor((world_pos.x + 52.5) / (105.0 / stripe_count)), 2.0);
-	ALBEDO = mix(color_a, color_b, stripe);
-	ROUGHNESS = 0.92;
+	float stripe_edge = smoothstep(0.0, 0.06, fract((world_pos.x + 52.5) / (105.0 / stripe_count)));
+	float prev_stripe = mod(floor((world_pos.x + 52.5) / (105.0 / stripe_count)) - 1.0, 2.0);
+	float s_mix = mix(prev_stripe, stripe, stripe_edge);
+	vec3 base = mix(color_a, color_b, s_mix);
+	float n_macro = (vnoise(world_pos.xz * 0.22) - 0.5) * 0.032;
+	float n_med = (vnoise(world_pos.xz * 1.4) - 0.5) * 0.022;
+	float n_blade = (vnoise(world_pos.xz * 11.0) - 0.5) * 0.018;
+	// Subtle turf wear inside both six-yard goalmouths.
+	float d_east = length(vec2((world_pos.x - 50.0) * 0.55, world_pos.z * 0.42));
+	float d_west = length(vec2((world_pos.x + 50.0) * 0.55, world_pos.z * 0.42));
+	float wear = smoothstep(1.8, 0.2, min(d_east, d_west)) * 0.42;
+	vec3 col = mix(base + n_macro + n_med + n_blade, wear_color + n_med * 0.5, wear);
+	ALBEDO = col;
+	ROUGHNESS = mix(0.84, 0.94, s_mix * 0.35 + wear * 0.45);
+	SPECULAR = 0.22;
 }
 "
 
@@ -207,15 +252,18 @@ ring_segments = 4
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_aim"]
 transparency = 1
 shading_mode = 0
-albedo_color = Color(1, 0.92, 0.22, 0.78)
+albedo_color = Color(0.85, 0.96, 1.0, 0.48)
 
 [sub_resource type="BoxMesh" id="BoxMesh_aim_line"]
 material = SubResource("StandardMaterial3D_aim")
-size = Vector3(0.09, 0.02, 1)
+size = Vector3(0.11, 0.015, 1)
 
-[sub_resource type="BoxMesh" id="BoxMesh_aim_reticle"]
+[sub_resource type="TorusMesh" id="TorusMesh_aim_reticle"]
 material = SubResource("StandardMaterial3D_aim")
-size = Vector3(0.62, 0.025, 0.62)
+inner_radius = 0.36
+outer_radius = 0.46
+rings = 24
+ring_segments = 4
 
 [sub_resource type="LabelSettings" id="LabelSettings_score"]
 font_size = 24
@@ -267,12 +315,19 @@ environment = SubResource("Environment_sky")
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
 transform = Transform3D(0.906308, -0.346189, 0.242404, 0, 0.573576, 0.819152, -0.422618, -0.742404, 0.519837, 0, 40, 0)
-light_energy = 1.15
+light_color = Color(1, 0.96, 0.88, 1)
+light_energy = 1.28
 shadow_enabled = true
-shadow_bias = 0.04
-shadow_blur = 1.4
+shadow_bias = 0.035
+shadow_blur = 1.6
 directional_shadow_mode = 2
 directional_shadow_max_distance = 135.0
+
+[node name="RimFillLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(-0.866025, 0.25, -0.433013, 0, 0.866025, 0.5, 0.5, 0.433013, -0.75, 0, 30, 0)
+light_color = Color(0.72, 0.84, 1, 1)
+light_energy = 0.36
+shadow_enabled = false
 
 [node name="Pitch" type="Node3D" parent="."]
 
@@ -545,6 +600,7 @@ pitch_half_extents = Vector2(52.5, 34.0)
 spawn_position = Vector3(-0.78, 0, 0)
 spawn_yaw_rad = 0.0
 goal_mouth_x = 52.5
+use_diegetic_ground_charge = true
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Player"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
@@ -635,6 +691,9 @@ zoom_start_dist = 8.0
 zoom_max_dist = 28.0
 max_zoom_scale = 1.55
 look_ahead_enabled = true
+dynamic_broadcast_enabled = true
+base_fov = 44.0
+box_fov = 38.0
 
 [node name="AimLine" type="MeshInstance3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.035, 0)
@@ -642,8 +701,8 @@ visible = false
 mesh = SubResource("BoxMesh_aim_line")
 
 [node name="AimReticle" type="MeshInstance3D" parent="." node_paths=PackedStringArray("camera", "player", "ball", "aim_line")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.04, 0)
-mesh = SubResource("BoxMesh_aim_reticle")
+transform = Transform3D(1, 0, 0, 0, 0.14, 0, 0, 0, 1, 0, 0.04, 0)
+mesh = SubResource("TorusMesh_aim_reticle")
 script = ExtResource("3_aim_reticle")
 camera = NodePath("../Camera3D")
 player = NodePath("../Player")
@@ -651,6 +710,7 @@ ball = NodePath("../Ball")
 aim_line = NodePath("../AimLine")
 half_pitch_x = 52.5
 half_pitch_z = 34.0
+diegetic_mode_enabled = true
 
 [node name="Match11v11Controller" type="Node" parent="." node_paths=PackedStringArray("player_path", "home_gk_path", "away_gk_path", "ball_path", "east_goal_zone_path", "west_goal_zone_path", "camera_path", "score_label_path", "clock_label_path", "banner_label_path", "status_label_path", "stamina_bar_path", "stamina_role_label_path", "pitch_radar_path")]
 script = ExtResource("6_match_11v11_controller")
@@ -717,6 +777,7 @@ horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="ControlsHintLabel" type="Label" parent="HUD"]
+visible = false
 anchors_preset = 7
 anchor_left = 0.5
 anchor_top = 1.0
@@ -728,12 +789,13 @@ offset_right = 610.0
 offset_bottom = -8.0
 grow_horizontal = 2
 grow_vertical = 0
-text = "WASD Move | Shift Sprint | Ctrl Close/Shield/Finesse | LMB Shot | RMB Pass | Space Lob | Q 2nd Press | E Run | C Skill | X Slide | Tab/F Switch | F2/1-5 Cam | M Audio | R Reset"
+text = "WASD/Stick Move | Shift/RT Sprint | Ctrl/LT Close/Shield/Finesse | Shift+Ctrl Super-Cancel | LMB/B Shot | RMB/A Pass | T/Y Through | Space/X Lob | Q 2nd Press | E Run | C Skill | X Slide | Tab/LB Switch | H Help | F3 Debug | M Audio | R Reset"
 label_settings = SubResource("LabelSettings_hint")
 horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="StatusLabel" type="Label" parent="HUD"]
+visible = false
 anchors_preset = 7
 anchor_left = 0.5
 anchor_top = 1.0
@@ -778,16 +840,16 @@ value = 100.0
 show_percentage = false
 
 [node name="PitchRadar" type="Control" parent="HUD"]
-anchors_preset = 3
-anchor_left = 1.0
+anchors_preset = 7
+anchor_left = 0.5
 anchor_top = 1.0
-anchor_right = 1.0
+anchor_right = 0.5
 anchor_bottom = 1.0
-offset_left = -226.0
-offset_top = -170.0
-offset_right = -16.0
-offset_bottom = -34.0
-grow_horizontal = 0
+offset_left = -108.0
+offset_top = -142.0
+offset_right = 108.0
+offset_bottom = -12.0
+grow_horizontal = 2
 grow_vertical = 0
 script = ExtResource("11_pitch_radar")
 

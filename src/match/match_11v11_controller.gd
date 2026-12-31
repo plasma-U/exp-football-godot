@@ -42,6 +42,37 @@ const AWAY_KIT_JERSEY := Color(0.82, 0.14, 0.16, 1.0)
 const AWAY_KIT_SHORTS := Color(0.14, 0.15, 0.18, 1.0)
 const AWAY_KIT_SOCKS := Color(0.82, 0.14, 0.16, 1.0)
 
+const HOME_ROSTER_NAMES: Array[String] = [
+	"ALVAREZ", "KOWALSKI", "OKAFOR", "BRENNAN",
+	"SANTOS", "MOREAU", "LINDQVIST", "TANAKA",
+	"VANCE", "REYES", "HARTMANN",
+]
+const AWAY_ROSTER_NAMES: Array[String] = [
+	"DIALLO", "PETROV", "MORETTI", "GALLAGHER",
+	"COSTA", "HANSEN", "NAKAMURA", "BAPTISTE",
+	"NOVAK", "DELGADO", "MARSHALL",
+]
+const SKIN_PALETTE: Array[Color] = [
+	Color(0.92, 0.76, 0.64, 1.0),
+	Color(0.83, 0.65, 0.50, 1.0),
+	Color(0.68, 0.48, 0.34, 1.0),
+	Color(0.45, 0.30, 0.21, 1.0),
+]
+const HAIR_PALETTE: Array[Color] = [
+	Color(0.10, 0.08, 0.07, 1.0),
+	Color(0.24, 0.16, 0.10, 1.0),
+	Color(0.42, 0.28, 0.15, 1.0),
+	Color(0.72, 0.58, 0.32, 1.0),
+	Color(0.32, 0.15, 0.10, 1.0),
+]
+const BOOT_PALETTE: Array[Color] = [
+	Color(0.10, 0.10, 0.12, 1.0),
+	Color(0.92, 0.94, 0.96, 1.0),
+	Color(0.88, 0.18, 0.18, 1.0),
+	Color(0.82, 0.92, 0.16, 1.0),
+	Color(0.16, 0.78, 0.95, 1.0),
+]
+
 const PLAYER_VISUAL_SCENE := preload("res://src/visual/player_visual.tscn")
 const OPPONENT_SCRIPT := preload("res://src/ai/opponent_controller.gd")
 const DEBUG_DRAWER_SCRIPT := preload("res://src/debug/tactical_debug_drawer.gd")
@@ -69,7 +100,7 @@ const MATCH_AUDIO_SCRIPT := preload("res://src/audio/match_audio.gd")
 @export var pitch_half_extents: Vector2 = PITCH_HALF_EXTENTS
 @export var half_duration_real_sec: float = 180.0
 @export var half_time_duration: float = 2.2
-@export var goal_pause_duration: float = 1.6
+@export var goal_pause_duration: float = 2.4
 @export var kickoff_banner_duration: float = 1.2
 @export var save_banner_duration: float = 0.85
 @export var home_gk_kickoff_pos: Vector3 = Vector3(-51.0, 0.0, 0.0)
@@ -118,6 +149,19 @@ var _overhead_cursor: MeshInstance3D = null
 var _pass_target_ring: MeshInstance3D = null
 var _next_switch_ring: MeshInstance3D = null
 var _next_switch_mat: StandardMaterial3D = null
+var _ground_charge_ring: MeshInstance3D = null
+var _ground_charge_mat: StandardMaterial3D = null
+var _fk_preview_dots: Array[MeshInstance3D] = []
+var _penalty_target_ring: MeshInstance3D = null
+var _power_bar: ProgressBar = null
+var _controls_hint_label: Label = null
+var _controls_help_visible: bool = false
+var _home_identities: Array[Dictionary] = []
+var _away_identities: Array[Dictionary] = []
+var _goal_scorer: CharacterBody3D = null
+var _last_kicker_actor: Node3D = null
+var _celebration_dir := Vector3(0.0, 0.0, 1.0)
+var _banner_tween: Tween = null
 var _camera_mode_index: int = 0
 var _time_scale_index: int = 0
 var _is_spawned: bool = false
@@ -163,7 +207,11 @@ func _ready() -> void:
 	_stamina_bar = _resolve_node(stamina_bar_path, "../HUD/StaminaPanel/StaminaBar") as ProgressBar
 	_stamina_role_label = _resolve_node(stamina_role_label_path, "../HUD/StaminaPanel/RoleLabel") as Label
 	_pitch_radar = _resolve_node(pitch_radar_path, "../HUD/PitchRadar") as Control
+	_controls_hint_label = _resolve_node(NodePath(""), "../HUD/ControlsHintLabel") as Label
 
+	_build_roster_identities()
+	_setup_broadcast_hud_styles()
+	_setup_pitch_atmosphere()
 	_setup_context_and_coordinators()
 	_setup_debug_tools()
 	_setup_audio()
@@ -252,6 +300,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif code == KEY_F3:
 		cycle_debug_level()
 		handled = true
+	elif code == KEY_H:
+		_controls_help_visible = not _controls_help_visible
+		if _controls_hint_label != null:
+			_controls_hint_label.visible = _controls_help_visible
+		handled = true
 	elif code == KEY_F12:
 		capture_debug_snapshot("manual")
 		handled = true
@@ -280,6 +333,9 @@ func _physics_process(delta: float) -> void:
 
 	if is_match_paused():
 		return
+
+	if Input.is_action_just_pressed("switch_player"):
+		switch_to_nearest_teammate()
 
 	if _human_passed_timer > 0.0:
 		_human_passed_timer = maxf(0.0, _human_passed_timer - delta)
@@ -313,14 +369,16 @@ func _physics_process(delta: float) -> void:
 			_carrier_switch_cooldown = 0.35
 			_activate_human_on_slot(c_slot)
 
-	# Second-man press (Q held off-ball while defending) & manual trigger run (E while attacking).
+	# Second-man press (Q / RB held off-ball while defending) & manual trigger run (E / L3 while attacking).
 	if _home_coordinator != null:
-		if _state == MatchState.PLAYING and not is_spectator_mode() and _match_context != null and _match_context.possession == MatchContext.TeamPossession.AWAY and Input.is_action_pressed("spin_left"):
+		var press_held: bool = Input.is_action_pressed("spin_left") or Input.is_action_pressed("second_man_press")
+		if _state == MatchState.PLAYING and not is_spectator_mode() and _match_context != null and _match_context.possession == MatchContext.TeamPossession.AWAY and press_held:
 			var press_slot: int = _find_closest_home_slot_to_ball(_human_slot_index)
 			_home_coordinator.forced_presser = _home_ai_pool[press_slot] if (press_slot >= 0 and press_slot < _home_ai_pool.size()) else null
 		else:
 			_home_coordinator.forced_presser = null
-		if _state == MatchState.PLAYING and not is_spectator_mode() and _match_context != null and _match_context.possession == MatchContext.TeamPossession.HOME and Input.is_action_just_pressed("spin_right"):
+		var trigger_pressed: bool = Input.is_action_just_pressed("spin_right") or Input.is_action_just_pressed("trigger_run")
+		if _state == MatchState.PLAYING and not is_spectator_mode() and _match_context != null and _match_context.possession == MatchContext.TeamPossession.HOME and trigger_pressed:
 			var charging: bool = _player != null and _player.has_method("is_charging_kick") and bool(_player.call("is_charging_kick"))
 			if not charging and _player != null and is_instance_valid(_aim_reticle):
 				var aim_d := Vector3(_aim_reticle.global_position.x - _player.global_position.x, 0.0, _aim_reticle.global_position.z - _player.global_position.z)
@@ -352,8 +410,10 @@ func _physics_process(delta: float) -> void:
 		MatchState.SET_PIECE_WAIT:
 			_process_set_piece_wait(delta)
 		MatchState.GOAL_PAUSE:
+			_process_goal_celebration(delta)
 			_pause_timer -= delta
 			if _pause_timer <= 0.0:
+				_stop_goal_celebration()
 				reset_for_kickoff()
 		MatchState.HALF_TIME:
 			_half_time_timer -= delta
@@ -508,6 +568,292 @@ func _setup_tactical_indicators() -> void:
 		_next_switch_ring.visible = false
 		_next_switch_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		scene_root.call_deferred("add_child", _next_switch_ring)
+	if _ground_charge_ring == null:
+		_ground_charge_ring = MeshInstance3D.new()
+		_ground_charge_ring.name = "GroundChargeRing"
+		var gt := TorusMesh.new()
+		gt.inner_radius = 0.68
+		gt.outer_radius = 0.80
+		gt.rings = 32
+		gt.ring_segments = 4
+		_ground_charge_ring.mesh = gt
+		_ground_charge_mat = StandardMaterial3D.new()
+		_ground_charge_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_ground_charge_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_ground_charge_mat.albedo_color = Color(0.22, 0.96, 0.50, 0.82)
+		_ground_charge_ring.material_override = _ground_charge_mat
+		_ground_charge_ring.scale = Vector3(1.0, 0.12, 1.0)
+		_ground_charge_ring.visible = false
+		_ground_charge_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		scene_root.call_deferred("add_child", _ground_charge_ring)
+	if _penalty_target_ring == null:
+		_penalty_target_ring = MeshInstance3D.new()
+		_penalty_target_ring.name = "PenaltyTargetRing"
+		var pr := TorusMesh.new()
+		pr.inner_radius = 0.24
+		pr.outer_radius = 0.32
+		pr.rings = 24
+		pr.ring_segments = 6
+		_penalty_target_ring.mesh = pr
+		var pr_mat := StandardMaterial3D.new()
+		pr_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		pr_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		pr_mat.albedo_color = Color(1.0, 0.94, 0.24, 0.92)
+		_penalty_target_ring.material_override = pr_mat
+		_penalty_target_ring.rotation = Vector3(0.0, 0.0, PI * 0.5)
+		_penalty_target_ring.visible = false
+		_penalty_target_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		scene_root.call_deferred("add_child", _penalty_target_ring)
+	if _fk_preview_dots.is_empty():
+		var dot_mesh := SphereMesh.new()
+		dot_mesh.radius = 0.11
+		dot_mesh.height = 0.22
+		var dot_mat := StandardMaterial3D.new()
+		dot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		dot_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		dot_mat.albedo_color = Color(1.0, 0.96, 0.52, 0.72)
+		for di: int in range(6):
+			var d := MeshInstance3D.new()
+			d.name = "FKPreviewDot_%d" % di
+			d.mesh = dot_mesh
+			d.material_override = dot_mat
+			d.visible = false
+			d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			scene_root.call_deferred("add_child", d)
+			_fk_preview_dots.append(d)
+
+
+func _build_roster_identities() -> void:
+	_home_identities.clear()
+	_away_identities.clear()
+	for i: int in range(10):
+		var num: int = i + 2
+		var height_scale: float = 1.02 if i <= 3 else (0.98 if (i == 4 or i == 7) else 1.0)
+		_home_identities.append({
+			"number": num,
+			"name": HOME_ROSTER_NAMES[i % HOME_ROSTER_NAMES.size()],
+			"skin_color": SKIN_PALETTE[(i * 3) % SKIN_PALETTE.size()],
+			"hair_color": HAIR_PALETTE[(i * 2 + 1) % HAIR_PALETTE.size()],
+			"boot_color": BOOT_PALETTE[i % BOOT_PALETTE.size()],
+			"height_scale": height_scale,
+			"build_scale": height_scale,
+			"number_color": Color(0.96, 0.98, 1.0, 1.0),
+		})
+		_away_identities.append({
+			"number": num,
+			"name": AWAY_ROSTER_NAMES[i % AWAY_ROSTER_NAMES.size()],
+			"skin_color": SKIN_PALETTE[(i * 2 + 1) % SKIN_PALETTE.size()],
+			"hair_color": HAIR_PALETTE[(i * 3) % HAIR_PALETTE.size()],
+			"boot_color": BOOT_PALETTE[(i + 2) % BOOT_PALETTE.size()],
+			"height_scale": height_scale,
+			"build_scale": height_scale,
+			"number_color": Color(0.98, 0.96, 0.92, 1.0),
+		})
+
+
+func _setup_broadcast_hud_styles() -> void:
+	var hud: Node = _resolve_node(NodePath(""), "../HUD")
+	if hud == null:
+		return
+	var score_panel := hud.get_node_or_null("ScorePanel") as Control
+	if score_panel != null:
+		score_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+		score_panel.offset_left = 18.0
+		score_panel.offset_top = 14.0
+		score_panel.offset_right = 278.0
+		score_panel.offset_bottom = 72.0
+		if score_panel is ColorRect:
+			(score_panel as ColorRect).color = Color(0.0, 0.0, 0.0, 0.0)
+		var sp_bg := Panel.new()
+		sp_bg.name = "BroadcastScoreBg"
+		sp_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+		sp_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.05, 0.08, 0.13, 0.86)
+		sb.border_color = Color(0.88, 0.93, 1.0, 0.25)
+		sb.set_border_width_all(1)
+		sb.border_width_top = 3
+		sb.set_corner_radius_all(6)
+		sp_bg.add_theme_stylebox_override("panel", sb)
+		score_panel.add_child(sp_bg)
+		score_panel.move_child(sp_bg, 0)
+		# Team color accent bars.
+		var home_bar := ColorRect.new()
+		home_bar.color = HOME_KIT_JERSEY
+		home_bar.position = Vector2(0, 3)
+		home_bar.size = Vector2(6, 55)
+		home_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		score_panel.add_child(home_bar)
+		var away_bar := ColorRect.new()
+		away_bar.color = AWAY_KIT_JERSEY
+		away_bar.position = Vector2(254, 3)
+		away_bar.size = Vector2(6, 55)
+		away_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		score_panel.add_child(away_bar)
+		if _score_label != null:
+			_score_label.offset_left = 10.0
+			_score_label.offset_top = 4.0
+			_score_label.offset_right = 250.0
+			_score_label.offset_bottom = 36.0
+		if _clock_label != null:
+			_clock_label.offset_left = 10.0
+			_clock_label.offset_top = 35.0
+			_clock_label.offset_right = 250.0
+			_clock_label.offset_bottom = 55.0
+
+	var stam_panel := hud.get_node_or_null("StaminaPanel") as Control
+	if stam_panel != null:
+		stam_panel.offset_left = 18.0
+		stam_panel.offset_top = -92.0
+		stam_panel.offset_right = 252.0
+		stam_panel.offset_bottom = -16.0
+		if stam_panel is ColorRect:
+			(stam_panel as ColorRect).color = Color(0.0, 0.0, 0.0, 0.0)
+		var pbg := Panel.new()
+		pbg.name = "PlayerCardBg"
+		pbg.set_anchors_preset(Control.PRESET_FULL_RECT)
+		pbg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var psb := StyleBoxFlat.new()
+		psb.bg_color = Color(0.05, 0.08, 0.13, 0.84)
+		psb.border_color = Color(0.24, 0.62, 1.0, 0.55)
+		psb.set_border_width_all(1)
+		psb.border_width_left = 4
+		psb.set_corner_radius_all(6)
+		pbg.add_theme_stylebox_override("panel", psb)
+		stam_panel.add_child(pbg)
+		stam_panel.move_child(pbg, 0)
+		if _stamina_role_label != null:
+			_stamina_role_label.offset_left = 12.0
+			_stamina_role_label.offset_top = 6.0
+			_stamina_role_label.offset_right = 222.0
+			_stamina_role_label.offset_bottom = 26.0
+		if _stamina_bar != null:
+			_stamina_bar.offset_left = 12.0
+			_stamina_bar.offset_top = 31.0
+			_stamina_bar.offset_right = 222.0
+			_stamina_bar.offset_bottom = 41.0
+			var st_bg := StyleBoxFlat.new()
+			st_bg.bg_color = Color(0.14, 0.18, 0.24, 0.90)
+			st_bg.set_corner_radius_all(3)
+			var st_fill := StyleBoxFlat.new()
+			st_fill.bg_color = Color(0.95, 0.98, 1.0, 1.0)
+			st_fill.set_corner_radius_all(3)
+			_stamina_bar.add_theme_stylebox_override("background", st_bg)
+			_stamina_bar.add_theme_stylebox_override("fill", st_fill)
+		_power_bar = ProgressBar.new()
+		_power_bar.name = "PowerBar"
+		_power_bar.show_percentage = false
+		_power_bar.offset_left = 12.0
+		_power_bar.offset_top = 46.0
+		_power_bar.offset_right = 222.0
+		_power_bar.offset_bottom = 55.0
+		_power_bar.value = 0.0
+		var pw_bg := StyleBoxFlat.new()
+		pw_bg.bg_color = Color(0.12, 0.16, 0.22, 0.85)
+		pw_bg.set_corner_radius_all(3)
+		var pw_fill := StyleBoxFlat.new()
+		pw_fill.bg_color = Color(1.0, 1.0, 1.0, 1.0)
+		pw_fill.set_corner_radius_all(3)
+		_power_bar.add_theme_stylebox_override("background", pw_bg)
+		_power_bar.add_theme_stylebox_override("fill", pw_fill)
+		stam_panel.add_child(_power_bar)
+		var help_hint := Label.new()
+		help_hint.text = "[H] Controls   [F3] Debug"
+		help_hint.offset_left = 12.0
+		help_hint.offset_top = 56.0
+		help_hint.offset_right = 222.0
+		help_hint.offset_bottom = 72.0
+		var ls := LabelSettings.new()
+		ls.font_size = 10
+		ls.font_color = Color(0.76, 0.84, 0.94, 0.72)
+		help_hint.label_settings = ls
+		stam_panel.add_child(help_hint)
+
+	if _status_label != null:
+		_status_label.visible = false
+	if _controls_hint_label != null:
+		_controls_hint_label.visible = false
+
+
+func _setup_pitch_atmosphere() -> void:
+	var scene_root: Node = get_parent()
+	if scene_root == null:
+		return
+	var env_props := scene_root.get_node_or_null("PitchDetails") as Node3D
+	if env_props != null:
+		return
+	env_props = Node3D.new()
+	env_props.name = "PitchDetails"
+	scene_root.call_deferred("add_child", env_props)
+
+	# 4 slender white corner flags with bright pennants.
+	var pole_mesh := CylinderMesh.new()
+	pole_mesh.top_radius = 0.03
+	pole_mesh.bottom_radius = 0.035
+	pole_mesh.height = 1.55
+	pole_mesh.radial_segments = 8
+	var pole_mat := StandardMaterial3D.new()
+	pole_mat.albedo_color = Color(0.96, 0.97, 0.98, 1.0)
+	pole_mesh.material = pole_mat
+
+	var flag_mesh := BoxMesh.new()
+	flag_mesh.size = Vector3(0.45, 0.30, 0.03)
+	var flag_mat := StandardMaterial3D.new()
+	flag_mat.albedo_color = Color(0.96, 0.78, 0.14, 1.0)
+	flag_mesh.material = flag_mat
+
+	var corners: Array[Vector3] = [
+		Vector3(-pitch_half_extents.x, 0.0, -pitch_half_extents.y),
+		Vector3(pitch_half_extents.x, 0.0, -pitch_half_extents.y),
+		Vector3(-pitch_half_extents.x, 0.0, pitch_half_extents.y),
+		Vector3(pitch_half_extents.x, 0.0, pitch_half_extents.y),
+	]
+	for ci: int in range(corners.size()):
+		var c: Vector3 = corners[ci]
+		var pole := MeshInstance3D.new()
+		pole.name = "CornerPole_%d" % ci
+		pole.mesh = pole_mesh
+		pole.position = c + Vector3(0.0, 0.775, 0.0)
+		env_props.add_child(pole)
+		var pennant := MeshInstance3D.new()
+		pennant.name = "CornerFlag_%d" % ci
+		pennant.mesh = flag_mesh
+		pennant.position = c + Vector3(0.22 if c.x < 0.0 else -0.22, 1.38, 0.0)
+		env_props.add_child(pennant)
+
+	# Low-profile unbranded perimeter boards for broadcast depth and framing.
+	var board_mat := StandardMaterial3D.new()
+	board_mat.albedo_color = Color(0.07, 0.11, 0.18, 1.0)
+	board_mat.roughness = 0.55
+	var trim_mat := StandardMaterial3D.new()
+	trim_mat.albedo_color = Color(0.22, 0.48, 0.82, 1.0)
+	trim_mat.roughness = 0.45
+
+	var side_board_mesh := BoxMesh.new()
+	side_board_mesh.size = Vector3(114.0, 0.95, 0.25)
+	side_board_mesh.material = board_mat
+	var side_trim_mesh := BoxMesh.new()
+	side_trim_mesh.size = Vector3(114.0, 0.14, 0.28)
+	side_trim_mesh.material = trim_mat
+
+	for z_sign: float in [-1.0, 1.0]:
+		var b := MeshInstance3D.new()
+		b.mesh = side_board_mesh
+		b.position = Vector3(0.0, 0.475, z_sign * (pitch_half_extents.y + 4.8))
+		env_props.add_child(b)
+		var tr := MeshInstance3D.new()
+		tr.mesh = side_trim_mesh
+		tr.position = Vector3(0.0, 0.88, z_sign * (pitch_half_extents.y + 4.8))
+		env_props.add_child(tr)
+
+	var end_board_mesh := BoxMesh.new()
+	end_board_mesh.size = Vector3(0.25, 0.95, 78.0)
+	end_board_mesh.material = board_mat
+	for x_sign: float in [-1.0, 1.0]:
+		var eb := MeshInstance3D.new()
+		eb.mesh = end_board_mesh
+		eb.position = Vector3(x_sign * (pitch_half_extents.x + 6.5), 0.475, 0.0)
+		env_props.add_child(eb)
 
 
 func _update_tactical_indicators() -> void:
@@ -515,7 +861,48 @@ func _update_tactical_indicators() -> void:
 		var show_cur: bool = (not is_spectator_mode()) and is_instance_valid(_player) and _player.visible
 		_overhead_cursor.visible = show_cur
 		if show_cur:
-			_overhead_cursor.global_position = Vector3(_player.global_position.x, 2.22, _player.global_position.z)
+			var bob: float = sin(float(Time.get_ticks_msec()) * 0.006) * 0.05
+			_overhead_cursor.global_position = Vector3(_player.global_position.x, 2.20 + bob, _player.global_position.z)
+
+	if is_instance_valid(_ground_charge_ring):
+		var charging_now: bool = (not is_spectator_mode()) and is_instance_valid(_player) and _player.has_method("is_charging_kick") and bool(_player.call("is_charging_kick"))
+		_ground_charge_ring.visible = charging_now
+		if charging_now:
+			var ch_val: float = clampf(float(_player.call("get_kick_charge")), 0.0, 1.0)
+			_ground_charge_ring.global_position = Vector3(_player.global_position.x, 0.032, _player.global_position.z)
+			var rs: float = lerpf(0.85, 1.38, ch_val)
+			_ground_charge_ring.scale = Vector3(rs, 0.12, rs)
+			if _ground_charge_mat != null:
+				var g_col: Color = Color(0.22, 0.96, 0.48, 0.78).lerp(Color(1.0, 0.74, 0.12, 0.88), minf(1.0, ch_val * 1.4)) if ch_val < 0.7 else Color(1.0, 0.74, 0.12, 0.88).lerp(Color(1.0, 0.22, 0.20, 0.94), (ch_val - 0.7) / 0.3)
+				_ground_charge_mat.albedo_color = g_col
+
+	# Free-kick curved trajectory preview dots & penalty goal target marker.
+	var show_fk_arc: bool = (_state == MatchState.SET_PIECE_WAIT and _set_piece_type == SetPieceType.FREE_KICK and _set_piece_team == MatchContext.TeamSide.HOME and not is_spectator_mode() and is_instance_valid(_aim_reticle))
+	for di: int in range(_fk_preview_dots.size()):
+		var dot: MeshInstance3D = _fk_preview_dots[di]
+		if not is_instance_valid(dot):
+			continue
+		dot.visible = show_fk_arc
+		if show_fk_arc:
+			var t: float = float(di + 1) / float(_fk_preview_dots.size())
+			var aim_p := Vector3(_aim_reticle.global_position.x, 0.0, _aim_reticle.global_position.z)
+			var d_vec: Vector3 = aim_p - _set_piece_spot
+			var d_len: float = minf(d_vec.length(), 14.0)
+			var f_dir: Vector3 = d_vec.normalized() if d_vec.length_squared() > 0.05 else Vector3.RIGHT
+			var right_f: Vector3 = f_dir.cross(Vector3.UP).normalized()
+			var spin_v: float = (1.0 if Input.is_action_pressed("spin_left") else 0.0) - (1.0 if Input.is_action_pressed("spin_right") else 0.0)
+			var curve_off: Vector3 = right_f * (-spin_v * 1.4 * sin(t * PI))
+			var arc_y: float = 0.24 + sin(t * PI) * 2.2
+			dot.global_position = _set_piece_spot + f_dir * (d_len * t) + curve_off + Vector3(0.0, arc_y, 0.0)
+
+	if is_instance_valid(_penalty_target_ring):
+		var show_pen_ret: bool = (_state == MatchState.SET_PIECE_WAIT and _set_piece_type == SetPieceType.PENALTY_KICK and _set_piece_team == MatchContext.TeamSide.HOME and not is_spectator_mode() and is_instance_valid(_aim_reticle))
+		_penalty_target_ring.visible = show_pen_ret
+		if show_pen_ret:
+			var pen_z: float = clampf(_aim_reticle.global_position.z, -3.1, 3.1)
+			var ch_y: float = float(_player.call("get_kick_charge")) if (is_instance_valid(_player) and _player.has_method("get_kick_charge")) else 0.35
+			var pen_y: float = lerpf(0.55, 2.05, clampf(ch_y, 0.0, 1.0))
+			_penalty_target_ring.global_position = Vector3(GOAL_LINE_X - 0.15, pen_y, pen_z)
 
 	if is_instance_valid(_pass_target_ring):
 		var target: Node3D = null
@@ -568,6 +955,8 @@ func _configure_existing_nodes() -> void:
 		var pvis: Node = _player.get_node_or_null("PlayerVisual")
 		if pvis != null and pvis.has_method("apply_kit_colors"):
 			pvis.call("apply_kit_colors", HOME_KIT_JERSEY, HOME_KIT_SHORTS, HOME_KIT_SOCKS)
+		if pvis != null and pvis.has_method("apply_player_identity") and PLAYER_START_SLOT < _home_identities.size():
+			pvis.call("apply_player_identity", _home_identities[PLAYER_START_SLOT])
 		if pvis != null and pvis.has_method("bind_ball") and _ball != null:
 			pvis.call("bind_ball", _ball)
 		if _player.has_method("set_match_context"):
@@ -746,6 +1135,10 @@ func _create_ai_player(
 
 	if vis.has_method("apply_kit_colors"):
 		vis.call("apply_kit_colors", jersey_color, shorts_color, socks_color)
+	if vis.has_method("apply_player_identity"):
+		var id_list: Array[Dictionary] = _home_identities if side == MatchContext.TeamSide.HOME else _away_identities
+		if slot_idx >= 0 and slot_idx < id_list.size():
+			vis.call("apply_player_identity", id_list[slot_idx])
 	if vis.has_method("bind_ball") and _ball != null:
 		vis.call("bind_ball", _ball)
 
@@ -954,8 +1347,12 @@ func _on_human_pass_targeted(_passer: Node3D, receiver: Node3D, _kick_type: Stri
 
 
 func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_dir: Vector3, kick_type: StringName, _spin_vec: Vector3) -> void:
+	if is_instance_valid(actor):
+		_last_kicker_actor = actor
 	if _match_audio != null:
 		_match_audio.play_kick(kick_type)
+	if kick_type == &"shot" and _camera != null and _camera.has_method("add_impact_shake"):
+		_camera.call("add_impact_shake", 0.24, 0.18)
 	if _capture_manager != null:
 		var actor_name: String = actor.name if is_instance_valid(actor) else "unknown"
 		var ev_type: String = "pass"
@@ -968,7 +1365,13 @@ func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_d
 		_begin_play_from_restart()
 		return
 	if _state == MatchState.SET_PIECE_WAIT:
-		var was_direct_restart: bool = (_set_piece_type == SetPieceType.THROW_IN or _set_piece_type == SetPieceType.CORNER_KICK or _set_piece_type == SetPieceType.GOAL_KICK)
+		var was_throw_in: bool = (_set_piece_type == SetPieceType.THROW_IN)
+		var was_direct_restart: bool = (was_throw_in or _set_piece_type == SetPieceType.CORNER_KICK or _set_piece_type == SetPieceType.GOAL_KICK)
+		if was_throw_in and _ball != null and _ball.has_method("request_serve"):
+			var t_pos: Vector3 = _ball.global_position
+			var throw_dir := Vector3(_kick_dir.x, 0.0, _kick_dir.z)
+			throw_dir = throw_dir.normalized() if throw_dir.length_squared() > 0.001 else Vector3.FORWARD
+			_ball.call("request_serve", Vector3(t_pos.x, 1.85, t_pos.z), throw_dir * 9.5 + Vector3(0.0, 4.6, 0.0), Vector3.ZERO, true)
 		_begin_play_from_restart()
 		if was_direct_restart:
 			_clear_offside()
@@ -999,6 +1402,8 @@ func _on_ball_net_hit(impact_speed: float) -> void:
 func _on_ball_post_hit(impact_speed: float) -> void:
 	if _match_audio != null:
 		_match_audio.play_post_hit(impact_speed)
+	if _camera != null and _camera.has_method("add_impact_shake"):
+		_camera.call("add_impact_shake", clampf(impact_speed * 0.025, 0.16, 0.55), 0.28)
 
 
 func _on_actor_ball_touched_raw(actor: Node3D, _contact_world_pos: Vector3, _dir: Vector3, _metric: float) -> void:
@@ -1033,25 +1438,73 @@ func _on_goal_scored(scoring_side: StringName) -> void:
 	if _state != MatchState.PLAYING:
 		return
 
-	var banner_text: String = "AWAY SCORES!"
+	var banner_text: String = "GOAL!"
+	var scoring_team: int = MatchContext.TeamSide.HOME if scoring_side == &"home" else MatchContext.TeamSide.AWAY
 	if scoring_side == &"home":
 		_home_score += 1
 		_kickoff_team = MatchContext.TeamSide.AWAY
-		banner_text = "HOME SCORES!"
 	else:
 		_away_score += 1
 		_kickoff_team = MatchContext.TeamSide.HOME
+
+	_goal_scorer = null
+	if is_instance_valid(_last_kicker_actor) and _last_kicker_actor is CharacterBody3D and _match_context != null and _match_context.get_team_side(_last_kicker_actor) == scoring_team:
+		_goal_scorer = _last_kicker_actor as CharacterBody3D
+	elif _match_context != null:
+		var list: Array[CharacterBody3D] = _match_context.get_team_outfield(scoring_team)
+		if not list.is_empty():
+			_goal_scorer = list[list.size() - 1]
+	var scorer_tag: String = "HOME" if scoring_side == &"home" else "AWAY"
+	if is_instance_valid(_goal_scorer):
+		var vis: Node = _goal_scorer.get_node_or_null("PlayerVisual")
+		if vis != null and vis.has_method("get_player_identity"):
+			var prof: Dictionary = vis.call("get_player_identity") as Dictionary
+			var s_num: int = int(prof.get("number", 0))
+			var s_name: String = str(prof.get("name", ""))
+			if s_num > 0 and not s_name.is_empty():
+				scorer_tag = "#%d %s" % [s_num, s_name]
+		if vis != null and vis.has_method("set_celebrating"):
+			vis.call("set_celebrating", true)
+		var sc_z: float = -1.0 if _goal_scorer.global_position.z >= 0.0 else 1.0
+		_celebration_dir = Vector3(-float(scoring_team) * 0.35, 0.0, sc_z).normalized()
+		if _camera != null and _camera.has_method("start_goal_celebration"):
+			_camera.call("start_goal_celebration", _goal_scorer)
+	banner_text = "GOAL!  %s" % scorer_tag
 
 	_state = MatchState.GOAL_PAUSE
 	_pause_timer = maxf(0.0, goal_pause_duration)
 	_set_all_ai_enabled(false)
 	_clear_offside()
 	_update_score_label()
+	if _camera != null and _camera.has_method("add_impact_shake"):
+		_camera.call("add_impact_shake", 0.42, 0.34)
 	if _match_audio != null:
 		_match_audio.play_goal_stinger()
 	if _capture_manager != null:
 		_capture_manager.record_event("goal", str(scoring_side).to_upper())
 	_show_banner(banner_text, 0.0)
+
+
+func _process_goal_celebration(delta: float) -> void:
+	if not is_instance_valid(_goal_scorer):
+		return
+	_goal_scorer.velocity = _celebration_dir * 3.8
+	_goal_scorer.move_and_slide()
+	_goal_scorer.global_position.x = clampf(_goal_scorer.global_position.x, -pitch_half_extents.x + 1.0, pitch_half_extents.x - 1.0)
+	_goal_scorer.global_position.z = clampf(_goal_scorer.global_position.z, -pitch_half_extents.y + 1.0, pitch_half_extents.y - 1.0)
+	var target_yaw: float = atan2(-_celebration_dir.z, _celebration_dir.x)
+	_goal_scorer.rotation.y = wrapf(lerp_angle(_goal_scorer.rotation.y, target_yaw, clampf(delta * 6.0, 0.0, 1.0)), -PI, PI)
+
+
+func _stop_goal_celebration() -> void:
+	if is_instance_valid(_goal_scorer):
+		var vis: Node = _goal_scorer.get_node_or_null("PlayerVisual")
+		if vis != null and vis.has_method("set_celebrating"):
+			vis.call("set_celebrating", false)
+		_goal_scorer.velocity = Vector3.ZERO
+	_goal_scorer = null
+	if _camera != null and _camera.has_method("stop_goal_celebration"):
+		_camera.call("stop_goal_celebration")
 
 
 func _on_gk_ball_parried(keeper: Node3D, _contact_world_pos: Vector3, _deflect_dir: Vector3) -> void:
@@ -1162,6 +1615,8 @@ func _begin_play_from_restart() -> void:
 	_set_all_ai_enabled(true)
 	if _camera != null and _camera.has_method("set_set_piece_focus"):
 		_camera.call("set_set_piece_focus", false)
+	if _camera != null and _camera.has_method("set_penalty_camera"):
+		_camera.call("set_penalty_camera", false)
 	if _match_audio != null:
 		_match_audio.play_whistle_short()
 	_show_banner("PLAY!", 0.6)
@@ -1238,6 +1693,13 @@ func _start_set_piece(sp_type: SetPieceType, team_side: int, spot: Vector3, bann
 		taker.rotation.y = atan2(0.0, attack_dir_x)
 		taker.reset_physics_interpolation()
 
+	if _camera != null and _camera.has_method("set_penalty_camera"):
+		if sp_type == SetPieceType.PENALTY_KICK and is_instance_valid(taker):
+			var p_gx: float = GOAL_LINE_X if team_side == MatchContext.TeamSide.HOME else -GOAL_LINE_X
+			_camera.call("set_penalty_camera", true, taker, p_gx)
+		else:
+			_camera.call("set_penalty_camera", false)
+
 	# Push opposing players back to legal distance.
 	var min_opp_dist: float = 2.8 if sp_type == SetPieceType.THROW_IN else 9.15
 	var opps: Array[CharacterBody3D] = _away_outfield if team_side == MatchContext.TeamSide.HOME else _home_outfield
@@ -1268,6 +1730,31 @@ func _start_set_piece(sp_type: SetPieceType, team_side: int, spot: Vector3, bann
 			opp.global_position = Vector3(clampf(pushed.x, -GOAL_LINE_X + 1.0, GOAL_LINE_X - 1.0), 0.0, clampf(pushed.z, -pitch_half_extents.y + 1.0, pitch_half_extents.y - 1.0))
 			opp.velocity = Vector3.ZERO
 			opp.reset_physics_interpolation()
+
+	# Build compact 3-player defensive wall for attacking free kicks (placed after opponent clearance).
+	if sp_type == SetPieceType.FREE_KICK and absf(_set_piece_spot.x) > 16.0:
+		var wall_goal_x: float = GOAL_LINE_X if team_side == MatchContext.TeamSide.HOME else -GOAL_LINE_X
+		var to_goal := Vector3(wall_goal_x - _set_piece_spot.x, 0.0, -_set_piece_spot.z)
+		if to_goal.length_squared() > 1.0:
+			var g_dir: Vector3 = to_goal.normalized()
+			var w_perp: Vector3 = g_dir.cross(Vector3.UP).normalized()
+			var wall_center: Vector3 = _set_piece_spot + g_dir * 7.8
+			var wall_pool: Array[CharacterBody3D] = _away_outfield if team_side == MatchContext.TeamSide.HOME else _home_outfield
+			var wall_candidates: Array[CharacterBody3D] = []
+			for wp: CharacterBody3D in wall_pool:
+				if is_instance_valid(wp) and not (wp is GoalkeeperController):
+					wall_candidates.append(wp)
+			wall_candidates.sort_custom(func(a: CharacterBody3D, b: CharacterBody3D) -> bool:
+				return a.global_position.distance_squared_to(wall_center) < b.global_position.distance_squared_to(wall_center)
+			)
+			for wi: int in range(mini(3, wall_candidates.size())):
+				var wm: CharacterBody3D = wall_candidates[wi]
+				var lat_off: float = float(wi - 1) * 0.85
+				var wp_pos: Vector3 = wall_center + w_perp * lat_off
+				wm.global_position = Vector3(clampf(wp_pos.x, -GOAL_LINE_X + 1.0, GOAL_LINE_X - 1.0), 0.0, clampf(wp_pos.z, -pitch_half_extents.y + 1.0, pitch_half_extents.y - 1.0))
+				wm.velocity = Vector3.ZERO
+				wm.rotation.y = atan2(g_dir.z, -g_dir.x)
+				wm.reset_physics_interpolation()
 
 	if _match_audio != null:
 		_match_audio.play_whistle_short()
@@ -1339,7 +1826,10 @@ func _execute_ai_set_piece() -> void:
 					horiz_speed = clampf(best_d * 0.95, 9.0, 15.5)
 
 	if _ball != null and _ball.has_method("request_kick"):
-		_ball.call("request_kick", target_dir, horiz_speed, vy, is_lob, 0.25, Vector3.ZERO, kick_type, _set_piece_taker)
+		if _set_piece_type == SetPieceType.THROW_IN:
+			_ball.call("request_serve", Vector3(_set_piece_spot.x, 1.85, _set_piece_spot.z), target_dir * 9.5 + Vector3(0.0, 4.6, 0.0), Vector3.ZERO, true)
+		else:
+			_ball.call("request_kick", target_dir, horiz_speed, vy, is_lob, 0.25, Vector3.ZERO, kick_type, _set_piece_taker)
 	_begin_play_from_restart()
 
 
@@ -1406,6 +1896,10 @@ func _activate_human_on_slot(slot_idx: int) -> bool:
 	_park_actor(target_ai)
 	_unpark_actor(_player, target_pos, target_vel, target_yaw)
 	_human_slot_index = slot_idx
+	if _player != null and slot_idx >= 0 and slot_idx < _home_identities.size():
+		var pvis: Node = _player.get_node_or_null("PlayerVisual")
+		if pvis != null and pvis.has_method("apply_player_identity"):
+			pvis.call("apply_player_identity", _home_identities[slot_idx])
 	_match_context.set_slot_actor(MatchContext.TeamSide.HOME, slot_idx, _player)
 	if _match_context.carrier == target_ai:
 		_match_context.carrier = _player
@@ -1670,8 +2164,11 @@ func cycle_debug_level() -> int:
 	if _debug_drawer == null:
 		return 0
 	var lvl: TacticalDebugDrawer.DebugLevel = _debug_drawer.cycle_debug_level()
+	var is_dbg_on: bool = (lvl != TacticalDebugDrawer.DebugLevel.OFF)
 	if _telemetry_panel != null:
-		_telemetry_panel.visible = (lvl != TacticalDebugDrawer.DebugLevel.OFF)
+		_telemetry_panel.visible = is_dbg_on
+	if _status_label != null:
+		_status_label.visible = is_dbg_on
 	_update_telemetry_panel()
 	_update_status_label()
 	return int(lvl)
@@ -1741,6 +2238,9 @@ func _update_telemetry_panel() -> void:
 
 
 func reset_for_kickoff() -> void:
+	_stop_goal_celebration()
+	if _camera != null and _camera.has_method("set_penalty_camera"):
+		_camera.call("set_penalty_camera", false)
 	_pause_timer = 0.0
 	_human_passed_timer = 0.0
 	_set_piece_type = SetPieceType.NONE
@@ -1899,7 +2399,17 @@ func _update_stamina_hud() -> void:
 		if not slots.is_empty():
 			var idx: int = clampi(_human_slot_index, 0, slots.size() - 1)
 			slot_name = str(slots[idx].get("slot_name", &"LST"))
-		_stamina_role_label.text = "%s  STA %d%%" % [slot_name, int(round(stam * 100.0))]
+		var p_tag: String = slot_name
+		if _human_slot_index >= 0 and _human_slot_index < _home_identities.size():
+			var id_d: Dictionary = _home_identities[_human_slot_index]
+			p_tag = "#%d %s  %s" % [int(id_d.get("number", 9)), str(id_d.get("name", "")), slot_name]
+		_stamina_role_label.text = "%s" % p_tag
+	if _power_bar != null:
+		var charging_p: bool = _player.has_method("is_charging_kick") and bool(_player.call("is_charging_kick"))
+		var ch_p: float = clampf(float(_player.call("get_kick_charge")), 0.0, 1.0) if (charging_p and _player.has_method("get_kick_charge")) else 0.0
+		_power_bar.value = ch_p * 100.0
+		var p_tint: Color = Color(0.24, 0.90, 0.50, 1.0) if ch_p < 0.65 else (Color(0.98, 0.72, 0.14, 1.0) if ch_p < 0.85 else Color(0.96, 0.22, 0.20, 1.0))
+		_power_bar.modulate = p_tint if charging_p else Color(0.35, 0.42, 0.52, 0.55)
 
 
 func get_home_outfield() -> Array[CharacterBody3D]:
@@ -1988,4 +2498,12 @@ func _show_banner(text: String, duration: float) -> void:
 	if _banner_label != null:
 		_banner_label.text = text
 		_banner_label.visible = true
+		_banner_label.scale = Vector2(0.90, 0.90)
+		_banner_label.modulate = Color(1.0, 1.0, 1.0, 0.0)
+		if _banner_tween != null and _banner_tween.is_valid():
+			_banner_tween.kill()
+		_banner_tween = create_tween()
+		_banner_tween.set_parallel(true)
+		_banner_tween.tween_property(_banner_label, "scale", Vector2(1.0, 1.0), 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		_banner_tween.tween_property(_banner_label, "modulate", Color(1.0, 1.0, 1.0, 1.0), 0.14)
 	_banner_timer = maxf(0.0, duration)

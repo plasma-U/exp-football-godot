@@ -29,6 +29,9 @@ enum CameraMode {
 @export var free_roam_speed: float = 28.0
 @export var free_roam_zoom_speed: float = 22.0
 @export var look_ahead_enabled: bool = false
+@export var dynamic_broadcast_enabled: bool = false
+@export var base_fov: float = 38.0
+@export var box_fov: float = 33.0
 @export var velocity_lead_scale: float = 0.48
 @export var max_lead_x: float = 6.5
 @export var max_lead_z: float = 3.2
@@ -42,13 +45,49 @@ var _free_roam_pos: Vector3 = Vector3(0.0, 28.0, 32.0)
 var _smoothed_lead: Vector3 = Vector3.ZERO
 var _set_piece_focus_active: bool = false
 var _set_piece_focus_pos: Vector3 = Vector3.ZERO
+var _shake_timer: float = 0.0
+var _shake_duration: float = 0.2
+var _shake_intensity: float = 0.0
+var _shake_rng := RandomNumberGenerator.new()
+var _celebration_active: bool = false
+var _celebration_scorer: Node3D = null
+var _penalty_cam_active: bool = false
+var _penalty_taker: Node3D = null
+var _penalty_goal_x: float = 52.5
 
 
 func _ready() -> void:
 	_fixed_basis = global_transform.basis
 	_free_roam_pos = Vector3(global_position.x, clampf(global_position.y, 5.0, 75.0), global_position.z)
+	_shake_rng.randomize()
+	if dynamic_broadcast_enabled:
+		base_fov = fov
 	if allow_pause_movement:
 		process_mode = Node.PROCESS_MODE_ALWAYS
+
+
+func add_impact_shake(intensity: float = 0.35, duration: float = 0.22) -> void:
+	if not dynamic_broadcast_enabled:
+		return
+	_shake_intensity = maxf(_shake_intensity, intensity)
+	_shake_duration = maxf(0.05, duration)
+	_shake_timer = maxf(_shake_timer, duration)
+
+
+func start_goal_celebration(scorer: Node3D) -> void:
+	_celebration_active = is_instance_valid(scorer)
+	_celebration_scorer = scorer
+
+
+func stop_goal_celebration() -> void:
+	_celebration_active = false
+	_celebration_scorer = null
+
+
+func set_penalty_camera(active: bool, taker: Node3D = null, goal_x: float = 52.5) -> void:
+	_penalty_cam_active = active and is_instance_valid(taker)
+	_penalty_taker = taker
+	_penalty_goal_x = goal_x
 
 
 func get_current_zoom_scale() -> float:
@@ -122,6 +161,30 @@ func _update_camera(delta: float) -> void:
 	var pos_weight: float = 1.0 - exp(-smooth_speed * delta)
 	var basis_weight: float = 1.0 - exp(-maxf(smooth_speed, 6.0) * delta)
 
+	if dynamic_broadcast_enabled and _celebration_active and is_instance_valid(_celebration_scorer):
+		var sc_pos: Vector3 = _celebration_scorer.global_position
+		var celeb_offset := Vector3(0.0, 3.6, 8.2)
+		var desired_celeb := Vector3(clampf(sc_pos.x, -46.0, 46.0), 0.0, clampf(sc_pos.z, -28.0, 28.0)) + celeb_offset
+		global_position = global_position.lerp(desired_celeb, 1.0 - exp(-4.0 * delta))
+		var celeb_look := sc_pos + Vector3(0.0, 1.25, 0.0)
+		var celeb_basis: Basis = Transform3D(Basis.IDENTITY, global_position).looking_at(celeb_look, Vector3.UP).basis
+		_blend_basis(celeb_basis, 1.0 - exp(-6.0 * delta))
+		fov = lerpf(fov, 34.0, 1.0 - exp(-4.0 * delta))
+		_apply_shake(delta)
+		return
+
+	if dynamic_broadcast_enabled and _penalty_cam_active and is_instance_valid(_penalty_taker):
+		var t_pos: Vector3 = _penalty_taker.global_position
+		var g_dir_x: float = 1.0 if _penalty_goal_x >= 0.0 else -1.0
+		var pen_cam_pos := Vector3(t_pos.x - g_dir_x * 6.5, 2.35, t_pos.z + 0.55)
+		global_position = global_position.lerp(pen_cam_pos, 1.0 - exp(-6.5 * delta))
+		var pen_look := Vector3(_penalty_goal_x, 1.15, 0.0)
+		var pen_basis: Basis = Transform3D(Basis.IDENTITY, global_position).looking_at(pen_look, Vector3.UP).basis
+		_blend_basis(pen_basis, 1.0 - exp(-7.0 * delta))
+		fov = lerpf(fov, 44.0, 1.0 - exp(-5.0 * delta))
+		_apply_shake(delta)
+		return
+
 	match camera_mode:
 		CameraMode.BALL_TV:
 			var tv_focus: Node3D = ball_target if is_instance_valid(ball_target) else target
@@ -131,7 +194,15 @@ func _update_camera(delta: float) -> void:
 			var cz: float = clampf(tv_focus.global_position.z, -max_focus_z, max_focus_z)
 			var desired_tv := Vector3(cx, 0.0, cz) + tv_follow_offset
 			global_position = global_position.lerp(desired_tv, pos_weight)
-			_blend_basis(_fixed_basis, basis_weight)
+			if dynamic_broadcast_enabled:
+				var tv_look := Vector3(clampf(tv_focus.global_position.x, -48.0, 48.0), 0.3, clampf(tv_focus.global_position.z, -30.0, 30.0))
+				var tv_basis: Basis = Transform3D(Basis.IDENTITY, global_position).looking_at(tv_look, Vector3.UP).basis
+				_blend_basis(_fixed_basis.slerp(tv_basis, 0.42).orthonormalized(), basis_weight)
+				var abs_tx: float = absf(tv_focus.global_position.x)
+				var target_fov_tv: float = lerpf(base_fov, box_fov, clampf((abs_tx - 30.0) / 16.0, 0.0, 1.0))
+				fov = lerpf(fov, target_fov_tv, 1.0 - exp(-3.5 * delta))
+			else:
+				_blend_basis(_fixed_basis, basis_weight)
 
 		CameraMode.TACTICAL_TOPDOWN:
 			global_position = global_position.lerp(tactical_position, pos_weight)
@@ -202,10 +273,32 @@ func _update_camera(delta: float) -> void:
 			var clamped_z: float = clampf(focus_pos.z, -max_focus_z, max_focus_z)
 			var desired_pos: Vector3 = Vector3(clamped_x, 0.0, clamped_z) + follow_offset * _current_zoom_scale
 			global_position = global_position.lerp(desired_pos, pos_weight)
-			if allow_pause_movement:
+			if dynamic_broadcast_enabled:
+				var pan_look := Vector3(clampf(focus_pos.x, -48.0, 48.0), 0.35, clampf(focus_pos.z, -30.0, 30.0))
+				var dyn_basis: Basis = Transform3D(Basis.IDENTITY, global_position).looking_at(pan_look, Vector3.UP).basis
+				_blend_basis(_fixed_basis.slerp(dyn_basis, 0.38).orthonormalized(), basis_weight)
+				var abs_fx: float = absf(ball_target.global_position.x) if is_instance_valid(ball_target) else absf(focus_pos.x)
+				var target_fov: float = lerpf(base_fov, box_fov, clampf((abs_fx - 30.0) / 16.0, 0.0, 1.0))
+				fov = lerpf(fov, target_fov, 1.0 - exp(-3.5 * delta))
+			elif allow_pause_movement:
 				_blend_basis(_fixed_basis, basis_weight)
 			else:
 				global_transform.basis = _fixed_basis
+
+	if dynamic_broadcast_enabled:
+		_apply_shake(delta)
+
+
+func _apply_shake(delta: float) -> void:
+	if _shake_timer <= 0.0:
+		h_offset = lerpf(h_offset, 0.0, clampf(delta * 16.0, 0.0, 1.0))
+		v_offset = lerpf(v_offset, 0.0, clampf(delta * 16.0, 0.0, 1.0))
+		_shake_intensity = 0.0
+		return
+	_shake_timer = maxf(0.0, _shake_timer - delta)
+	var decay: float = _shake_timer / maxf(0.01, _shake_duration)
+	h_offset = _shake_rng.randf_range(-1.0, 1.0) * _shake_intensity * decay
+	v_offset = _shake_rng.randf_range(-1.0, 1.0) * _shake_intensity * decay
 
 
 func _blend_basis(target_basis: Basis, weight: float) -> void:

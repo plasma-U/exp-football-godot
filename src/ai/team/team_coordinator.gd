@@ -303,20 +303,31 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 			var base_a: Vector3 = _anchors[rid]
 			_anchors[rid] = _clamp_pitch(Vector3(maxf(base_a.x, ball_pos.x + 8.0) if attack_dir_x > 0.0 else minf(base_a.x, ball_pos.x - 8.0), 0.0, base_a.z))
 
-	# Remaining DEF -> REST_DEFENSE; remaining MID/FWD -> WIDTH_HOLD (keep >= 6.0m from carrier)
+	# Remaining DEF -> REST_DEFENSE (push ball-side fullback into overlap when ball is in midfield/attack).
+	var ball_prog_norm: float = clampf((ball_pos.x * attack_dir_x + _ctx.pitch_half_extents.x) / maxf(1.0, _ctx.pitch_half_extents.x * 2.0), 0.0, 1.0)
 	for p: CharacterBody3D in roster:
 		var pid: int = p.get_instance_id()
 		if assigned.has(pid):
 			continue
-		if _slot_line(slots, p) == &"DEF":
+		var slot_inf: Dictionary = get_slot_info(p)
+		var slot_nm: StringName = slot_inf.get("slot_name", &"") as StringName
+		var line_nm: StringName = slot_inf.get("line", &"MID") as StringName
+		if line_nm == &"DEF":
 			_roles[pid] = TacticalRole.REST_DEFENSE
+			if (slot_nm == &"LB" or slot_nm == &"RB") and ball_prog_norm >= 0.42:
+				var same_flank: bool = (ball_pos.z * p.global_position.z) >= -2.0
+				if same_flank:
+					var ov_a: Vector3 = _anchors[pid]
+					ov_a.x += attack_dir_x * 11.0
+					_anchors[pid] = _clamp_pitch(ov_a)
+					_roles[pid] = TacticalRole.WIDTH_HOLD
 		else:
 			_roles[pid] = TacticalRole.WIDTH_HOLD
 		var cur_a: Vector3 = _anchors[pid]
 		var from_ball := Vector3(cur_a.x - ball_pos.x, 0.0, cur_a.z - ball_pos.z)
-		if from_ball.length() < 5.2:
+		if from_ball.length() < 5.6:
 			var push_d: Vector3 = from_ball.normalized() if from_ball.length_squared() > 0.001 else Vector3(-attack_dir_x, 0.0, 1.0 if p.global_position.z >= ball_pos.z else -1.0).normalized()
-			_anchors[pid] = _clamp_pitch(ball_pos + push_d * 5.6)
+			_anchors[pid] = _clamp_pitch(ball_pos + push_d * 6.0)
 
 
 func _assign_loose_ball(roster: Array[CharacterBody3D], slots: Array[Dictionary]) -> void:
@@ -448,12 +459,12 @@ func _assign_defending(roster: Array[CharacterBody3D]) -> void:
 			var goal_side_pt: Vector3 = best_opp.global_position + gs_dir * 1.4
 			var blended_a: Vector3 = base_anchor.lerp(goal_side_pt, 0.45)
 			var dist_to_ball: Vector3 = Vector3(blended_a.x - ball_pos.x, 0.0, blended_a.z - ball_pos.z)
-			if dist_to_ball.length() < 4.0:
+			if dist_to_ball.length() < 4.8:
 				var sep_dir: Vector3 = dist_to_ball.normalized() if dist_to_ball.length_squared() > 0.001 else gs_dir
-				blended_a = ball_pos + sep_dir * 4.0
+				blended_a = ball_pos + sep_dir * 4.8
 			_anchors[id] = _clamp_pitch(blended_a)
 		else:
 			var dist_to_ball2 := Vector3(base_anchor.x - ball_pos.x, 0.0, base_anchor.z - ball_pos.z)
-			if dist_to_ball2.length() < 4.0:
+			if dist_to_ball2.length() < 4.8:
 				var sep_dir2: Vector3 = dist_to_ball2.normalized() if dist_to_ball2.length_squared() > 0.001 else Vector3(float(team_side), 0.0, 0.0)
-				_anchors[id] = _clamp_pitch(ball_pos + sep_dir2 * 4.0)
+				_anchors[id] = _clamp_pitch(ball_pos + sep_dir2 * 4.8)

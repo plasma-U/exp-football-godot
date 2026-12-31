@@ -24,22 +24,22 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 
 @export var jog_speed: float = 5.2
 @export var jog_accel: float = 18.0
-@export var jog_decel: float = 16.0
-@export var jog_turn_rate_high: float = 7.5
+@export var jog_decel: float = 22.0
+@export var jog_turn_rate_high: float = 9.5
 
 @export var sprint_speed: float = 8.0
 @export var sprint_accel: float = 15.0
-@export var sprint_decel: float = 11.5
-@export var sprint_turn_rate_high: float = 4.6
+@export var sprint_decel: float = 17.0
+@export var sprint_turn_rate_high: float = 6.2
 
 @export var close_control_speed: float = 3.3
-@export var close_control_accel: float = 24.0
-@export var close_control_decel: float = 26.0
-@export var close_control_turn_rate_high: float = 14.0
+@export var close_control_accel: float = 28.0
+@export var close_control_decel: float = 30.0
+@export var close_control_turn_rate_high: float = 15.5
 
-@export var turn_brake_factor: float = 0.55
-@export var turn_rate_low_speed: float = 16.0
-@export var facing_turn_speed: float = 14.0
+@export var turn_brake_factor: float = 0.68
+@export var turn_rate_low_speed: float = 19.0
+@export var facing_turn_speed: float = 16.0
 @export var max_yaw_rate_moving: float = 7.5
 @export var max_yaw_rate_idle: float = 5.0
 

@@ -148,23 +148,23 @@ const NOMINAL_SPEED_CLOSE: float = 3.3
 const NOMINAL_SPEED_JOG: float = 5.2
 const NOMINAL_SPEED_SPRINT: float = 8.0
 const MIN_MOVE_SPEED: float = 0.15
-const XFADE_TIME: float = 0.14
+const XFADE_TIME: float = 0.085
 const TIME_SCALE_MIN: float = 0.55
 const TIME_SCALE_MAX: float = 1.35
-const TIME_SCALE_SMOOTH_RATE: float = 14.0
+const TIME_SCALE_SMOOTH_RATE: float = 20.0
 
-const LEAN_PITCH_MIN_RAD: float = -0.13962634 # -8 deg
-const LEAN_PITCH_MAX_RAD: float = 0.17453293  # +10 deg
-const LEAN_ROLL_MAX_RAD: float = 0.13962634   # +/-8 deg
-const LEAN_PITCH_GAIN: float = 0.0085
-const LEAN_ROLL_GAIN: float = 0.0075
-const LEAN_ACCEL_CLAMP: float = 30.0
-const LEAN_SMOOTH_RATE: float = 10.0
+const LEAN_PITCH_MIN_RAD: float = -0.15707963 # -9 deg
+const LEAN_PITCH_MAX_RAD: float = 0.19198622  # +11 deg
+const LEAN_ROLL_MAX_RAD: float = 0.20943951   # +/-12 deg
+const LEAN_PITCH_GAIN: float = 0.010
+const LEAN_ROLL_GAIN: float = 0.011
+const LEAN_ACCEL_CLAMP: float = 32.0
+const LEAN_SMOOTH_RATE: float = 13.0
 const LEAN_SPINE_SHARE: float = 0.45
 const LEAN_CHEST_SHARE: float = 0.55
 
-const ACTION_FADE_IN: float = 0.02
-const ACTION_FADE_OUT: float = 0.06
+const ACTION_FADE_IN: float = 0.015
+const ACTION_FADE_OUT: float = 0.055
 const KICK_ACTION_SETTLE_SEC: float = 0.25 # Clears active kick state around T14-T15 once recovery settles
 const HEADER_JUMP_SETTLE_SEC: float = 0.54 # Lets full aerial jump and cushioned landing play out
 const DRIBBLE_TOUCH_SCALE_MIN: float = 0.55
@@ -260,10 +260,18 @@ var _target_lean_rad: Vector2 = Vector2.ZERO
 var _spine_bone_idx: int = -1
 var _chest_bone_idx: int = -1
 var _hips_bone_idx: int = -1
+var _head_bone_idx: int = -1
+var _upper_arm_l_idx: int = -1
+var _upper_arm_r_idx: int = -1
 var _foot_l_idx: int = -1
 var _foot_r_idx: int = -1
 var _toe_l_idx: int = -1
 var _toe_r_idx: int = -1
+var _celebrating: bool = false
+var _celebrate_time: float = 0.0
+var _identity_profile: Dictionary = {}
+var _jersey_number_label: Label3D = null
+var _jersey_bone_attach: BoneAttachment3D = null
 
 var _foot_ik := FootIKSolver.new()
 var _arm_sync := ArmSyncSolver.new()
@@ -469,6 +477,9 @@ func _ensure_cached() -> void:
 		_spine_bone_idx = _skeleton.find_bone("Spine")
 		_chest_bone_idx = _skeleton.find_bone("Chest")
 		_hips_bone_idx = _skeleton.find_bone("Hips")
+		_head_bone_idx = _skeleton.find_bone("Head")
+		_upper_arm_l_idx = _skeleton.find_bone("UpperArm.L")
+		_upper_arm_r_idx = _skeleton.find_bone("UpperArm.R")
 		_foot_l_idx = _skeleton.find_bone("Foot.L")
 		_foot_r_idx = _skeleton.find_bone("Foot.R")
 		_toe_l_idx = _skeleton.find_bone("Toe.L")
@@ -951,6 +962,9 @@ func _on_mixer_applied() -> void:
 		var is_impact: bool = (_ik_active and _ik_mode == IK_MODE_KICK) or _is_impact_action(_active_action_name)
 		_pose_smoother.smooth_skeleton(_skeleton, smooth_dt, is_impact, _hips_bone_idx)
 	_apply_procedural_lean()
+	_apply_head_look_at_ball()
+	if _celebrating:
+		_apply_celebration_arms()
 	var pre_ik_foot_l: Vector3 = Vector3.ZERO
 	var pre_ik_foot_r: Vector3 = Vector3.ZERO
 	if _skeleton != null:
@@ -1049,6 +1063,51 @@ func _apply_procedural_lean() -> void:
 		return
 	_apply_additive_lean_to_bone(_spine_bone_idx, _lean_rad.x * LEAN_SPINE_SHARE, _lean_rad.y * LEAN_SPINE_SHARE)
 	_apply_additive_lean_to_bone(_chest_bone_idx, _lean_rad.x * LEAN_CHEST_SHARE, _lean_rad.y * LEAN_CHEST_SHARE)
+
+
+func _apply_head_look_at_ball() -> void:
+	if _skeleton == null or _head_bone_idx < 0 or _bound_ball == null or not is_instance_valid(_bound_ball):
+		return
+	var bpos: Vector3 = (_bound_ball as Node3D).global_position
+	var skel_xf: Transform3D = _skeleton.global_transform
+	var head_world: Vector3 = skel_xf * _skeleton.get_bone_global_pose(_head_bone_idx).origin
+	var to_ball: Vector3 = bpos - head_world
+	var dist_sq: float = to_ball.length_squared()
+	if dist_sq < 0.25 or dist_sq > 18.0 * 18.0:
+		return
+	var local_dir: Vector3 = skel_xf.basis.inverse() * to_ball.normalized()
+	if local_dir.z < -0.25:
+		return
+	var yaw: float = clampf(atan2(local_dir.x, maxf(0.15, local_dir.z)) * 0.35, -0.35, 0.35)
+	var pitch: float = clampf(-atan2(local_dir.y, maxf(0.25, Vector2(local_dir.x, local_dir.z).length())) * 0.28, -0.22, 0.28)
+	var q_look := (Quaternion(Vector3.UP, yaw) * Quaternion(Vector3.RIGHT, pitch)).normalized()
+	var parent_idx: int = _skeleton.get_bone_parent(_head_bone_idx)
+	var parent_q: Quaternion = _skeleton.get_bone_global_pose(parent_idx).basis.get_rotation_quaternion() if parent_idx >= 0 else Quaternion.IDENTITY
+	var cur_q: Quaternion = _skeleton.get_bone_global_pose(_head_bone_idx).basis.get_rotation_quaternion()
+	_skeleton.set_bone_pose_rotation(_head_bone_idx, (parent_q.inverse() * q_look * cur_q).normalized())
+
+
+func _apply_celebration_arms() -> void:
+	if _skeleton == null:
+		return
+	_celebrate_time += _last_frame_delta if _last_frame_delta > 0.0 else 0.016
+	var pump: float = sin(_celebrate_time * 9.0) * 0.16
+	if _upper_arm_l_idx >= 0:
+		var q_l := Quaternion(Vector3.FORWARD, -2.05 + pump).normalized()
+		_skeleton.set_bone_pose_rotation(_upper_arm_l_idx, _skeleton.get_bone_pose_rotation(_upper_arm_l_idx).slerp(q_l, 0.72))
+	if _upper_arm_r_idx >= 0:
+		var q_r := Quaternion(Vector3.FORWARD, 2.05 - pump).normalized()
+		_skeleton.set_bone_pose_rotation(_upper_arm_r_idx, _skeleton.get_bone_pose_rotation(_upper_arm_r_idx).slerp(q_r, 0.72))
+
+
+func set_celebrating(enabled: bool) -> void:
+	_celebrating = enabled
+	if enabled:
+		_celebrate_time = 0.0
+
+
+func is_celebrating() -> bool:
+	return _celebrating
 
 
 func _apply_additive_lean_to_bone(bone_idx: int, pitch_rad: float, roll_rad: float) -> void:
@@ -1768,6 +1827,53 @@ func apply_kit_colors(jersey: Color, shorts: Color, socks: Color, boots: Color =
 		_override_part_albedo("Mesh_Boots", boots)
 
 
+func apply_player_identity(profile: Dictionary) -> void:
+	_ensure_cached()
+	_identity_profile = profile.duplicate()
+	if profile.has("skin_color") and profile["skin_color"] is Color:
+		_override_part_albedo("Mesh_Body", profile["skin_color"] as Color)
+	if profile.has("hair_color") and profile["hair_color"] is Color:
+		_override_part_albedo("Mesh_Hair", profile["hair_color"] as Color)
+	if profile.has("boot_color") and profile["boot_color"] is Color:
+		_override_part_albedo("Mesh_Boots", profile["boot_color"] as Color)
+	if model_root != null and profile.has("height_scale"):
+		var hs: float = clampf(float(profile["height_scale"]), 0.96, 1.05)
+		var bs: float = clampf(float(profile.get("build_scale", hs)), 0.95, 1.06)
+		model_root.scale = Vector3(bs, hs, bs)
+	var shirt_num: int = int(profile.get("number", 0))
+	if shirt_num > 0:
+		_ensure_jersey_number_label(shirt_num, profile.get("number_color", Color.WHITE) as Color)
+
+
+func get_player_identity() -> Dictionary:
+	return _identity_profile.duplicate()
+
+
+func _ensure_jersey_number_label(shirt_num: int, num_color: Color = Color.WHITE) -> void:
+	if _skeleton == null or _chest_bone_idx < 0:
+		return
+	if _jersey_bone_attach == null:
+		_jersey_bone_attach = BoneAttachment3D.new()
+		_jersey_bone_attach.name = "JerseyNumberAttach"
+		_jersey_bone_attach.bone_name = _skeleton.get_bone_name(_chest_bone_idx)
+		_skeleton.add_child(_jersey_bone_attach)
+	if _jersey_number_label == null:
+		_jersey_number_label = Label3D.new()
+		_jersey_number_label.name = "JerseyNumber"
+		_jersey_number_label.font_size = 76
+		_jersey_number_label.outline_size = 10
+		_jersey_number_label.outline_modulate = Color(0.05, 0.06, 0.08, 0.85)
+		_jersey_number_label.pixel_size = 0.0028
+		_jersey_number_label.double_sided = false
+		_jersey_number_label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# ModelRoot faces +Z, so the back of the chest faces -Z.
+		_jersey_number_label.position = Vector3(0.0, 0.04, -0.145)
+		_jersey_number_label.rotation = Vector3(0.0, PI, 0.0)
+		_jersey_bone_attach.add_child(_jersey_number_label)
+	_jersey_number_label.text = str(shirt_num)
+	_jersey_number_label.modulate = num_color
+
+
 func _override_part_albedo(part_name: String, color: Color) -> void:
 	var part := get_part_mesh(part_name)
 	if part == null:
@@ -1809,6 +1915,8 @@ func reset_visual() -> void:
 	_last_speed_ratio = 0.0
 	_lean_rad = Vector2.ZERO
 	_target_lean_rad = Vector2.ZERO
+	_celebrating = false
+	_celebrate_time = 0.0
 	_ik_active = false
 	_ik_mode = IK_MODE_NONE
 	_ik_elapsed = 0.0
