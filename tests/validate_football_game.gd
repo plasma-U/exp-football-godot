@@ -231,9 +231,116 @@ func _test_live_11v11_integration() -> void:
 	_assert_true(ctrl.get_away_outfield().size() == 10, "Reset restores 10 away outfielders")
 	_assert_true(not ctrl.get_penalty_shootout().is_active(), "Reset exits shootout")
 
+	await _test_mobile_4btn_controls(inst, ctrl)
+
 	inst.queue_free()
 	await process_frame
 	_finish()
+
+
+func _test_mobile_4btn_controls(inst: Node, ctrl: Match11v11Controller) -> void:
+	var hud_mob := ctrl.get_mobile_controls_hud()
+	var player := ctrl.get_human_player()
+	var reticle := inst.get_node_or_null("AimReticle") as Node3D
+	var menus := ctrl.get_match_menus()
+	var ctx := ctrl.get_match_context()
+	var stam_panel := inst.get_node_or_null("HUD/StaminaPanel") as Control
+
+	_assert_true(hud_mob != null, "MobileControlsHUD instantiated under HUD")
+	_assert_true(not ctrl.is_mobile_controls_enabled(), "Mobile controls off by default")
+	_assert_true(not hud_mob.visible, "MobileControlsHUD hidden by default")
+
+	# Setup config carries mobile_controls flag
+	menus.sel_mobile_controls = true
+	var cfg := menus.get_setup_config()
+	_assert_true(bool(cfg.get("mobile_controls", false)), "Setup config exports mobile_controls=true")
+	menus.sel_mobile_controls = false
+
+	# Enable mobile 4-button mode
+	ctrl.set_mobile_controls_enabled(true)
+	_assert_true(ctrl.is_mobile_controls_enabled(), "Mobile controls enabled")
+	_assert_true(hud_mob.visible, "MobileControlsHUD visible when enabled")
+	_assert_true(bool(player.get("mobile_4btn_mode")), "Player mobile_4btn_mode synced")
+	if reticle != null:
+		_assert_true(bool(reticle.get("directional_only_mode")), "AimReticle directional_only_mode synced")
+	if stam_panel != null:
+		_assert_true(stam_panel.offset_top <= -260.0, "StaminaPanel lifts above joystick in mobile mode")
+
+	# Verify Attacking labels
+	hud_mob.set_context_mode(&"attack")
+	_assert_true(hud_mob.get_button_label(0) == "THROUGH", "Attack slot 0 label THROUGH")
+	_assert_true(hud_mob.get_button_label(1) == "PASS", "Attack slot 1 label PASS")
+	_assert_true(hud_mob.get_button_label(2) == "SHOOT", "Attack slot 2 label SHOOT")
+	_assert_true(hud_mob.get_button_label(3) == "DASH", "Attack slot 3 label DASH")
+
+	# Virtual joystick moves player & updates directional aim
+	var start_x: float = player.global_position.x
+	player.call("set_virtual_move", Vector2(1.0, 0.0))
+	for _i: int in range(6):
+		await physics_frame
+	_assert_true(player.global_position.x > start_x + 0.15, "Virtual joystick moves player +X")
+	player.call("set_virtual_move", Vector2.ZERO)
+
+	# Mouse LMB/RMB kick_shot ignored in mobile 4-button mode
+	Input.action_press("kick_shot")
+	await physics_frame
+	_assert_true(not bool(player.call("is_charging_kick")), "Mouse kick_shot ignored in mobile 4-button mode")
+	Input.action_release("kick_shot")
+
+	# Virtual attack PASS (slot 1) and SHOT (slot 2) charge cleanly
+	var ball := inst.get_node_or_null("Ball") as RigidBody3D
+	if ball != null:
+		ball.global_position = player.global_position + Vector3(0.45, 0.2, 0.0)
+	ctrl.call("_handle_mobile_button", 1, true)
+	await physics_frame
+	_assert_true(bool(player.call("is_charging_kick")) and player.call("get_active_kick_type") == &"pass", "Mobile slot 1 charges PASS")
+	ctrl.call("_handle_mobile_button", 1, false)
+	await physics_frame
+	ctrl.call("_handle_mobile_button", 2, true)
+	await physics_frame
+	_assert_true(bool(player.call("is_charging_kick")) and player.call("get_active_kick_type") == &"shot", "Mobile slot 2 charges SHOOT")
+	ctrl.call("_handle_mobile_button", 2, false)
+	await physics_frame
+
+	# Defending context labels & actions
+	ctrl.set("_state", Match11v11Controller.MatchState.PLAYING)
+	ctx.possession = MatchContext.TeamPossession.AWAY
+	ctrl.call("_update_mobile_controls_hud", 0.016)
+	_assert_true(hud_mob.get_context_mode() == &"defend", "HUD switches to defend context on away possession")
+	_assert_true(hud_mob.get_button_label(0) == "SWITCH", "Defend slot 0 label SWITCH")
+	_assert_true(hud_mob.get_button_label(1) == "PRESS", "Defend slot 1 label PRESS")
+	_assert_true(hud_mob.get_button_label(2) == "SLIDE", "Defend slot 2 label SLIDE")
+	_assert_true(hud_mob.get_button_label(3) == "DASH", "Defend slot 3 label DASH")
+
+	# Slot 1 activates virtual press
+	ctx.possession = MatchContext.TeamPossession.AWAY
+	ctrl.call("_handle_mobile_button", 1, true)
+	var vp_dict: Dictionary = player.get("_virtual_pressed") as Dictionary
+	_assert_true(bool(vp_dict.get(&"press", false)), "Defend slot 1 activates virtual press")
+	ctrl.call("_handle_mobile_button", 1, false)
+
+	# Slot 2 triggers slide tackle
+	ctx.possession = MatchContext.TeamPossession.AWAY
+	ctrl.call("_handle_mobile_button", 2, true)
+	await physics_frame
+	_assert_true(bool(player.call("is_sliding")), "Defend slot 2 triggers slide tackle")
+	ctrl.call("_handle_mobile_button", 2, false)
+
+	# Slot 0 switches player
+	ctx.possession = MatchContext.TeamPossession.AWAY
+	var before_slot: int = ctrl.get_player_slot_index()
+	ctrl.call("_handle_mobile_button", 0, true)
+	ctrl.call("_handle_mobile_button", 0, false)
+	_assert_true(ctrl.get_player_slot_index() != before_slot, "Defend slot 0 switches active player")
+
+	# Disable mobile mode restores Classic state & StaminaPanel offset
+	ctrl.set_mobile_controls_enabled(false)
+	_assert_true(not hud_mob.visible, "Disabling mobile mode hides MobileControlsHUD")
+	_assert_true(not bool(player.get("mobile_4btn_mode")), "Disabling mobile mode clears player flag")
+	if reticle != null:
+		_assert_true(not bool(reticle.get("directional_only_mode")), "Disabling mobile mode clears reticle flag")
+	if stam_panel != null:
+		_assert_true(stam_panel.offset_top >= -95.0, "StaminaPanel restored to bottom-left default")
 
 
 func _finish() -> void:

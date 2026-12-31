@@ -17,6 +17,7 @@ signal start_penalties_requested()
 signal formation_changed(formation: int)
 signal mentality_changed(mentality: int)
 signal substitution_requested(slot_idx: int, bench_idx: int)
+signal controls_mode_changed(mobile_enabled: bool)
 
 const KIT_PRESETS: Array[Dictionary] = [
 	{
@@ -79,6 +80,7 @@ var sel_home_kit: int = 0
 var sel_away_kit: int = 1
 var sel_formation_idx: int = 0
 var sel_side_swap: bool = true
+var sel_mobile_controls: bool = false
 
 ## Live overlays
 var _setup_overlay: Control = null
@@ -127,6 +129,8 @@ var _setup_form_btns: Array[Button] = []
 var _setup_home_kit_btns: Array[Button] = []
 var _setup_away_kit_btns: Array[Button] = []
 var _setup_swap_btn: Button = null
+var _setup_ctrl_btns: Array[Button] = []
+var _pause_ctrl_btns: Array[Button] = []
 
 
 func bind_hud(hud: Node) -> void:
@@ -338,7 +342,7 @@ func _build_setup_overlay() -> void:
 	_setup_overlay.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(760, 500)
+	card.custom_minimum_size = Vector2(760, 535)
 	var csb := _make_glass_style(Color(0.05, 0.08, 0.14, 0.95), Color(0.32, 0.62, 1.0, 0.55), 2, 12)
 	csb.content_margin_left = 26
 	csb.content_margin_right = 26
@@ -448,6 +452,19 @@ func _build_setup_overlay() -> void:
 	)
 	swap_row.add_child(_setup_swap_btn)
 
+	# Controls row
+	_setup_ctrl_btns.clear()
+	var ctrl_row := _add_labeled_row(vb, "CONTROLS")
+	var ctrl_labels: Array[String] = ["Classic (Mouse+KB)", "4-Button Mobile"]
+	for i: int in range(ctrl_labels.size()):
+		var cb := _make_choice_btn(ctrl_labels[i], 175.0, 32.0)
+		cb.pressed.connect(func() -> void:
+			sel_mobile_controls = (i == 1)
+			_refresh_setup_highlights()
+		)
+		ctrl_row.add_child(cb)
+		_setup_ctrl_btns.append(cb)
+
 	# Kickoff button
 	var spacer := Control.new()
 	spacer.custom_minimum_size = Vector2(0, 6)
@@ -524,6 +541,18 @@ func _build_pause_overlay() -> void:
 		m_row.add_child(b)
 		_pause_ment_btns.append(b)
 
+	# Controls Mode row
+	_pause_ctrl_btns.clear()
+	var c_labels: Array[String] = ["Classic (Mouse+KB)", "4-Button Mobile (F9)"]
+	var c_row := _add_labeled_row(vb, "CONTROLS")
+	for i: int in range(c_labels.size()):
+		var cb := _make_choice_btn(c_labels[i], 175.0, 28.0)
+		cb.pressed.connect(func() -> void:
+			controls_mode_changed.emit(i == 1)
+		)
+		c_row.add_child(cb)
+		_pause_ctrl_btns.append(cb)
+
 	# Substitutions Header
 	_pause_subs_remaining_lbl = Label.new()
 	_pause_subs_remaining_lbl.text = "SUBSTITUTIONS  —  5 Remaining (Select On-Pitch Player, then Bench Player)"
@@ -540,7 +569,7 @@ func _build_pause_overlay() -> void:
 	left_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	left_panel.add_theme_stylebox_override("panel", _make_glass_style(Color(0.08, 0.11, 0.18, 0.85), Color(0.4, 0.55, 0.8, 0.28), 1, 6))
 	var l_scroll := ScrollContainer.new()
-	l_scroll.custom_minimum_size = Vector2(360, 332)
+	l_scroll.custom_minimum_size = Vector2(360, 304)
 	_pause_active_box = VBoxContainer.new()
 	_pause_active_box.add_theme_constant_override("separation", 3)
 	_pause_active_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -683,6 +712,8 @@ func _refresh_setup_highlights() -> void:
 	if _setup_swap_btn != null:
 		_setup_swap_btn.text = "2nd Half Swap: %s" % ("ON" if sel_side_swap else "OFF")
 		_style_choice_btn(_setup_swap_btn, sel_side_swap)
+	for i: int in range(_setup_ctrl_btns.size()):
+		_style_choice_btn(_setup_ctrl_btns[i], (i == 1) == sel_mobile_controls)
 
 
 func get_setup_config() -> Dictionary:
@@ -694,6 +725,7 @@ func get_setup_config() -> Dictionary:
 		"away_kit": KIT_PRESETS[clampi(sel_away_kit, 0, KIT_PRESETS.size() - 1)],
 		"formation": FORMATION_IDS[clampi(sel_formation_idx, 0, FORMATION_IDS.size() - 1)],
 		"side_swap": sel_side_swap,
+		"mobile_controls": sel_mobile_controls,
 	}
 
 
@@ -724,6 +756,9 @@ func show_pause(data: Dictionary) -> void:
 	var m_vals: Array[int] = [-1, 0, 1]
 	for i: int in range(_pause_ment_btns.size()):
 		_style_choice_btn(_pause_ment_btns[i], m_vals[i] == cur_ment)
+	var mob_on: bool = bool(data.get("mobile_controls", false))
+	for i: int in range(_pause_ctrl_btns.size()):
+		_style_choice_btn(_pause_ctrl_btns[i], (i == 1) == mob_on)
 	if _pause_subs_remaining_lbl != null:
 		_pause_subs_remaining_lbl.text = "SUBSTITUTIONS  —  %d Remaining (Pick Active + Bench)" % subs_left
 	_rebuild_sub_lists(data.get("active_players", []), data.get("bench_players", []), subs_left)
@@ -743,7 +778,7 @@ func _rebuild_sub_lists(active_list: Array, bench_list: Array, subs_left: int) -
 			var y_cnt: int = int(d.get("yellow", 0))
 			var is_red: bool = bool(d.get("red", false))
 			var card_tag: String = " [R]" if is_red else (" [Y]" if y_cnt > 0 else "")
-			var btn := _make_choice_btn("#%d %s  (%s)  STA %d%%%s" % [num, pname, role, sta_pct, card_tag], 330.0, 28.0)
+			var btn := _make_choice_btn("#%d %s  (%s)  STA %d%%%s" % [num, pname, role, sta_pct, card_tag], 330.0, 26.0)
 			btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 			btn.disabled = is_red or subs_left <= 0
 			_style_choice_btn(btn, slot_i == _selected_active_slot, Color(0.18, 0.56, 0.96, 1.0))

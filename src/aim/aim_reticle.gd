@@ -15,6 +15,7 @@ const MIN_LINE_LENGTH: float = 0.01
 @export var idle_reticle_scale: float = 0.42
 @export var active_reticle_scale: float = 0.65
 @export var diegetic_mode_enabled: bool = false
+@export var directional_only_mode: bool = false
 @export var mouse_aim_timeout_sec: float = 2.4
 @export var diegetic_line_max_length: float = 2.4
 
@@ -51,6 +52,10 @@ func _process(delta: float) -> void:
 	if _aim_override_active:
 		_apply_aim_override()
 		return
+	if directional_only_mode and is_instance_valid(player):
+		_mouse_aim_timer = 0.0
+		_update_hybrid_directional_aim()
+		return
 	var mp: Vector2 = get_viewport().get_mouse_position()
 	if _last_mouse_pos.x < -1000.0:
 		_last_mouse_pos = mp
@@ -68,7 +73,11 @@ func _process(delta: float) -> void:
 	update_aim(mp)
 
 func _update_hybrid_directional_aim() -> void:
-	var input_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var input_vec: Vector2 = Vector2.ZERO
+	if is_instance_valid(player) and player.has_method("get_combined_move_input"):
+		input_vec = player.call("get_combined_move_input") as Vector2
+	else:
+		input_vec = Input.get_vector("move_left", "move_right", "move_up", "move_down")
 	if input_vec.length_squared() > 0.04:
 		_hybrid_dir = Vector3(input_vec.x, 0.0, input_vec.y).normalized()
 	elif player.has_method("get_facing_direction"):

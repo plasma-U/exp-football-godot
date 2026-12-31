@@ -84,6 +84,7 @@ const REFEREE_RULES_SCRIPT := preload("res://src/match/referee_rules.gd")
 const MATCH_STATS_SCRIPT := preload("res://src/match/match_stats.gd")
 const PENALTY_SHOOTOUT_SCRIPT := preload("res://src/match/penalty_shootout.gd")
 const MATCH_MENUS_SCRIPT := preload("res://src/ui/match_menus.gd")
+const MOBILE_CONTROLS_SCRIPT := preload("res://src/ui/mobile_controls_hud.gd")
 
 const BENCH_ROSTER_NAMES: Array[String] = ["FOSTER", "IBRAHIM", "KOZAK", "MENDES", "PARK"]
 const BENCH_ROLES: Array[String] = ["DEF", "MID", "MID", "FWD", "FWD"]
@@ -184,6 +185,12 @@ var _ref_rules: RefereeRules = null
 var _match_stats: MatchStats = null
 var _shootout: PenaltyShootout = null
 var _match_menus: MatchMenus = null
+var _mobile_controls_hud: MobileControlsHUD = null
+var _mobile_controls_enabled: bool = false
+var _mobile_dash_down_elapsed: float = 0.0
+var _mobile_dash_is_down: bool = false
+var _mobile_gk_high_held: bool = false
+var _mobile_key_down: PackedByteArray = PackedByteArray([0, 0, 0, 0])
 var _foul_counts: Dictionary = {}
 var _sent_off_home_slots: Dictionary = {}
 var _sent_off_away_slots: Dictionary = {}
@@ -308,9 +315,33 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey):
 		return
 	var key_event := event as InputEventKey
+	var code: Key = key_event.physical_keycode if key_event.physical_keycode != KEY_NONE else key_event.keycode
+
+	# 4-Button Mobile mirror keys (I / J / K / L) handle both press and release edges.
+	if _mobile_controls_enabled and not is_match_paused() and (_match_menus == null or (not _match_menus.is_setup_visible() and not _match_menus.is_summary_visible())):
+		var mob_slot: int = -1
+		if code == KEY_I:
+			mob_slot = 0
+		elif code == KEY_J:
+			mob_slot = 1
+		elif code == KEY_K:
+			mob_slot = 2
+		elif code == KEY_L:
+			mob_slot = 3
+		if mob_slot >= 0 and not key_event.echo:
+			var now_down: bool = key_event.pressed
+			if (_mobile_key_down[mob_slot] != 0) != now_down:
+				_mobile_key_down[mob_slot] = 1 if now_down else 0
+				if _mobile_controls_hud != null:
+					_mobile_controls_hud.set_button_pressed_visual(mob_slot, now_down)
+				_handle_mobile_button(mob_slot, now_down)
+			var vp_m: Viewport = get_viewport()
+			if vp_m != null:
+				vp_m.set_input_as_handled()
+			return
+
 	if not key_event.pressed or key_event.echo:
 		return
-	var code: Key = key_event.physical_keycode if key_event.physical_keycode != KEY_NONE else key_event.keycode
 	var handled: bool = false
 	if code == KEY_TAB:
 		switch_to_nearest_teammate()
@@ -352,6 +383,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		handled = true
 	elif code == KEY_F7:
 		set_team_mentality(TeamCoordinator.TeamMentality.ATTACKING)
+		handled = true
+	elif code == KEY_F9:
+		set_mobile_controls_enabled(not _mobile_controls_enabled)
+		if _match_menus != null:
+			_match_menus.show_ticker(
+				"CONTROLS: %s" % ("4-BUTTON MOBILE" if _mobile_controls_enabled else "CLASSIC"),
+				Color(0.24, 0.72, 1.0, 0.92),
+				2.0
+			)
 		handled = true
 	elif code == KEY_F8:
 		cycle_time_scale()
@@ -398,6 +438,8 @@ func _physics_process(delta: float) -> void:
 
 	if is_match_paused():
 		return
+
+	_update_mobile_controls_hud(delta)
 
 	if _shootout != null and _shootout.is_active():
 		_process_penalty_shootout(delta)
@@ -2608,10 +2650,14 @@ func toggle_pause() -> void:
 		tree.paused = not tree.paused
 		if _match_menus != null:
 			if tree.paused:
+				if _mobile_controls_hud != null:
+					_mobile_controls_hud.visible = false
 				if _menus_interactive_mode:
 					_match_menus.show_pause(_build_pause_data())
 			else:
 				_match_menus.hide_pause()
+				if _mobile_controls_hud != null and _mobile_controls_enabled and not is_spectator_mode():
+					_mobile_controls_hud.visible = true
 		_update_status_label()
 
 
@@ -3081,6 +3127,20 @@ func _setup_match_menus() -> void:
 		if _match_menus != null and _match_menus.is_pause_visible():
 			_match_menus.show_pause(_build_pause_data())
 	)
+	_match_menus.controls_mode_changed.connect(func(mob_enabled: bool) -> void:
+		set_mobile_controls_enabled(mob_enabled)
+		if _match_menus != null and _match_menus.is_pause_visible():
+			_match_menus.show_pause(_build_pause_data())
+	)
+	_mobile_controls_hud = MOBILE_CONTROLS_SCRIPT.new() as MobileControlsHUD
+	hud.add_child(_mobile_controls_hud)
+	hud.move_child(_mobile_controls_hud, 0)
+	_mobile_controls_hud.set_enabled(false)
+	_mobile_controls_hud.move_vector_changed.connect(func(v: Vector2) -> void:
+		if is_instance_valid(_player) and _player.has_method("set_virtual_move"):
+			_player.call("set_virtual_move", v)
+	)
+	_mobile_controls_hud.button_changed.connect(_handle_mobile_button)
 
 
 func _on_setup_kickoff_requested(config: Dictionary) -> void:
@@ -3102,6 +3162,7 @@ func _on_setup_kickoff_requested(config: Dictionary) -> void:
 	_apply_team_kits()
 	set_team_formation(f_id)
 	set_difficulty(_difficulty_level)
+	set_mobile_controls_enabled(bool(config.get("mobile_controls", false)))
 	if _match_menus != null:
 		_match_menus.show_setup(false)
 	var tree: SceneTree = get_tree()
@@ -3347,6 +3408,7 @@ func _build_pause_data() -> Dictionary:
 		"formation": _selected_formation,
 		"mentality": int(_home_coordinator.mentality) if _home_coordinator != null else 0,
 		"subs_remaining": _subs_remaining,
+		"mobile_controls": _mobile_controls_enabled,
 		"active_players": active_list,
 		"bench_players": _home_bench.duplicate(true),
 	}
@@ -3485,3 +3547,132 @@ func get_penalty_shootout() -> PenaltyShootout:
 
 func get_match_menus() -> MatchMenus:
 	return _match_menus
+
+
+func get_mobile_controls_hud() -> MobileControlsHUD:
+	return _mobile_controls_hud
+
+
+func is_mobile_controls_enabled() -> bool:
+	return _mobile_controls_enabled
+
+
+func set_mobile_controls_enabled(enabled: bool) -> void:
+	_mobile_controls_enabled = enabled
+	_mobile_dash_is_down = false
+	_mobile_dash_down_elapsed = 0.0
+	_mobile_gk_high_held = false
+	for i: int in range(4):
+		_mobile_key_down[i] = 0
+	if _mobile_controls_hud != null:
+		var menu_open: bool = _match_menus != null and (_match_menus.is_setup_visible() or _match_menus.is_pause_visible() or _match_menus.is_summary_visible())
+		_mobile_controls_hud.set_enabled(enabled and not is_spectator_mode() and not menu_open)
+	if is_instance_valid(_player) and _player.has_method("set_mobile_4btn_mode"):
+		_player.call("set_mobile_4btn_mode", enabled)
+	if is_instance_valid(_aim_reticle):
+		_aim_reticle.set("directional_only_mode", enabled)
+	var hud: Node = _resolve_node(NodePath(""), "../HUD")
+	if hud != null:
+		var stam_panel := hud.get_node_or_null("StaminaPanel") as Control
+		if stam_panel != null:
+			if enabled:
+				stam_panel.offset_top = -270.0
+				stam_panel.offset_bottom = -194.0
+			else:
+				stam_panel.offset_top = -92.0
+				stam_panel.offset_bottom = -16.0
+
+
+func _get_mobile_context_mode() -> StringName:
+	if _shootout != null and _shootout.is_active() and _shootout.current_team == 1:
+		return &"shootout_gk"
+	if _state == MatchState.SET_PIECE_WAIT and (_set_piece_type == SetPieceType.CORNER_KICK or _set_piece_type == SetPieceType.GOAL_KICK):
+		return &"set_piece_lob"
+	if _state == MatchState.PLAYING and _match_context != null and _match_context.possession == MatchContext.TeamPossession.AWAY:
+		return &"defend"
+	return &"attack"
+
+
+func _update_mobile_controls_hud(delta: float) -> void:
+	if _mobile_dash_is_down:
+		_mobile_dash_down_elapsed += delta
+	if not _mobile_controls_enabled or _mobile_controls_hud == null:
+		return
+	var menu_open: bool = _match_menus != null and (_match_menus.is_setup_visible() or _match_menus.is_pause_visible() or _match_menus.is_summary_visible())
+	var should_show: bool = (not is_spectator_mode()) and (not menu_open)
+	if _mobile_controls_hud.visible != should_show:
+		_mobile_controls_hud.visible = should_show
+	if not should_show:
+		return
+	var ctx_mode: StringName = _get_mobile_context_mode()
+	_mobile_controls_hud.set_context_mode(ctx_mode)
+	var charge_slot: int = -1
+	var charge_val: float = 0.0
+	if is_instance_valid(_player) and _player.has_method("is_charging_kick") and bool(_player.call("is_charging_kick")):
+		charge_val = clampf(float(_player.call("get_kick_charge")), 0.0, 1.0)
+		var kt: StringName = _player.call("get_active_kick_type") as StringName
+		if kt == &"through" or kt == &"lob":
+			charge_slot = 0
+		elif kt == &"pass":
+			charge_slot = 1
+		elif kt == &"shot":
+			charge_slot = 2
+	_mobile_controls_hud.set_charge_progress(charge_slot, charge_val)
+
+
+func _handle_mobile_button(slot_idx: int, pressed: bool) -> void:
+	if not _mobile_controls_enabled or not is_instance_valid(_player):
+		return
+	var ctx_mode: StringName = _get_mobile_context_mode()
+	if ctx_mode == &"shootout_gk":
+		if slot_idx == 3:
+			_mobile_gk_high_held = pressed
+		elif pressed and is_instance_valid(_home_gk) and _home_gk.has_method("trigger_manual_dive"):
+			if slot_idx == 0:
+				_shootout_gk_dived = true
+				_home_gk.call("trigger_manual_dive", 0.0, false)
+			elif slot_idx == 1:
+				_shootout_gk_dived = true
+				_home_gk.call("trigger_manual_dive", -1.0, _mobile_gk_high_held)
+			elif slot_idx == 2:
+				_shootout_gk_dived = true
+				_home_gk.call("trigger_manual_dive", 1.0, _mobile_gk_high_held)
+		return
+
+	if ctx_mode == &"defend":
+		match slot_idx:
+			0:
+				if pressed:
+					switch_to_nearest_teammate()
+			1:
+				_player.call("set_virtual_button", &"press", pressed)
+			2:
+				_player.call("set_virtual_button", &"slide", pressed)
+			3:
+				_player.call("set_virtual_button", &"sprint", pressed)
+		return
+
+	# Attack / Set-Piece Lob
+	match slot_idx:
+		0:
+			var act: StringName = &"lob" if ctx_mode == &"set_piece_lob" else &"through"
+			_player.call("set_virtual_button", act, pressed)
+		1:
+			_player.call("set_virtual_button", &"pass", pressed)
+		2:
+			_player.call("set_virtual_button", &"shot", pressed)
+		3:
+			_player.call("set_virtual_button", &"sprint", pressed)
+			if pressed:
+				_mobile_dash_is_down = true
+				_mobile_dash_down_elapsed = 0.0
+			else:
+				var was_quick_tap: bool = _mobile_dash_is_down and _mobile_dash_down_elapsed < 0.18
+				_mobile_dash_is_down = false
+				_mobile_dash_down_elapsed = 0.0
+				if was_quick_tap and _ball != null:
+					var bp: Vector3 = _ball.global_position
+					var pd: float = Vector2(bp.x - _player.global_position.x, bp.z - _player.global_position.z).length()
+					if pd <= 1.85:
+						_player.call("set_virtual_button", &"skill", true)
+						_player.call("set_virtual_button", &"skill", false)

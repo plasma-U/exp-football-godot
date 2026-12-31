@@ -139,6 +139,10 @@ var _first_touch_boost_timer: float = 0.0
 var _kick_hold_elapsed: float = 0.0
 var _locked_pass_target: Node3D = null
 var _super_cancel_active: bool = false
+var mobile_4btn_mode: bool = false
+var _virtual_move_vec: Vector2 = Vector2.ZERO
+var _virtual_pressed: Dictionary = {}
+var _virtual_just_pressed: Dictionary = {}
 
 var _active_kick_action: StringName = &""
 var _kick_charge: float = 0.0
@@ -237,6 +241,7 @@ func _physics_process(delta: float) -> void:
 		_slide_active_timer = maxf(0.0, _slide_active_timer - delta)
 		if _slide_active_timer <= 0.0:
 			_tackle_recovery_timer = maxf(_tackle_recovery_timer, slide_tackle_getup_duration)
+		_virtual_just_pressed.clear()
 		return
 
 	if _tackle_active_timer > 0.0:
@@ -266,11 +271,15 @@ func _physics_process(delta: float) -> void:
 		if _tackle_active_timer <= 0.0 and not _tackle_hit_ball:
 			_tackle_recovery_timer = tackle_miss_recovery_duration
 			_tackle_cooldown_timer = tackle_miss_recovery_duration + tackle_miss_cooldown
+		_virtual_just_pressed.clear()
 		return
 
-	if Input.is_action_just_pressed("slide_tackle") and try_slide_tackle():
+	var want_slide: bool = Input.is_action_just_pressed("slide_tackle") or (mobile_4btn_mode and bool(_virtual_just_pressed.get(&"slide", false)))
+	if want_slide and try_slide_tackle():
+		_virtual_just_pressed.clear()
 		return
-	if Input.is_action_just_pressed("skill_move"):
+	var want_skill: bool = Input.is_action_just_pressed("skill_move") or (mobile_4btn_mode and bool(_virtual_just_pressed.get(&"skill", false)))
+	if want_skill:
 		try_skill_move()
 
 	var is_close: bool = is_close_control_active()
@@ -316,10 +325,22 @@ func _physics_process(delta: float) -> void:
 	if _body_mat != null and _body_mat.albedo_color != active_color:
 		_body_mat.albedo_color = active_color
 
-	var input_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var input_vec: Vector2 = get_combined_move_input()
 	var desired_dir: Vector3 = Vector3(input_vec.x, 0.0, input_vec.y)
 	if desired_dir.length_squared() > 1.0:
 		desired_dir = desired_dir.normalized()
+
+	# Mobile 4-button defending auto-press: hold PRESS to close down and auto-tackle in range.
+	if mobile_4btn_mode and bool(_virtual_pressed.get(&"press", false)) and is_instance_valid(_ball):
+		var to_pb := Vector3(_ball.global_position.x - global_position.x, 0.0, _ball.global_position.z - global_position.z)
+		var pb_dist: float = to_pb.length()
+		if should_tackle_instead_of_kick() and pb_dist <= tackle_reach + 0.15:
+			if try_standing_tackle():
+				_virtual_just_pressed.clear()
+				return
+		if desired_dir.length_squared() < 0.04 and pb_dist > 0.25:
+			desired_dir = to_pb / pb_dist
+			active_speed = maxf(active_speed, jog_speed + 0.55)
 
 	# Pass receiver magnet: steer toward incoming pass intercept unless player holds Super-Cancel (Shift+Ctrl).
 	if (
@@ -455,11 +476,12 @@ func _physics_process(delta: float) -> void:
 
 	_update_kick_input(delta)
 	_update_locked_pass_target()
+	_virtual_just_pressed.clear()
 
 func get_speed_band() -> StringName:
 	if Input.is_action_pressed("close_control"):
 		return &"close_control"
-	if Input.is_action_pressed("sprint"):
+	if Input.is_action_pressed("sprint") or (mobile_4btn_mode and bool(_virtual_pressed.get(&"sprint", false))):
 		return &"sprint"
 	return &"jog"
 
@@ -545,9 +567,58 @@ func is_super_cancel_active() -> bool:
 	return _super_cancel_active
 
 func notify_first_touch() -> void:
-	var input_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var input_vec: Vector2 = get_combined_move_input()
 	if input_vec.length_squared() > 0.04:
 		_first_touch_boost_timer = 0.22
+
+func set_mobile_4btn_mode(enabled: bool) -> void:
+	mobile_4btn_mode = enabled
+	_virtual_move_vec = Vector2.ZERO
+	_virtual_pressed.clear()
+	_virtual_just_pressed.clear()
+
+func set_virtual_move(vec: Vector2) -> void:
+	if vec.length_squared() > 1.0:
+		_virtual_move_vec = vec.normalized()
+	else:
+		_virtual_move_vec = vec
+
+func set_virtual_button(btn: StringName, pressed: bool) -> void:
+	var was_pressed: bool = bool(_virtual_pressed.get(btn, false))
+	_virtual_pressed[btn] = pressed
+	if pressed and not was_pressed:
+		_virtual_just_pressed[btn] = true
+
+func get_combined_move_input() -> Vector2:
+	var hw: Vector2 = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var combined: Vector2 = hw + _virtual_move_vec
+	if combined.length_squared() > 1.0:
+		combined = combined.normalized()
+	return combined
+
+func _map_kick_action_to_virtual(action_name: StringName) -> StringName:
+	match action_name:
+		&"kick_pass":
+			return &"pass"
+		&"kick_shot":
+			return &"shot"
+		&"kick_through":
+			return &"through"
+		&"kick_lob":
+			return &"lob"
+	return &""
+
+func _is_kick_action_pressed(action_name: StringName) -> bool:
+	if mobile_4btn_mode:
+		var vk: StringName = _map_kick_action_to_virtual(action_name)
+		return vk != &"" and bool(_virtual_pressed.get(vk, false))
+	return Input.is_action_pressed(action_name)
+
+func _is_kick_action_just_pressed(action_name: StringName) -> bool:
+	if mobile_4btn_mode:
+		var vk: StringName = _map_kick_action_to_virtual(action_name)
+		return vk != &"" and bool(_virtual_just_pressed.get(vk, false))
+	return Input.is_action_just_pressed(action_name)
 
 func is_close_control_active() -> bool:
 	if _super_cancel_active:
@@ -555,9 +626,10 @@ func is_close_control_active() -> bool:
 	return Input.is_action_pressed("close_control")
 
 func is_sprint_active() -> bool:
+	var sprint_down: bool = Input.is_action_pressed("sprint") or (mobile_4btn_mode and bool(_virtual_pressed.get(&"sprint", false)))
 	if _super_cancel_active:
-		return Input.is_action_pressed("sprint")
-	return not is_close_control_active() and Input.is_action_pressed("sprint")
+		return sprint_down
+	return not is_close_control_active() and sprint_down
 
 func is_tackling() -> bool:
 	return _tackle_active_timer > 0.0
@@ -623,7 +695,7 @@ func try_standing_tackle() -> bool:
 func try_slide_tackle() -> bool:
 	if _tackle_active_timer > 0.0 or _slide_active_timer > 0.0 or _tackle_recovery_timer > 0.0 or _stagger_timer > 0.0 or _slide_cooldown_timer > 0.0:
 		return false
-	var input_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var input_vec: Vector2 = get_combined_move_input()
 	var dir: Vector3 = Vector3(input_vec.x, 0.0, input_vec.y)
 	if dir.length_squared() > 0.0001:
 		dir = dir.normalized()
@@ -656,7 +728,7 @@ func try_skill_move(forced_skill: StringName = &"") -> bool:
 		return false
 	var facing: Vector3 = get_facing_direction()
 	var right_dir: Vector3 = facing.cross(Vector3.UP).normalized()
-	var input_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var input_vec: Vector2 = get_combined_move_input()
 	var move_dir := Vector3(input_vec.x, 0.0, input_vec.y)
 	var has_move: bool = move_dir.length_squared() > 0.0001
 	if has_move:
@@ -927,7 +999,7 @@ func _update_kick_input(delta: float) -> void:
 		_update_charge_bar()
 		return
 	if _tackle_suppress_kick_hold:
-		if not Input.is_action_pressed("kick_shot") and not Input.is_action_pressed("kick_pass") and not Input.is_action_pressed("kick_lob"):
+		if not _is_kick_action_pressed(&"kick_shot") and not _is_kick_action_pressed(&"kick_pass") and not _is_kick_action_pressed(&"kick_lob") and not _is_kick_action_pressed(&"kick_through"):
 			_tackle_suppress_kick_hold = false
 		else:
 			_active_kick_action = &""
@@ -940,7 +1012,7 @@ func _update_kick_input(delta: float) -> void:
 			_kick_charge = 0.0
 			_update_charge_bar()
 			return
-		elif Input.is_action_pressed(_active_kick_action):
+		elif _is_kick_action_pressed(_active_kick_action):
 			_kick_hold_elapsed += delta
 			_kick_charge = clampf(_kick_charge + delta / maxf(0.01, kick_charge_duration), 0.0, 1.0)
 			if Input.is_action_pressed("close_control"):
@@ -974,7 +1046,7 @@ func _update_kick_input(delta: float) -> void:
 				_buffered_kick_timer = kick_buffer_duration
 
 	if _active_kick_action == &"":
-		if (Input.is_action_just_pressed("kick_shot") or Input.is_action_just_pressed("kick_pass")) and should_tackle_instead_of_kick():
+		if (_is_kick_action_just_pressed(&"kick_shot") or _is_kick_action_just_pressed(&"kick_pass")) and should_tackle_instead_of_kick():
 			try_standing_tackle()
 			return
 		var next_action: StringName = _pick_pressed_kick_action()
@@ -1002,10 +1074,10 @@ func _update_kick_input(delta: float) -> void:
 
 func _pick_pressed_kick_action() -> StringName:
 	for action_name: StringName in [&"kick_shot", &"kick_pass", &"kick_lob", &"kick_through"]:
-		if Input.is_action_just_pressed(action_name):
+		if _is_kick_action_just_pressed(action_name):
 			return action_name
 	for action_name: StringName in [&"kick_shot", &"kick_pass", &"kick_lob", &"kick_through"]:
-		if Input.is_action_pressed(action_name):
+		if _is_kick_action_pressed(action_name):
 			return action_name
 	return &""
 
