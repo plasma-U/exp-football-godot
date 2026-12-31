@@ -180,6 +180,108 @@ func _run_all() -> void:
 	var lt: Node3D = ball.call("get_last_touch_actor") as Node3D
 	_check(lt != mate8, "Teammate no-steal guard protects active human ball carrier")
 
+	# 9. AI pass reach >= 1.0 (no dribble-vs-pass deadlock).
+	var ai_opp: OpponentController = ctrl.get_away_outfield()[4]
+	_check(ai_opp.ai_pass_kick_reach >= 1.0 and ai_opp.has_method("is_preparing_kick"), "AI pass reach >= 1.0 and is_preparing_kick() present (reach=%.2f)" % ai_opp.ai_pass_kick_reach)
+
+	# 10. Pass-receiver magnet pulls Player toward incoming pass even while holding away direction (D).
+	ctrl.reset_match()
+	await _step_physics(4)
+	ctrl.call("_begin_play_from_restart")
+	player.global_position = Vector3(5.0, 0.0, 0.0)
+	player.velocity = Vector3.ZERO
+	ball.call("request_serve", Vector3(0.0, 0.2, 0.0), Vector3(8.0, 0.0, 0.0), Vector3.ZERO, false)
+	ctx.set_pass_in_flight(player, MatchContext.TeamSide.HOME)
+	Input.action_press("move_right") # hold away from incoming pass on left
+	await _step_physics(10)
+	Input.action_release("move_right")
+	_check(player.global_position.x < 4.85, "Pass-receiver magnet pulls Player toward incoming pass despite holding D (x=%.2f)" % player.global_position.x)
+	ctx.clear_pass_in_flight()
+
+	# 11. AimLine & PassTargetRing stay hidden while defending (possession == AWAY).
+	var aim_line := scene_root.get_node_or_null("AimLine") as MeshInstance3D
+	ball.call("request_serve", Vector3(player.global_position.x + 1.0, 0.2, player.global_position.z), Vector3.ZERO, Vector3.ZERO, false)
+	var away_car: CharacterBody3D = ctrl.get_away_outfield()[0]
+	away_car.global_position = Vector3(player.global_position.x + 1.1, 0.0, player.global_position.z)
+	ball.call("request_kick", Vector3.RIGHT, 0.5, 0.0, false, 0.05, Vector3.ZERO, &"dribble", away_car)
+	ctx.possession = MatchContext.TeamPossession.AWAY
+	ctx.carrier = away_car
+	await _step_physics(2)
+	aim_reticle.call("_update_aim_line")
+	ctrl.call("_update_tactical_indicators")
+	_check(aim_line != null and not aim_line.visible, "AimLine stays hidden while defending (Poss: AWAY)")
+	_check(pass_ring != null and not pass_ring.visible, "PassTargetRing stays hidden while defending (Poss: AWAY)")
+
+	# 12. Super-Cancel (Shift+Ctrl) overrides pass-receiver magnet.
+	ctrl.reset_match()
+	await _step_physics(4)
+	ctrl.call("_begin_play_from_restart")
+	player.global_position = Vector3(5.0, 0.0, 0.0)
+	player.velocity = Vector3.ZERO
+	ball.call("request_serve", Vector3(0.0, 0.2, 0.0), Vector3(8.0, 0.0, 0.0), Vector3.ZERO, false)
+	ctx.set_pass_in_flight(player, MatchContext.TeamSide.HOME)
+	Input.action_press("sprint")
+	Input.action_press("close_control")
+	Input.action_press("move_right")
+	await _step_physics(10)
+	var sc_active: bool = bool(player.call("is_super_cancel_active"))
+	Input.action_release("move_right")
+	Input.action_release("close_control")
+	Input.action_release("sprint")
+	_check(sc_active and player.global_position.x > 5.15, "Super-Cancel (Shift+Ctrl) overrides pass-receiver magnet (x=%.2f)" % player.global_position.x)
+	ctx.clear_pass_in_flight()
+
+	# 13. Continuous foot-pocket dribble keeps ball coupled around a 90-degree turn.
+	ctrl.reset_match()
+	await _step_physics(4)
+	ctrl.call("_begin_play_from_restart")
+	player.global_position = Vector3(0.0, 0.0, 0.0)
+	player.velocity = Vector3.ZERO
+	ball.call("request_serve", Vector3(0.55, 0.2, 0.0), Vector3.ZERO, Vector3.ZERO, false)
+	Input.action_press("move_right")
+	await _step_physics(22)
+	Input.action_release("move_right")
+	Input.action_press("move_down")
+	await _step_physics(28)
+	Input.action_release("move_down")
+	var fp_gap: float = Vector2(ball.global_position.x - player.global_position.x, ball.global_position.z - player.global_position.z).length()
+	_check(bool(ball.get("foot_pocket_dribble_enabled")) and fp_gap < 1.35, "Foot-pocket dribble keeps ball coupled on 90-deg turn (gap=%.2fm)" % fp_gap)
+
+	# 14. Procedural player visual identities & jersey back numbers.
+	var pvis := player.get_node_or_null("PlayerVisual")
+	var ident: Dictionary = pvis.call("get_player_identity") as Dictionary if (pvis != null and pvis.has_method("get_player_identity")) else {}
+	var num_lbl := pvis.find_child("JerseyNumber", true, false) as Label3D if pvis != null else null
+	_check(int(ident.get("number", 0)) > 0 and not str(ident.get("name", "")).is_empty() and num_lbl != null, "Player identity & 3D JerseyNumber Label3D applied (#%d %s)" % [int(ident.get("number", 0)), str(ident.get("name", ""))])
+
+	# 15. Broadcast HUD cleanliness & pitch atmosphere details.
+	var status_lbl := scene_root.get_node_or_null("HUD/StatusLabel") as Label
+	var hint_lbl := scene_root.get_node_or_null("HUD/ControlsHintLabel") as Label
+	var charge_ring := scene_root.get_node_or_null("GroundChargeRing") as MeshInstance3D
+	var pitch_details := scene_root.get_node_or_null("PitchDetails") as Node3D
+	_check(status_lbl != null and not status_lbl.visible and hint_lbl != null and not hint_lbl.visible, "Debug StatusLabel & ControlsHintLabel hidden by default")
+	_check(charge_ring != null and pitch_details != null and pitch_details.get_child_count() >= 8, "GroundChargeRing & PitchDetails (corner flags + boards) created")
+
+	# 16. Free-kick defensive wall spawns near 7.8m & overhead throw-in launches high.
+	ctrl.reset_match()
+	await _step_physics(4)
+	ctrl.call("_begin_play_from_restart")
+	var fk_spot := Vector3(28.0, 0.0, 0.0)
+	ctrl.call("_start_set_piece", Match11v11Controller.SetPieceType.FREE_KICK, MatchContext.TeamSide.HOME, fk_spot, "FREE KICK")
+	await _step_physics(2)
+	var wall_count: int = 0
+	for opp: CharacterBody3D in ctrl.get_away_outfield():
+		var d_fk: float = Vector2(opp.global_position.x - fk_spot.x, opp.global_position.z - fk_spot.z).length()
+		if d_fk >= 7.0 and d_fk <= 9.0:
+			wall_count += 1
+	_check(wall_count >= 2, "Attacking free kick spawns defensive wall near 7.8m (count=%d)" % wall_count)
+
+	ctrl.call("_begin_play_from_restart")
+	ball.emit_signal(&"ball_out_of_bounds", &"touchline_north", Vector3(10.0, 0.2, -34.5), player)
+	await _step_physics(2)
+	ctrl.call("_execute_ai_set_piece")
+	await _step_physics(3)
+	_check(ball.global_position.y > 1.3, "Overhead throw-in launches ball from overhead height (y=%.2fm)" % ball.global_position.y)
+
 	scene_root.queue_free()
 	await process_frame
 	_finish()

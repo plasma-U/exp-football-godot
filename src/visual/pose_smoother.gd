@@ -5,8 +5,8 @@ class_name PoseSmoother
 ## and before procedural lean, FootIKSolver, ArmSyncSolver, and sole floor clamping.
 ## Eliminates micro-jitter across animation transitions and quantized playback frames.
 
-const STIFFNESS_LOCOMOTION: float = 20.0
-const STIFFNESS_IMPACT: float = 42.0
+const STIFFNESS_LOCOMOTION: float = 34.0
+const STIFFNESS_IMPACT: float = 52.0
 
 var _prev_rots: Array[Quaternion] = []
 var _prev_hips_pos: Vector3 = Vector3.ZERO

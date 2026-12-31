@@ -24,22 +24,22 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 
 @export var jog_speed: float = 5.2
 @export var jog_accel: float = 18.0
-@export var jog_decel: float = 16.0
-@export var jog_turn_rate_high: float = 7.5
+@export var jog_decel: float = 22.0
+@export var jog_turn_rate_high: float = 9.5
 
 @export var sprint_speed: float = 8.0
 @export var sprint_accel: float = 15.0
-@export var sprint_decel: float = 11.5
-@export var sprint_turn_rate_high: float = 4.6
+@export var sprint_decel: float = 17.0
+@export var sprint_turn_rate_high: float = 6.2
 
 @export var close_control_speed: float = 3.3
-@export var close_control_accel: float = 24.0
-@export var close_control_decel: float = 26.0
-@export var close_control_turn_rate_high: float = 14.0
+@export var close_control_accel: float = 28.0
+@export var close_control_decel: float = 30.0
+@export var close_control_turn_rate_high: float = 15.5
 
-@export var turn_brake_factor: float = 0.55
-@export var turn_rate_low_speed: float = 16.0
-@export var facing_turn_speed: float = 14.0
+@export var turn_brake_factor: float = 0.68
+@export var turn_rate_low_speed: float = 19.0
+@export var facing_turn_speed: float = 16.0
 @export var max_yaw_rate_moving: float = 7.5
 @export var max_yaw_rate_idle: float = 5.0
 
@@ -87,7 +87,7 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 @export var shoot_open_range_x: float = 2.0
 @export var shoot_max_abs_z: float = 9.5
 @export var kick_reach: float = 1.25
-@export var ai_pass_kick_reach: float = 0.78
+@export var ai_pass_kick_reach: float = 1.05
 @export var kick_max_height: float = 0.95
 @export var shot_min_speed: float = 15.5
 @export var shot_max_speed: float = 21.5
@@ -277,6 +277,18 @@ func is_sprint_active() -> bool:
 
 func is_charging_kick() -> bool:
 	return _shot_charging
+
+
+func is_preparing_kick() -> bool:
+	if _shot_charging:
+		return true
+	if _ai_state == AIState.ATTACK_DRIBBLE:
+		var act: StringName = _cached_decision.get("action", &"") as StringName
+		if (act == &"PASS" or act == &"CLEAR") and _pass_cooldown_timer <= 0.0:
+			return true
+		if act == &"SHOOT" and _shot_cooldown_timer <= 0.0:
+			return true
+	return false
 
 
 func get_kick_charge() -> float:
@@ -1083,7 +1095,7 @@ func _start_shot_charge_at(ball_pos: Vector3, target_pos: Vector3, is_lob: bool)
 
 
 func _get_max_ai_kick_reach() -> float:
-	return minf(minf(kick_reach, ai_pass_kick_reach), 0.85)
+	return minf(minf(kick_reach, ai_pass_kick_reach), 1.08)
 
 
 func _is_ball_within_ai_kick_reach() -> bool:

@@ -44,6 +44,10 @@ signal ball_post_hit(impact_speed: float)
 @export var carrier_pocket_jog_dist: float = 0.60
 @export var carrier_pocket_sprint_dist: float = 0.84
 @export var pocket_guide_strength: float = 0.62
+@export var foot_pocket_dribble_enabled: bool = true
+@export var foot_pocket_spring_close: float = 16.0
+@export var foot_pocket_spring_jog: float = 10.5
+@export var foot_pocket_spring_sprint: float = 5.5
 @export var stop_trap_reach: float = 0.95
 @export var stop_trap_max_ball_speed: float = 5.8
 @export var stop_trap_min_ball_speed: float = 0.35
@@ -376,6 +380,9 @@ func request_serve(spawn_pos: Vector3, launch_vel: Vector3, launch_ang_vel: Vect
 	_pending_serve_vel = launch_vel
 	_pending_serve_ang_vel = launch_ang_vel
 	_pending_serve_is_lob = is_lob
+	_pending_kick = false
+	_pending_kick_type = &""
+	_pending_kick_actor = null
 	_pending_skill = false
 	_pending_skill_actor = null
 	_actor_touch_cooldowns.clear()
@@ -509,9 +516,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_clear_gk_state()
 		_touch_cooldown_timer = 0.0
 		_kick_grace_timer = 0.0
-		_pending_kick = false
-		_pending_kick_type = &""
-		_pending_kick_actor = null
+		var keep_queued_kick: bool = _pending_kick
 		_pending_tackle = false
 		_pending_tackle_actor = null
 		_pending_tackle_victim = null
@@ -521,8 +526,12 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_pending_skill_actor = null
 		_actor_lockout_timers.clear()
 		_actor_touch_cooldowns.clear()
-		_last_touch_actor = null
-		_last_touch_age = 999.0
+		if keep_queued_kick and is_instance_valid(_pending_kick_actor):
+			_last_touch_actor = _pending_kick_actor
+			_last_touch_age = 0.0
+		else:
+			_last_touch_actor = null
+			_last_touch_age = 999.0
 		_lob_soft_bounce_armed = _pending_serve_is_lob
 		_lob_has_left_ground = false
 		_prev_vel_y = _pending_serve_vel.y
@@ -534,7 +543,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		state.angular_velocity = _pending_serve_ang_vel
 		_grounded = _pending_serve_pos.y <= ball_radius + grounded_height_tolerance and absf(_pending_serve_vel.y) <= grounded_max_vy
 		reset_physics_interpolation()
-		return
+		if not keep_queued_kick:
+			return
 
 	if _pending_gk_release:
 		var release_keeper: Node3D = _pending_gk_release_keeper if is_instance_valid(_pending_gk_release_keeper) else (_gk_holder if is_instance_valid(_gk_holder) else null)
@@ -1117,6 +1127,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					var recv_contact_pos: Vector3 = pos - (to_ball_horiz / horiz_dist) * ball_radius
 					actor_ball_received.emit(actor_body, recv_contact_pos, out_dir, out_speed)
 					if actor_body == player:
+						if player.has_method("notify_first_touch"):
+							player.call("notify_first_touch")
 						ball_received.emit(recv_contact_pos, out_dir, out_speed)
 					break
 
@@ -1149,6 +1161,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					break
 
 			if not received_ball and rel_y <= touch_max_height and player_speed >= touch_min_player_speed:
+				if actor_body.has_method("is_preparing_kick") and bool(actor_body.call("is_preparing_kick")) and horiz_dist <= 1.05:
+					continue
 				var move_dir: Vector3 = player_horiz_vel / player_speed
 				var ball_dir_dot: float = (to_ball_horiz / horiz_dist).dot(move_dir) if horiz_dist > 0.0001 else 1.0
 				var can_normal_touch: bool = horiz_dist <= touch_reach and ball_dir_dot > -0.15
@@ -1222,6 +1236,45 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 						if actor_body == player:
 							dribble_touched.emit(touch_contact_pos, push_dir, touch_interval)
 						break
+
+	# Continuous hybrid foot-pocket spring: keeps the ball smoothly coupled around turns between stride taps.
+	if (
+		foot_pocket_dribble_enabled
+		and _kick_grace_timer <= 0.0
+		and not _pending_kick
+		and is_instance_valid(_last_touch_actor)
+		and _last_touch_actor is CharacterBody3D
+		and _last_touch_age <= 0.55
+		and pos.y <= ball_radius + 0.28
+		and not is_actor_touch_locked(_last_touch_actor)
+		and not is_held_by_gk()
+	):
+		var fp_actor := _last_touch_actor as CharacterBody3D
+		if not (fp_actor.has_method("is_preparing_kick") and bool(fp_actor.call("is_preparing_kick"))):
+			var fp_pos: Vector3 = fp_actor.global_position
+			var fp_flat := Vector3(pos.x - fp_pos.x, 0.0, pos.z - fp_pos.z)
+			var fp_dist: float = fp_flat.length()
+			var fp_vel := Vector3(fp_actor.velocity.x, 0.0, fp_actor.velocity.z)
+			var fp_spd: float = fp_vel.length()
+			if fp_dist <= 1.28 and fp_spd > 0.35 and vel.length() < fp_spd + 5.2:
+				var fp_dir: Vector3 = fp_vel / fp_spd
+				var fp_close: bool = _actor_is_close_control(fp_actor)
+				var fp_sprint: bool = (not fp_close) and _actor_is_sprint(fp_actor) and fp_spd > jog_touch_ref_speed
+				var pocket_dist_c: float = carrier_pocket_close_dist if fp_close else (carrier_pocket_sprint_dist if fp_sprint else carrier_pocket_jog_dist)
+				var spring_gain: float = foot_pocket_spring_close if fp_close else (foot_pocket_spring_sprint if fp_sprint else foot_pocket_spring_jog)
+				var pocket_pt_c := Vector3(fp_pos.x, 0.0, fp_pos.z) + fp_dir * pocket_dist_c
+				if fp_close and fp_actor.has_method("get_shield_offset_dir"):
+					var sh_v: Variant = fp_actor.call("get_shield_offset_dir")
+					if sh_v is Vector3 and (sh_v as Vector3).length_squared() > 0.01:
+						pocket_pt_c += (sh_v as Vector3).normalized() * 0.24
+				var err_c := Vector3(pocket_pt_c.x - pos.x, 0.0, pocket_pt_c.z - pos.z)
+				var desired_v_c: Vector3 = fp_vel + err_c * spring_gain
+				var blend_w: float = clampf((12.0 if fp_close else (5.0 if fp_sprint else 8.2)) * dt, 0.0, 0.45)
+				vel.x = lerpf(vel.x, desired_v_c.x, blend_w)
+				vel.z = lerpf(vel.z, desired_v_c.z, blend_w)
+				var safe_r_c: float = maxf(0.05, ball_radius)
+				ang_vel.x = vel.z / safe_r_c
+				ang_vel.z = -vel.x / safe_r_c
 
 	# Soft capsule-sphere depenetration & body-block resolver (keeps Player/Ball layers separated).
 	if _kick_grace_timer <= 0.0 and not actors.is_empty():

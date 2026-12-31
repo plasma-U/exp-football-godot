@@ -1,7 +1,7 @@
 extends Control
 class_name PitchRadar
 
-## Lightweight 2D procedural pitch radar / minimap drawn with _draw().
+## Sleek translucent 2D broadcast pitch radar drawn with _draw().
 
 var _ctx: MatchContext = null
 var _human_player: Node3D = null
@@ -30,15 +30,24 @@ func _world_to_radar(world_pos: Vector3, rect: Rect2) -> Vector2:
 
 func _draw() -> void:
 	var outer := Rect2(Vector2.ZERO, size)
-	draw_rect(outer, Color(0.04, 0.08, 0.05, 0.72), true)
-	draw_rect(outer, Color(0.85, 0.90, 0.86, 0.55), false, 1.5)
+	var bg_style := StyleBoxFlat.new()
+	bg_style.bg_color = Color(0.05, 0.09, 0.14, 0.72)
+	bg_style.border_color = Color(0.85, 0.92, 0.98, 0.30)
+	bg_style.set_border_width_all(1)
+	bg_style.set_corner_radius_all(6)
+	draw_style_box(bg_style, outer)
 
-	var pad: float = 6.0
+	var pad: float = 8.0
 	var field := Rect2(pad, pad, maxf(10.0, size.x - pad * 2.0), maxf(10.0, size.y - pad * 2.0))
-	draw_rect(field, Color(0.11, 0.34, 0.16, 0.80), true)
+	draw_rect(field, Color(0.10, 0.34, 0.18, 0.42), true)
 
-	var line_col := Color(0.92, 0.96, 0.92, 0.65)
-	draw_rect(field, line_col, false, 1.2)
+	# Subtle mowed stripes on radar.
+	var stripe_w: float = field.size.x / 8.0
+	for s: int in range(0, 8, 2):
+		draw_rect(Rect2(field.position.x + float(s) * stripe_w, field.position.y, stripe_w, field.size.y), Color(1.0, 1.0, 1.0, 0.04), true)
+
+	var line_col := Color(0.92, 0.96, 1.0, 0.48)
+	draw_rect(field, line_col, false, 1.0)
 	var mid_x: float = field.position.x + field.size.x * 0.5
 	var mid_y: float = field.position.y + field.size.y * 0.5
 	draw_line(Vector2(mid_x, field.position.y), Vector2(mid_x, field.position.y + field.size.y), line_col, 1.0)
@@ -53,20 +62,20 @@ func _draw() -> void:
 
 	# Goal mouth markers.
 	var gm_h: float = field.size.y * (7.32 / 68.0)
-	draw_line(Vector2(field.position.x - 2.0, mid_y - gm_h * 0.5), Vector2(field.position.x - 2.0, mid_y + gm_h * 0.5), Color(0.95, 0.95, 0.95, 0.9), 2.5)
-	draw_line(Vector2(field.position.x + field.size.x + 2.0, mid_y - gm_h * 0.5), Vector2(field.position.x + field.size.x + 2.0, mid_y + gm_h * 0.5), Color(0.95, 0.95, 0.95, 0.9), 2.5)
+	draw_line(Vector2(field.position.x - 2.0, mid_y - gm_h * 0.5), Vector2(field.position.x - 2.0, mid_y + gm_h * 0.5), Color(0.95, 0.97, 1.0, 0.85), 2.2)
+	draw_line(Vector2(field.position.x + field.size.x + 2.0, mid_y - gm_h * 0.5), Vector2(field.position.x + field.size.x + 2.0, mid_y + gm_h * 0.5), Color(0.95, 0.97, 1.0, 0.85), 2.2)
 
 	if is_instance_valid(_ctx):
 		for p: CharacterBody3D in _ctx.home_outfield:
 			if is_instance_valid(p) and p.visible:
 				var pt: Vector2 = _world_to_radar(p.global_position, field)
-				draw_circle(pt, 3.0, Color(0.22, 0.54, 1.0, 1.0))
+				draw_circle(pt, 3.1, Color(0.18, 0.56, 1.0, 0.96))
 				if p == _human_player:
-					draw_arc(pt, 5.2, 0.0, TAU, 16, Color(1.0, 0.92, 0.16, 1.0), 1.8)
+					draw_arc(pt, 5.4, 0.0, TAU, 16, Color(1.0, 0.90, 0.22, 1.0), 1.8)
 		for p: CharacterBody3D in _ctx.away_outfield:
 			if is_instance_valid(p) and p.visible:
 				var pt: Vector2 = _world_to_radar(p.global_position, field)
-				draw_circle(pt, 3.0, Color(0.95, 0.24, 0.24, 1.0))
+				draw_circle(pt, 3.1, Color(0.95, 0.24, 0.26, 0.96))
 		if is_instance_valid(_ctx.home_gk):
 			draw_circle(_world_to_radar(_ctx.home_gk.global_position, field), 3.3, Color(0.96, 0.90, 0.18, 1.0))
 		if is_instance_valid(_ctx.away_gk):
@@ -74,5 +83,5 @@ func _draw() -> void:
 
 	if is_instance_valid(_ball):
 		var bp: Vector2 = _world_to_radar(_ball.global_position, field)
-		draw_circle(bp, 3.4, Color(0.0, 0.0, 0.0, 0.85))
-		draw_circle(bp, 2.3, Color(1.0, 1.0, 1.0, 1.0))
+		draw_circle(bp, 3.6, Color(0.0, 0.0, 0.0, 0.85))
+		draw_circle(bp, 2.3, Color(1.0, 0.98, 0.85, 1.0))

@@ -189,24 +189,26 @@ static func score_pass_to_mate(
 			continue
 		var d_seg: float = _point_to_segment_dist(opp.global_position, ball_pos, lead_pos)
 		min_lane_d = minf(min_lane_d, d_seg)
-	if min_lane_d < 1.1:
+	if min_lane_d < 1.35:
 		return empty
 
-	var lane_score: float = clampf((min_lane_d - 1.1) / 3.5, 0.0, 1.0)
+	var lane_score: float = clampf((min_lane_d - 1.35) / 3.2, 0.0, 1.0)
 	var prog_x: float = (lead_pos.x - ball_pos.x) * attack_dir_x
-	var prog_score: float = clampf(prog_x / 12.0, -0.25, 1.0)
-	var receiver_open: float = clampf(_nearest_opp_dist(lead_pos, opps) / 5.5, 0.0, 1.0)
-	var dist_score: float = clampf(1.0 - absf(dist - 10.5) / 14.0, 0.2, 1.0)
-	var score: float = 0.20 + lane_score * 0.34 + prog_score * 0.34 + receiver_open * 0.22 + dist_score * 0.12
+	var prog_score: float = clampf(prog_x / 12.0, -0.20, 1.0)
+	var receiver_open: float = clampf(_nearest_opp_dist(lead_pos, opps) / 5.2, 0.0, 1.0)
+	var dist_score: float = clampf(1.0 - absf(dist - 11.5) / 16.0, 0.25, 1.0)
+	var score: float = clampf(0.22 + lane_score * 0.32 + prog_score * 0.30 + receiver_open * 0.20 + dist_score * 0.10, 0.0, 0.94)
 	var dir_v := Vector3(lead_pos.x - ball_pos.x, 0.0, lead_pos.z - ball_pos.z)
 	var pass_dir: Vector3 = dir_v.normalized() if dir_v.length_squared() > 0.0001 else Vector3(attack_dir_x, 0.0, 0.0)
+	var v_arrive: float = clampf(3.2 + dist * 0.08, 3.2, 5.4)
+	var kin_speed: float = clampf(sqrt(v_arrive * v_arrive + 2.0 * 3.1 * dist), 8.2, 21.5)
 	return {
 		"action": &"PASS",
 		"score": score,
 		"target_pos": lead_pos,
 		"target_actor": mate,
 		"is_lob": false,
-		"pass_speed": clampf(dist * 1.15 + 4.5, 10.5, 18.5),
+		"pass_speed": kin_speed,
 		"dribble_dir": pass_dir,
 		"use_sprint": false,
 	}
