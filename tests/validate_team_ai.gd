@@ -356,15 +356,19 @@ func _test_utility_brain(parent: Node) -> void:
 	var lob_dec: Dictionary = UtilityBrain.evaluate(carrier, ctx)
 	_check(lob_dec["action"] == &"SHOOT" and bool(lob_dec["is_lob"]), "UtilityBrain picks chip lob (is_lob=true) vs rushed-out GK (action=%s, lob=%s)" % [str(lob_dec["action"]), str(lob_dec["is_lob"])])
 
-	# 3. Blocked shooting lane with open forward teammate -> PASS
+	# 3. Blocked shooting lane with open onside forward teammate -> PASS
 	a_gk.global_position = Vector3(18.6, 0.0, 0.0)
 	carrier.global_position = Vector3(2.0, 0.0, 0.0)
 	ball.global_position = Vector3(2.5, 0.2, 0.0)
 	blocker.global_position = Vector3(5.0, 0.0, -0.2)
+	var far_def: CharacterBody3D = _make_actor(parent, "UB_FARDEF", Vector3(12.5, 0.0, -4.5))
+	ctx.register_player(far_def, MatchContext.TeamSide.AWAY, false)
 	mate.global_position = Vector3(11.0, 0.0, 5.5)
 	ctx.update_context(1.0 / 60.0)
 	var pass_dec: Dictionary = UtilityBrain.evaluate(carrier, ctx)
 	_check(pass_dec["action"] == &"PASS" and pass_dec["target_actor"] == mate, "UtilityBrain picks PASS to open forward teammate when lane blocked (action=%s, score=%.2f)" % [str(pass_dec["action"]), float(pass_dec["score"])])
+	ctx.unregister_player(far_def)
+	far_def.queue_free()
 
 	# 4. Open space far from goal -> DRIBBLE with use_sprint = true
 	ctx.unregister_player(mate)

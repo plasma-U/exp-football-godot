@@ -7,6 +7,7 @@ signal tackle_staggered(duration: float)
 signal shoulder_barge_started(side: StringName)
 signal foul_committed(offender: Node3D, victim: Node3D, foul_pos: Vector3, is_slide: bool)
 signal pass_targeted(passer: Node3D, receiver: Node3D, kick_type: StringName)
+signal give_and_go_requested(passer: Node3D, receiver: Node3D)
 
 @export var jog_speed: float = 5.2
 @export var jog_accel: float = 28.0
@@ -139,6 +140,8 @@ var _first_touch_boost_timer: float = 0.0
 var _kick_hold_elapsed: float = 0.0
 var _locked_pass_target: Node3D = null
 var _super_cancel_active: bool = false
+var _switch_assist_timer: float = 0.0
+var _switch_assist_vel: Vector3 = Vector3.ZERO
 var mobile_4btn_mode: bool = false
 var _virtual_move_vec: Vector2 = Vector2.ZERO
 var _virtual_pressed: Dictionary = {}
@@ -211,9 +214,11 @@ func _physics_process(delta: float) -> void:
 	_kick_face_timer = maxf(0.0, _kick_face_timer - delta)
 	_skill_burst_timer = maxf(0.0, _skill_burst_timer - delta)
 	_first_touch_boost_timer = maxf(0.0, _first_touch_boost_timer - delta)
+	_switch_assist_timer = maxf(0.0, _switch_assist_timer - delta)
 	_super_cancel_active = Input.is_action_pressed("sprint") and Input.is_action_pressed("close_control")
 	if _super_cancel_active:
 		_clear_kick_buffer()
+		_switch_assist_timer = 0.0
 
 	if _slide_active_timer > 0.0:
 		var s_ratio: float = clampf(_slide_active_timer / maxf(0.01, slide_tackle_duration), 0.0, 1.0)
@@ -329,6 +334,19 @@ func _physics_process(delta: float) -> void:
 	var desired_dir: Vector3 = Vector3(input_vec.x, 0.0, input_vec.y)
 	if desired_dir.length_squared() > 1.0:
 		desired_dir = desired_dir.normalized()
+
+	# Switch momentum assist: preserve newly switched teammate's run briefly (0.24s)
+	# so holding the previous player's direction doesn't yank them off their line.
+	if _switch_assist_timer > 0.0 and not _super_cancel_active and _switch_assist_vel.length_squared() > 0.25:
+		var sa_dir: Vector3 = _switch_assist_vel.normalized()
+		if desired_dir.length_squared() < 0.04:
+			desired_dir = sa_dir
+		elif desired_dir.dot(sa_dir) < -0.35:
+			_switch_assist_timer = 0.0
+		else:
+			var blend_w: float = clampf((_switch_assist_timer / 0.24) * 0.55, 0.0, 0.55)
+			var blended: Vector3 = desired_dir.lerp(sa_dir, blend_w)
+			desired_dir = blended.normalized() if blended.length_squared() > 0.001 else sa_dir
 
 	# Mobile 4-button defending auto-press: hold PRESS to close down and auto-tackle in range.
 	if mobile_4btn_mode and bool(_virtual_pressed.get(&"press", false)) and is_instance_valid(_ball):
@@ -570,6 +588,32 @@ func notify_first_touch() -> void:
 	var input_vec: Vector2 = get_combined_move_input()
 	if input_vec.length_squared() > 0.04:
 		_first_touch_boost_timer = 0.22
+
+func export_handoff_state() -> Dictionary:
+	return {
+		"stamina": _stamina,
+		"velocity": velocity,
+		"yaw": rotation.y,
+	}
+
+func apply_handoff_state(state: Dictionary, assist_duration: float = 0.24) -> void:
+	if state.has("stamina"):
+		_stamina = clampf(float(state["stamina"]), 0.0, 1.0)
+	_active_kick_action = &""
+	_kick_charge = 0.0
+	_kick_hold_elapsed = 0.0
+	_clear_kick_buffer()
+	_tackle_suppress_kick_hold = false
+	_update_charge_bar()
+	var v_var: Variant = state.get("velocity", Vector3.ZERO)
+	var v: Vector3 = v_var if v_var is Vector3 else Vector3.ZERO
+	var flat_v := Vector3(v.x, 0.0, v.z)
+	if assist_duration > 0.0 and flat_v.length() > 0.6:
+		_switch_assist_timer = assist_duration
+		_switch_assist_vel = flat_v
+	else:
+		_switch_assist_timer = 0.0
+		_switch_assist_vel = Vector3.ZERO
 
 func set_mobile_4btn_mode(enabled: bool) -> void:
 	mobile_4btn_mode = enabled
@@ -1401,3 +1445,5 @@ func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0, 
 	_ball.call("request_kick", dir, horiz_speed, vertical_vel, is_lob, post_kick_cooldown, initial_ang_vel, kick_type)
 	if is_instance_valid(targeted_receiver):
 		pass_targeted.emit(self, targeted_receiver, kick_type)
+		if kick_type == &"pass" and (Input.is_action_pressed("trigger_run") or Input.is_action_pressed("spin_right")):
+			give_and_go_requested.emit(self, targeted_receiver)

@@ -37,7 +37,7 @@ func evaluate_with_ball(
 	var pass_opt: Dictionary = _eval_midfielder_pass(actor, side, ctx, opps)
 
 	var dribble_opt: Dictionary = UtilityBrain.eval_dribble(actor, side, ctx)
-	var drib_dir: Vector3 = dribble_opt.get("dribble_dir", Vector3(-float(side), 0.0, 0.0)) as Vector3
+	var drib_dir: Vector3 = dribble_opt.get("dribble_dir", Vector3(ctx.get_attack_dir_x(side), 0.0, 0.0)) as Vector3
 	var ahead_clear: float = _space_ahead_dist(ball_pos, drib_dir, opps)
 	if ahead_clear > OPEN_SPACE_DRIVE_DIST:
 		dribble_opt["score"] = float(dribble_opt["score"]) + 0.14
@@ -61,7 +61,7 @@ func _eval_midfielder_pass(
 	var best: Dictionary = UtilityBrain.eval_pass(actor, side, ctx)
 	var mates: Array[CharacterBody3D] = ctx.get_teammates(actor, false)
 	var ball_pos: Vector3 = ctx.ball_pos
-	var attack_dir_x: float = -float(side)
+	var attack_dir_x: float = ctx.get_attack_dir_x(side)
 	var switch_min_z: float = maxf(6.0, ctx.pitch_half_extents.y * 0.45)
 	var best_score: float = -1.0
 	var best_intent: StringName = &"MID_THROUGH_PASS"
@@ -77,7 +77,7 @@ func _eval_midfielder_pass(
 		var mate_name: StringName = mate_slot.get("slot_name", &"") as StringName
 		var prog_x: float = (target_pos.x - ball_pos.x) * attack_dir_x
 		var z_shift: float = absf(target_pos.z - ball_pos.z)
-		var is_wide_switch: bool = (mate_name == &"LM" or mate_name == &"RM") and z_shift >= switch_min_z
+		var is_wide_switch: bool = (mate_name == &"LM" or mate_name == &"RM" or mate_name == &"LAM" or mate_name == &"RAM" or mate_name == &"LWB" or mate_name == &"RWB") and z_shift >= switch_min_z
 		var is_progressive_fwd: bool = mate_line == &"FWD" and prog_x > 1.5
 
 		var intent: StringName = &"MID_THROUGH_PASS"
@@ -122,8 +122,11 @@ func evaluate_off_ball(
 	slot_info: Dictionary
 ) -> Dictionary:
 	var side: int = ctx.get_team_side(actor)
+	var attack_dir_x: float = ctx.get_attack_dir_x(side)
 	var slot_name: StringName = get_slot_name(slot_info)
-	var is_wide: bool = slot_name == &"LM" or slot_name == &"RM"
+	var is_wide: bool = slot_name == &"LM" or slot_name == &"RM" or slot_name == &"LAM" or slot_name == &"RAM" or slot_name == &"LWB" or slot_name == &"RWB"
+	var is_cam: bool = slot_name == &"CAM"
+	var is_dm: bool = slot_name == &"CDM" or slot_name == &"LDM" or slot_name == &"RDM"
 	var team_has_ball: bool = int(ctx.possession) == side
 	var base_anchor: Vector3 = coord.get_anchor(actor) if is_instance_valid(coord) else actor.global_position
 	var opps: Array[CharacterBody3D] = ctx.get_opponents(actor, false)
@@ -136,11 +139,15 @@ func evaluate_off_ball(
 	if team_has_ball:
 		if is_wide:
 			var half_z: float = ctx.pitch_half_extents.y
-			var z_sign: float = -1.0 if slot_name == &"LM" else 1.0
-			var world_z_sign: float = z_sign * (-float(side))
+			var z_sign: float = -1.0 if (slot_name == &"LM" or slot_name == &"LAM" or slot_name == &"LWB") else 1.0
+			var world_z_sign: float = z_sign * attack_dir_x
 			var touchline_z: float = world_z_sign * clampf(half_z * 0.84, 4.0, half_z - 1.5)
 			target_pos = Vector3(base_anchor.x, 0.0, touchline_z)
 			intent_label = &"MID_WIDTH_STRETCH"
+		elif is_cam:
+			var pocket_base := Vector3(base_anchor.x + attack_dir_x * 2.5, 0.0, base_anchor.z)
+			target_pos = _pick_open_triangle_point(pocket_base, carrier_pos, opps, ctx)
+			intent_label = &"MID_OPEN_TRIANGLE"
 		else:
 			target_pos = _pick_open_triangle_point(base_anchor, carrier_pos, opps, ctx)
 			intent_label = &"MID_OPEN_TRIANGLE"
@@ -158,12 +165,12 @@ func evaluate_off_ball(
 				best_d = d
 				shadow_opp = opp
 		if is_instance_valid(shadow_opp):
-			var lane_pt: Vector3 = carrier_pos.lerp(shadow_opp.global_position, 0.55)
-			target_pos = base_anchor.lerp(lane_pt, 0.65)
+			var lane_pt: Vector3 = carrier_pos.lerp(shadow_opp.global_position, 0.65 if is_dm else 0.55)
+			target_pos = base_anchor.lerp(lane_pt, 0.72 if is_dm else 0.65)
 		else:
 			target_pos = base_anchor
 		intent_label = &"MID_SHADOW_LANE"
-		press_aggression = 1.0
+		press_aggression = 1.05 if is_dm else 1.0
 
 	target_pos = clamp_pitch(target_pos, ctx, 1.2)
 	var dist: float = flat_dist(actor.global_position, target_pos)

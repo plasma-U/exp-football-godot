@@ -162,6 +162,19 @@ var _last_yaw_step_sign: float = 0.0
 var _yaw_flip_hold_timer: float = 0.0
 var _skill_cooldown_timer: float = 0.0
 var _skill_alt_idx: int = 0
+var difficulty_level: int = 1
+
+
+func _get_attack_dir_x() -> float:
+	if is_instance_valid(_match_context):
+		return _match_context.get_attack_dir_x(team_side)
+	return -float(team_side)
+
+
+func _get_defend_dir_x() -> float:
+	if is_instance_valid(_match_context):
+		return _match_context.get_defend_dir_x(team_side)
+	return float(team_side)
 
 
 func _ready() -> void:
@@ -898,13 +911,13 @@ func _maybe_emit_dribble_skill(nearest_opp: CharacterBody3D, ai_ball_dist: float
 
 
 func _compute_ball_carry_dir(ball_pos: Vector3, to_ball_dir: Vector3, ai_ball_dist: float, dribble_dir: Vector3) -> Vector3:
-	var d_dir: Vector3 = dribble_dir.normalized() if dribble_dir.length_squared() > 0.0001 else Vector3(-float(team_side), 0.0, 0.0)
+	var attack_dir_x: float = _get_attack_dir_x()
+	var d_dir: Vector3 = dribble_dir.normalized() if dribble_dir.length_squared() > 0.0001 else Vector3(attack_dir_x, 0.0, 0.0)
 	if ai_ball_dist > 0.75:
 		var approach_pt := Vector3(ball_pos.x - d_dir.x * 0.35, 0.0, ball_pos.z - d_dir.z * 0.35)
 		var to_approach := Vector3(approach_pt.x - global_position.x, 0.0, approach_pt.z - global_position.z)
 		if to_approach.length_squared() > 0.0025:
 			return to_approach.normalized()
-	var attack_dir_x: float = -float(team_side)
 	if (global_position.x - ball_pos.x) * attack_dir_x > 0.35:
 		if _wrap_commit_timer <= 0.0:
 			_wrap_side = 1.0 if global_position.z >= ball_pos.z else -1.0
@@ -921,7 +934,7 @@ func _compute_chase_loose(ball_pos: Vector3, to_ball_dir: Vector3, ai_ball_dist:
 	_ai_state = AIState.CHASE_LOOSE
 	var target_pt: Vector3 = _clamp_point_to_pitch(intercept_pt)
 	if ai_ball_dist <= 2.2:
-		var attack_dir := Vector3(-float(team_side), 0.0, 0.0)
+		var attack_dir := Vector3(_get_attack_dir_x(), 0.0, 0.0)
 		var behind_ball := Vector3(ball_pos.x - attack_dir.x * 0.38, 0.0, ball_pos.z)
 		var to_behind := Vector3(behind_ball.x - global_position.x, 0.0, behind_ball.z - global_position.z)
 		var aligned_with_goal: bool = (global_position.x - ball_pos.x) * attack_dir.x <= 0.15
@@ -946,7 +959,7 @@ func _compute_press_or_jockey(
 	delta: float,
 	force_press: bool = false
 ) -> Dictionary:
-	var defend_dir_x: float = float(team_side)
+	var defend_dir_x: float = _get_defend_dir_x()
 	var goal_vec := Vector3(defend_goal_x - ball_pos.x, 0.0, -ball_pos.z)
 	var to_goal_dir: Vector3 = goal_vec.normalized() if goal_vec.length_squared() > 0.0001 else Vector3(defend_dir_x, 0.0, 0.0)
 	var in_danger: bool = (ball_pos.x - press_trigger_x) * defend_dir_x > 0.0
@@ -954,6 +967,15 @@ func _compute_press_or_jockey(
 	var jockey_pt: Vector3 = _clamp_point_to_pitch(ball_pos + to_goal_dir * standoff)
 	var to_jockey := Vector3(jockey_pt.x - global_position.x, 0.0, jockey_pt.z - global_position.z)
 	var jockey_dist: float = to_jockey.length()
+
+	if _wrong_foot_timer > 0.0:
+		_ai_state = AIState.DEFEND_JOCKEY
+		_tackle_reaction_timer = 0.0
+		return {
+			"dir": to_jockey.normalized() if jockey_dist > 0.32 else Vector3.ZERO,
+			"band": &"close_control",
+			"tackled": false,
+		}
 
 	if (global_position.x - ball_pos.x) * defend_dir_x < -0.15:
 		_is_beaten_recovering = true
@@ -1293,7 +1315,8 @@ func _apply_locomotion(desired_dir: Vector3, band: StringName, speed_scale: floa
 
 	active_speed *= speed_scale
 	if _wrong_foot_timer > 0.0:
-		active_speed *= 0.42
+		active_speed *= 0.72
+		active_turn_high *= 0.52
 
 	var horiz_vel := Vector3(velocity.x, 0.0, velocity.z)
 	var speed: float = horiz_vel.length()
@@ -1385,7 +1408,8 @@ func _clamp_to_pitch() -> void:
 ## Adjusts AI difficulty preset without altering default PRO baseline values.
 ## level: 0 = AMATEUR, 1 = PRO, 2 = WORLD_CLASS
 func apply_difficulty(level: int) -> void:
-	match clampi(level, 0, 2):
+	difficulty_level = clampi(level, 0, 2)
+	match difficulty_level:
 		0: # AMATEUR
 			jog_speed = 4.6
 			sprint_speed = 7.1

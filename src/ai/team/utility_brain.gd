@@ -80,7 +80,7 @@ static func _nearest_opp_dist(pos: Vector3, opps: Array[CharacterBody3D]) -> flo
 static func _eval_shoot(actor: CharacterBody3D, side: int, ctx: MatchContext) -> Dictionary:
 	var ball_pos: Vector3 = ctx.ball_pos
 	var att_goal_x: float = ctx.get_attack_goal_x(side)
-	var attack_dir_x: float = -float(side)
+	var attack_dir_x: float = ctx.get_attack_dir_x(side)
 	var opp_gk: CharacterBody3D = ctx.get_team_gk(-side)
 	var opps: Array[CharacterBody3D] = ctx.get_opponents(actor, false)
 
@@ -162,7 +162,8 @@ static func score_pass_to_mate(
 	ctx: MatchContext,
 	opps: Array[CharacterBody3D]
 ) -> Dictionary:
-	var attack_dir_x: float = -float(side)
+	var attack_dir_x: float = ctx.get_attack_dir_x(side)
+	var att_goal_x: float = ctx.get_attack_goal_x(side)
 	var empty := {
 		"action": &"PASS",
 		"score": 0.0,
@@ -176,12 +177,22 @@ static func score_pass_to_mate(
 	if not is_instance_valid(mate):
 		return empty
 	var max_pass_dist: float = maxf(22.0, ctx.pitch_half_extents.x * 0.65)
-	var lead_pos: Vector3 = mate.global_position + Vector3(mate.velocity.x, 0.0, mate.velocity.z) * 0.28
+	var raw_dist: float = _flat_dist(ball_pos, mate.global_position)
+	var est_speed: float = clampf(10.0 + raw_dist * 0.45, 10.0, 20.0)
+	var t_lead: float = clampf(raw_dist / est_speed, 0.16, 0.72)
+	var lead_pos: Vector3 = mate.global_position + Vector3(mate.velocity.x, 0.0, mate.velocity.z) * t_lead
 	lead_pos.x = clampf(lead_pos.x, -ctx.pitch_half_extents.x + 1.0, ctx.pitch_half_extents.x - 1.0)
 	lead_pos.z = clampf(lead_pos.z, -ctx.pitch_half_extents.y + 1.0, ctx.pitch_half_extents.y - 1.0)
 	var dist: float = _flat_dist(ball_pos, lead_pos)
 	if dist < 4.5 or dist > max_pass_dist:
 		return empty
+
+	var is_cross: bool = (
+		absf(ball_pos.z) > 15.0
+		and _flat_dist(ball_pos, Vector3(att_goal_x, 0.0, 0.0)) < 26.5
+		and absf(mate.global_position.x - att_goal_x) < 17.0
+		and absf(mate.global_position.z) < 11.0
+	)
 
 	var min_lane_d: float = 6.0
 	for opp: CharacterBody3D in opps:
@@ -189,15 +200,18 @@ static func score_pass_to_mate(
 			continue
 		var d_seg: float = _point_to_segment_dist(opp.global_position, ball_pos, lead_pos)
 		min_lane_d = minf(min_lane_d, d_seg)
-	if min_lane_d < 1.35:
+	if not is_cross and min_lane_d < 1.35:
 		return empty
 
-	var lane_score: float = clampf((min_lane_d - 1.35) / 3.2, 0.0, 1.0)
+	var lane_score: float = 0.75 if is_cross else clampf((min_lane_d - 1.35) / 3.2, 0.0, 1.0)
 	var prog_x: float = (lead_pos.x - ball_pos.x) * attack_dir_x
 	var prog_score: float = clampf(prog_x / 12.0, -0.20, 1.0)
 	var receiver_open: float = clampf(_nearest_opp_dist(lead_pos, opps) / 5.2, 0.0, 1.0)
 	var dist_score: float = clampf(1.0 - absf(dist - 11.5) / 16.0, 0.25, 1.0)
-	var score: float = clampf(0.22 + lane_score * 0.32 + prog_score * 0.30 + receiver_open * 0.20 + dist_score * 0.10, 0.0, 0.94)
+	var cross_bonus: float = 0.14 if is_cross else 0.0
+	var score: float = clampf(0.22 + lane_score * 0.32 + prog_score * 0.30 + receiver_open * 0.20 + dist_score * 0.10 + cross_bonus, 0.0, 0.94)
+	if ctx.is_actor_offside(mate, side):
+		score *= 0.10
 	var dir_v := Vector3(lead_pos.x - ball_pos.x, 0.0, lead_pos.z - ball_pos.z)
 	var pass_dir: Vector3 = dir_v.normalized() if dir_v.length_squared() > 0.0001 else Vector3(attack_dir_x, 0.0, 0.0)
 	var v_arrive: float = clampf(3.2 + dist * 0.08, 3.2, 5.4)
@@ -207,7 +221,7 @@ static func score_pass_to_mate(
 		"score": score,
 		"target_pos": lead_pos,
 		"target_actor": mate,
-		"is_lob": false,
+		"is_lob": is_cross,
 		"pass_speed": kin_speed,
 		"dribble_dir": pass_dir,
 		"use_sprint": false,
@@ -216,7 +230,7 @@ static func score_pass_to_mate(
 
 static func _eval_pass(actor: CharacterBody3D, side: int, ctx: MatchContext) -> Dictionary:
 	var mates: Array[CharacterBody3D] = ctx.get_teammates(actor, false)
-	var attack_dir_x: float = -float(side)
+	var attack_dir_x: float = ctx.get_attack_dir_x(side)
 	var empty := {
 		"action": &"PASS",
 		"score": 0.0,
@@ -243,8 +257,9 @@ static func _eval_pass(actor: CharacterBody3D, side: int, ctx: MatchContext) -> 
 static func _eval_dribble(actor: CharacterBody3D, side: int, ctx: MatchContext) -> Dictionary:
 	var ball_pos: Vector3 = ctx.ball_pos
 	var att_goal_x: float = ctx.get_attack_goal_x(side)
+	var attack_dir_x: float = ctx.get_attack_dir_x(side)
 	var to_goal := Vector3(att_goal_x - ball_pos.x, 0.0, -ball_pos.z * 0.45)
-	var base_dir: Vector3 = to_goal.normalized() if to_goal.length_squared() > 0.0001 else Vector3(-float(side), 0.0, 0.0)
+	var base_dir: Vector3 = to_goal.normalized() if to_goal.length_squared() > 0.0001 else Vector3(attack_dir_x, 0.0, 0.0)
 	var opps: Array[CharacterBody3D] = ctx.get_opponents(actor, false)
 
 	var best_score: float = -INF
@@ -281,7 +296,7 @@ static func _eval_dribble(actor: CharacterBody3D, side: int, ctx: MatchContext) 
 		if absf(probe_pt.z) > ctx.pitch_half_extents.y - 1.5:
 			boundary_penalty += 0.35
 
-		var forward_score: float = clampf((ray_dir.x * (-float(side)) + 1.0) * 0.5, 0.0, 1.0)
+		var forward_score: float = clampf((ray_dir.x * attack_dir_x + 1.0) * 0.5, 0.0, 1.0)
 		var space_score: float = clampf(minf(ahead_opp_dist, 7.0) / 7.0, 0.0, 1.0)
 		var ray_score: float = 0.22 + forward_score * 0.22 + space_score * 0.32 - opp_penalty - boundary_penalty
 		if ray_score > best_score:
@@ -310,7 +325,7 @@ static func _eval_clear(actor: CharacterBody3D, side: int, ctx: MatchContext) ->
 	var in_own_third: bool = dist_from_own_goal <= pitch_len * 0.33
 	var opps: Array[CharacterBody3D] = ctx.get_opponents(actor, false)
 	var nearest_opp: float = _nearest_opp_dist(ball_pos, opps)
-	var clear_dir := Vector3(-float(side), 0.0, signf(ball_pos.z) * 0.35).normalized()
+	var clear_dir := Vector3(ctx.get_attack_dir_x(side), 0.0, signf(ball_pos.z) * 0.35).normalized()
 
 	var score: float = 0.0
 	if in_own_third and nearest_opp < 2.2:

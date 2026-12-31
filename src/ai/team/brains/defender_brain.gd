@@ -77,7 +77,7 @@ func _eval_defender_pass(
 		var mate_slot: Dictionary = infer_teammate_slot(mate, side, ctx)
 		var mate_line: StringName = mate_slot.get("line", &"") as StringName
 		var mate_name: StringName = mate_slot.get("slot_name", &"") as StringName
-		if mate_line == &"MID" or mate_name == &"LB" or mate_name == &"RB":
+		if mate_line == &"MID" or mate_name == &"LB" or mate_name == &"RB" or mate_name == &"LWB" or mate_name == &"RWB":
 			score += 0.10
 		cand["score"] = score
 		if score > best_score:
@@ -97,11 +97,11 @@ func evaluate_off_ball(
 ) -> Dictionary:
 	var side: int = ctx.get_team_side(actor)
 	var own_goal := Vector3(ctx.get_defend_goal_x(side), 0.0, 0.0)
-	var defend_dir_x: float = float(side)
-	var attack_dir_x: float = -float(side)
+	var defend_dir_x: float = ctx.get_defend_dir_x(side)
+	var attack_dir_x: float = ctx.get_attack_dir_x(side)
 	var slot_name: StringName = get_slot_name(slot_info)
 	var is_cb: bool = slot_name == &"LCB" or slot_name == &"RCB" or slot_name == &"CB"
-	var is_fb: bool = slot_name == &"LB" or slot_name == &"RB"
+	var is_fb: bool = slot_name == &"LB" or slot_name == &"RB" or slot_name == &"LWB" or slot_name == &"RWB"
 	var team_has_ball: bool = int(ctx.possession) == side
 	var base_anchor: Vector3 = coord.get_anchor(actor) if is_instance_valid(coord) else actor.global_position
 	var pitch_len: float = maxf(1.0, ctx.pitch_half_extents.x * 2.0)
@@ -114,10 +114,10 @@ func evaluate_off_ball(
 
 	if team_has_ball:
 		if is_fb:
-			# Fullbacks overlap wide channels in possession.
-			var z_sign: float = -1.0 if slot_name == &"LB" else 1.0
-			var world_z_sign: float = z_sign * (-float(side))
-			var overlap_x: float = base_anchor.x + attack_dir_x * minf(9.0, half_x * 0.22)
+			# Fullbacks / wingbacks overlap wide channels in possession.
+			var z_sign: float = -1.0 if (slot_name == &"LB" or slot_name == &"LWB") else 1.0
+			var world_z_sign: float = z_sign * attack_dir_x
+			var overlap_x: float = base_anchor.x + attack_dir_x * minf(10.5 if (slot_name == &"LWB" or slot_name == &"RWB") else 9.0, half_x * 0.24)
 			var wide_z: float = world_z_sign * clampf(half_z * 0.80, 4.0, half_z - 1.5)
 			target_pos = Vector3(overlap_x, 0.0, wide_z)
 			intent_label = &"DEF_FB_OVERLAP"

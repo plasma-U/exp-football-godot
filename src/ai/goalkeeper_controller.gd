@@ -195,9 +195,11 @@ func _get_best_distribution_teammate() -> CharacterBody3D:
 						var od: float = Vector2(mate_pos.x - opp.global_position.x, mate_pos.z - opp.global_position.z).length()
 						min_opp_dist = minf(min_opp_dist, od)
 				var lane_bonus: float = 0.0 if _is_attacker_blocking_lane(global_position, mate_pos) else 4.0
+				var pressure_penalty: float = -5.5 if min_opp_dist < 3.5 else 0.0
+				var counter_bonus: float = 2.5 if (min_opp_dist > 5.0 and dist_to_mate > 16.0) else 0.0
 				var forward_prog: float = -side_f * mate_pos.x * 0.25
 				var dist_score: float = -absf(dist_to_mate - 13.0) * 0.15
-				var score: float = min_opp_dist * 0.8 + lane_bonus + forward_prog + dist_score
+				var score: float = min_opp_dist * 0.8 + lane_bonus + pressure_penalty + counter_bonus + forward_prog + dist_score
 				if score > best_score:
 					best_score = score
 					best_mate = mate

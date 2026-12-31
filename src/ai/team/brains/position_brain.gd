@@ -156,7 +156,7 @@ static func infer_teammate_slot(mate: CharacterBody3D, side: int, ctx: MatchCont
 	var pitch_len: float = maxf(1.0, ctx.pitch_half_extents.x * 2.0)
 	var norm_x: float = clampf(absf(mate.global_position.x - own_goal_x) / pitch_len, 0.0, 1.0)
 	var norm_abs_z: float = absf(mate.global_position.z) / maxf(1.0, ctx.pitch_half_extents.y)
-	var z_sign: float = mate.global_position.z * (-float(side))
+	var z_sign: float = mate.global_position.z * ctx.get_attack_dir_x(side)
 	if norm_x >= 0.62:
 		return {"slot_name": &"ST", "line": &"FWD"}
 	if norm_x >= 0.34:

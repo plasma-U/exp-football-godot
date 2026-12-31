@@ -155,6 +155,9 @@ var _auto_switch_on_pass: bool = true
 var _human_passed_timer: float = 0.0
 var _pending_receiver_switch_slot: int = -1
 var _pending_receiver_switch_timer: float = 0.0
+var _pending_give_and_go_slot: int = -1
+var _right_stick_switch_cd: float = 0.0
+var _auto_defend_switch_cd: float = 0.0
 var _carrier_switch_cooldown: float = 0.0
 var _overhead_cursor: MeshInstance3D = null
 var _pass_target_ring: MeshInstance3D = null
@@ -501,6 +504,39 @@ func _physics_process(delta: float) -> void:
 		_human_passed_timer = maxf(0.0, _human_passed_timer - delta)
 	if _carrier_switch_cooldown > 0.0:
 		_carrier_switch_cooldown = maxf(0.0, _carrier_switch_cooldown - delta)
+	if _right_stick_switch_cd > 0.0:
+		_right_stick_switch_cd = maxf(0.0, _right_stick_switch_cd - delta)
+	if _auto_defend_switch_cd > 0.0:
+		_auto_defend_switch_cd = maxf(0.0, _auto_defend_switch_cd - delta)
+
+	# Gamepad Right-Stick flick directional player switch.
+	if _state == MatchState.PLAYING and not is_spectator_mode() and _right_stick_switch_cd <= 0.0:
+		var rs := Vector2(Input.get_joy_axis(0, JOY_AXIS_RIGHT_X), Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y))
+		if rs.length() >= 0.65:
+			_right_stick_switch_cd = 0.24
+			switch_directional(Vector3(rs.x, 0.0, rs.y).normalized())
+
+	# Optional aerial / very-far automatic defensive switch (keeps manual control during close defending).
+	if (
+		_state == MatchState.PLAYING
+		and not is_spectator_mode()
+		and _auto_defend_switch_cd <= 0.0
+		and _match_context != null
+		and _match_context.possession == MatchContext.TeamPossession.AWAY
+		and is_instance_valid(_player)
+		and is_instance_valid(_ball)
+	):
+		var hp_dist: float = Vector2(_player.global_position.x - _ball.global_position.x, _player.global_position.z - _ball.global_position.z).length()
+		var best_def_slot: int = _find_best_switch_slot(_human_slot_index)
+		var best_def_dist: float = INF
+		if best_def_slot >= 0 and best_def_slot < _home_ai_pool.size() and is_instance_valid(_home_ai_pool[best_def_slot]):
+			var bd_pos: Vector3 = _home_ai_pool[best_def_slot].global_position
+			best_def_dist = Vector2(bd_pos.x - _ball.global_position.x, bd_pos.z - _ball.global_position.z).length()
+		var is_aerial_far: bool = _ball.global_position.y > 2.2 and best_def_dist + 2.5 < hp_dist
+		var is_very_far: bool = hp_dist > 16.0 and best_def_dist < 6.0
+		if (is_aerial_far or is_very_far) and best_def_slot >= 0:
+			_auto_defend_switch_cd = 1.2
+			_activate_human_on_slot(best_def_slot)
 
 	# Instant receiver auto-switch shortly after human releases a targeted pass.
 	if _pending_receiver_switch_slot >= 0:
@@ -529,11 +565,11 @@ func _physics_process(delta: float) -> void:
 			_carrier_switch_cooldown = 0.35
 			_activate_human_on_slot(c_slot)
 
-	# Second-man press (Q / RB held off-ball while defending) & manual trigger run (E / L3 while attacking).
+	# Second-man press (Q / RB held off-ball while defending) & manual trigger run (E / L3) / Come Short (Ctrl+E).
 	if _home_coordinator != null:
 		var press_held: bool = Input.is_action_pressed("spin_left") or Input.is_action_pressed("second_man_press")
 		if _state == MatchState.PLAYING and not is_spectator_mode() and _match_context != null and _match_context.possession == MatchContext.TeamPossession.AWAY and press_held:
-			var press_slot: int = _find_closest_home_slot_to_ball(_human_slot_index)
+			var press_slot: int = _find_best_presser_slot(_human_slot_index)
 			_home_coordinator.forced_presser = _home_ai_pool[press_slot] if (press_slot >= 0 and press_slot < _home_ai_pool.size()) else null
 		else:
 			_home_coordinator.forced_presser = null
@@ -547,7 +583,7 @@ func _physics_process(delta: float) -> void:
 					var best_run: OpponentController = null
 					var best_run_dot: float = 0.35
 					for i: int in range(_home_ai_pool.size()):
-						if i == _human_slot_index:
+						if i == _human_slot_index or bool(_sent_off_home_slots.get(i, false)):
 							continue
 						var m: OpponentController = _home_ai_pool[i]
 						if not is_instance_valid(m):
@@ -559,7 +595,10 @@ func _physics_process(delta: float) -> void:
 								best_run_dot = dot_m
 								best_run = m
 					if best_run != null:
-						_home_coordinator.trigger_run(best_run, 2.8)
+						if Input.is_action_pressed("close_control"):
+							_home_coordinator.trigger_come_short(best_run, 2.6)
+						else:
+							_home_coordinator.trigger_run(best_run, 2.8)
 
 	_update_tactical_indicators()
 	_update_player_nearest_opponent()
@@ -1628,6 +1667,8 @@ func _connect_signals() -> void:
 		_player.connect(&"foul_committed", Callable(self, "_on_foul_committed"))
 	if _player != null and _player.has_signal(&"pass_targeted"):
 		_player.connect(&"pass_targeted", Callable(self, "_on_human_pass_targeted"))
+	if _player != null and _player.has_signal(&"give_and_go_requested"):
+		_player.connect(&"give_and_go_requested", Callable(self, "_on_give_and_go_requested"))
 	if _home_gk != null and _home_gk.has_signal(&"gk_dive_started"):
 		_home_gk.connect(&"gk_dive_started", Callable(self, "_on_gk_dive_started").bind("HomeGK"))
 	if _away_gk != null and _away_gk.has_signal(&"gk_dive_started"):
@@ -1723,6 +1764,11 @@ func _on_human_pass_targeted(_passer: Node3D, receiver: Node3D, _kick_type: Stri
 			_pending_receiver_switch_slot = slot_idx
 			_pending_receiver_switch_timer = 0.09
 			_human_passed_timer = 0.0
+
+
+func _on_give_and_go_requested(_passer: Node3D, _receiver: Node3D) -> void:
+	if _human_slot_index >= 0:
+		_pending_give_and_go_slot = _human_slot_index
 
 
 func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_dir: Vector3, kick_type: StringName, _spin_vec: Vector3) -> void:
@@ -2415,19 +2461,32 @@ func _activate_human_on_slot(slot_idx: int) -> bool:
 	var target_pos: Vector3 = target_ai.global_position
 	var target_vel: Vector3 = target_ai.velocity
 	var target_yaw: float = target_ai.rotation.y
+	var target_stamina: float = target_ai.get_stamina()
 	var old_slot: int = _human_slot_index
+	var player_handoff: Dictionary = _player.call("export_handoff_state") as Dictionary if _player.has_method("export_handoff_state") else {"stamina": 1.0}
 
+	var restored_for_give_and_go: OpponentController = null
 	if old_slot >= 0 and old_slot < _home_ai_pool.size():
 		var restore_ai: OpponentController = _home_ai_pool[old_slot]
 		if is_instance_valid(restore_ai):
+			restore_ai.set("_stamina", clampf(float(player_handoff.get("stamina", 1.0)), 0.0, 1.0))
 			_unpark_actor(restore_ai, _player.global_position, _player.velocity, _player.rotation.y)
 			_match_context.set_slot_actor(MatchContext.TeamSide.HOME, old_slot, restore_ai)
 			if _match_context.carrier == _player:
 				_match_context.carrier = restore_ai
+			if _pending_give_and_go_slot == old_slot:
+				restored_for_give_and_go = restore_ai
 
 	_park_actor(target_ai)
 	_unpark_actor(_player, target_pos, target_vel, target_yaw)
+	if _player.has_method("apply_handoff_state"):
+		_player.call("apply_handoff_state", {"stamina": target_stamina, "velocity": target_vel, "yaw": target_yaw}, 0.24)
 	_human_slot_index = slot_idx
+	_auto_defend_switch_cd = maxf(_auto_defend_switch_cd, 1.2)
+	_carrier_switch_cooldown = maxf(_carrier_switch_cooldown, 0.35)
+	if restored_for_give_and_go != null and _home_coordinator != null:
+		_home_coordinator.trigger_run(restored_for_give_and_go, 2.8)
+		_pending_give_and_go_slot = -1
 	if _player != null and slot_idx >= 0 and slot_idx < _home_identities.size():
 		var pvis: Node = _player.get_node_or_null("PlayerVisual")
 		if pvis != null and pvis.has_method("apply_player_identity"):
@@ -2514,25 +2573,60 @@ func switch_to_slot(slot_idx: int) -> bool:
 	return ok
 
 
-func _find_closest_home_slot_to_ball(exclude_slot: int) -> int:
+func _find_best_switch_slot(exclude_slot: int) -> int:
 	if _ball == null or _home_ai_pool.is_empty():
 		return -1
 	var ball_pos: Vector3 = _ball.global_position
+	var ball_vel: Vector3 = _ball.linear_velocity
+	var pred_ball := Vector3(ball_pos.x + ball_vel.x * 0.35, 0.0, ball_pos.z + ball_vel.z * 0.35)
+	var is_defending: bool = _match_context != null and _match_context.possession == MatchContext.TeamPossession.AWAY
+	var def_gx: float = _match_context.get_defend_goal_x(MatchContext.TeamSide.HOME) if _match_context != null else -GOAL_LINE_X
 	var best_slot: int = -1
-	var best_dist_sq: float = INF
+	var best_score: float = INF
 	for i: int in range(_home_ai_pool.size()):
 		if i == exclude_slot or bool(_sent_off_home_slots.get(i, false)):
 			continue
 		var actor: CharacterBody3D = _player if (i == _human_slot_index and _player != null) else _home_ai_pool[i]
 		if not is_instance_valid(actor):
 			continue
-		var dx: float = actor.global_position.x - ball_pos.x
-		var dz: float = actor.global_position.z - ball_pos.z
-		var d_sq: float = dx * dx + dz * dz
-		if d_sq < best_dist_sq:
-			best_dist_sq = d_sq
+		var dx: float = actor.global_position.x - pred_ball.x
+		var dz: float = actor.global_position.z - pred_ball.z
+		var dist: float = sqrt(dx * dx + dz * dz)
+		var eta: float = _match_context.get_intercept_eta(actor) if _match_context != null else (dist / 8.0)
+		var score: float = dist + eta * 4.2
+		if is_defending:
+			var is_goal_side: bool = absf(actor.global_position.x - def_gx) <= absf(pred_ball.x - def_gx) + 1.2
+			if is_goal_side:
+				score -= 3.5
+		if score < best_score:
+			best_score = score
 			best_slot = i
 	return best_slot
+
+
+func _find_best_presser_slot(exclude_slot: int) -> int:
+	if _ball == null or _home_ai_pool.is_empty():
+		return -1
+	var ball_pos: Vector3 = _ball.global_position
+	var best_slot: int = -1
+	var best_score: float = INF
+	for i: int in range(_home_ai_pool.size()):
+		if i == exclude_slot or bool(_sent_off_home_slots.get(i, false)):
+			continue
+		var actor: OpponentController = _home_ai_pool[i]
+		if not is_instance_valid(actor):
+			continue
+		var d: float = Vector2(actor.global_position.x - ball_pos.x, actor.global_position.z - ball_pos.z).length()
+		var tired_pen: float = 12.0 if actor.get_stamina() < 0.18 else 0.0
+		var score: float = d + tired_pen
+		if score < best_score:
+			best_score = score
+			best_slot = i
+	return best_slot
+
+
+func _find_closest_home_slot_to_ball(exclude_slot: int) -> int:
+	return _find_best_switch_slot(exclude_slot)
 
 
 func switch_to_nearest_teammate() -> bool:
@@ -2540,10 +2634,10 @@ func switch_to_nearest_teammate() -> bool:
 		return false
 
 	var was_spectator: bool = is_spectator_mode()
-	var best_slot: int = _find_closest_home_slot_to_ball(-1)
+	var best_slot: int = _find_best_switch_slot(-1)
 	if not was_spectator and best_slot == _human_slot_index:
-		# If human is already closest to the ball, pick 2nd closest so Tab always visibly switches.
-		best_slot = _find_closest_home_slot_to_ball(_human_slot_index)
+		# If human is already best choice, pick next best so Tab always visibly switches.
+		best_slot = _find_best_switch_slot(_human_slot_index)
 	if best_slot < 0:
 		return false
 
@@ -2555,14 +2649,23 @@ func switch_to_nearest_teammate() -> bool:
 	return ok
 
 
-func switch_directional() -> bool:
+func switch_directional(forced_dir: Vector3 = Vector3.ZERO) -> bool:
 	if _home_ai_pool.size() < 10:
 		return false
 	if is_spectator_mode() or _player == null:
-		return switch_to_slot(0)
+		for s: int in range(_home_ai_pool.size()):
+			if not bool(_sent_off_home_slots.get(s, false)):
+				return switch_to_slot(s)
+		return false
 
-	var aim_dir := Vector3.ZERO
-	if is_instance_valid(_aim_reticle):
+	var aim_dir := Vector3(forced_dir.x, 0.0, forced_dir.z)
+	if aim_dir.length_squared() > 0.01:
+		aim_dir = aim_dir.normalized()
+	elif _mobile_controls_enabled and _player.has_method("get_combined_move_input"):
+		var mv: Vector2 = _player.call("get_combined_move_input") as Vector2
+		if mv.length_squared() > 0.04:
+			aim_dir = Vector3(mv.x, 0.0, mv.y).normalized()
+	if aim_dir.length_squared() <= 0.01 and is_instance_valid(_aim_reticle):
 		var to_reticle := Vector3(
 			_aim_reticle.global_position.x - _player.global_position.x,
 			0.0,
@@ -2575,7 +2678,7 @@ func switch_directional() -> bool:
 	if aim_dir.length_squared() > 0.001:
 		var best_score: float = -INF
 		for i: int in range(_home_ai_pool.size()):
-			if i == _human_slot_index:
+			if i == _human_slot_index or bool(_sent_off_home_slots.get(i, false)):
 				continue
 			var mate: OpponentController = _home_ai_pool[i]
 			if not is_instance_valid(mate):
@@ -2596,8 +2699,14 @@ func switch_directional() -> bool:
 					best_slot = i
 
 	if best_slot < 0:
-		best_slot = (_human_slot_index + 1) % _home_ai_pool.size()
+		for step: int in range(1, _home_ai_pool.size()):
+			var cand: int = (_human_slot_index + step) % _home_ai_pool.size()
+			if not bool(_sent_off_home_slots.get(cand, false)):
+				best_slot = cand
+				break
 
+	if best_slot < 0:
+		return false
 	return _activate_human_on_slot(best_slot)
 
 

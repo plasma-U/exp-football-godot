@@ -217,6 +217,47 @@ func get_defend_goal_x(side: int) -> float:
 	return float(side * attack_flip) * pitch_half_extents.x
 
 
+func get_attack_dir_x(side: int) -> float:
+	return -float(side * attack_flip)
+
+
+func get_defend_dir_x(side: int) -> float:
+	return float(side * attack_flip)
+
+
+func get_offside_line_x(attacking_side: int) -> float:
+	var opps: Array[CharacterBody3D] = get_team_players(-attacking_side, true)
+	if opps.size() < 2:
+		return get_attack_goal_x(attacking_side)
+	var att_dir: float = get_attack_dir_x(attacking_side)
+	var projs: Array[float] = []
+	for opp: CharacterBody3D in opps:
+		if is_instance_valid(opp):
+			projs.append(opp.global_position.x * att_dir)
+	if projs.size() < 2:
+		return get_attack_goal_x(attacking_side)
+	projs.sort()
+	var second_last_proj: float = projs[projs.size() - 2]
+	return second_last_proj * att_dir
+
+
+func is_actor_offside(actor: CharacterBody3D, attacking_side: int) -> bool:
+	if not is_instance_valid(actor):
+		return false
+	var opps: Array[CharacterBody3D] = get_team_players(-attacking_side, true)
+	if opps.size() < 2:
+		return false
+	var att_dir: float = get_attack_dir_x(attacking_side)
+	var actor_proj: float = actor.global_position.x * att_dir
+	if actor_proj <= 0.0:
+		return false
+	var ball_proj: float = ball_pos.x * att_dir
+	if actor_proj <= ball_proj + 0.25:
+		return false
+	var line_proj: float = get_offside_line_x(attacking_side) * att_dir
+	return actor_proj > line_proj + 0.25
+
+
 func update_context(delta: float = 0.0) -> void:
 	_prune_invalid_actors()
 	_intercept_etas.clear()

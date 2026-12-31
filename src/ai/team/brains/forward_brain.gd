@@ -91,7 +91,7 @@ func evaluate_off_ball(
 ) -> Dictionary:
 	var side: int = ctx.get_team_side(actor)
 	var slot_name: StringName = get_slot_name(slot_info)
-	var attack_dir_x: float = -float(side)
+	var attack_dir_x: float = ctx.get_attack_dir_x(side)
 	var att_goal_x: float = ctx.get_attack_goal_x(side)
 	var half_x: float = ctx.pitch_half_extents.x
 	var team_has_ball: bool = int(ctx.possession) == side
@@ -106,7 +106,13 @@ func evaluate_off_ball(
 
 	if team_has_ball:
 		var ball_z_sign: float = 1.0 if ctx.ball_pos.z >= 0.0 else -1.0
-		if slot_name == &"LST":
+		var waiting_for_pass: bool = ctx.is_pass_in_flight() and ctx.pass_receiver == actor
+		if ctx.is_actor_offside(actor, side) and not waiting_for_pass:
+			# Pull back onside immediately so AI does not camp offside.
+			target_pos = Vector3(opp_line_x - attack_dir_x * 1.1, 0.0, base_anchor.z)
+			intent_label = &"FWD_LINK_DROP"
+			face_target = ctx.ball_pos
+		elif slot_name == &"LST":
 			# Stagger partner 1: check short toward ball to link play.
 			var drop_x: float = opp_line_x - attack_dir_x * LINK_DROP_OFFSET
 			var link_z: float = lerpf(base_anchor.z, ctx.ball_pos.z, 0.25)
@@ -125,9 +131,9 @@ func evaluate_off_ball(
 			var run_x: float = opp_line_x + attack_dir_x * RUN_BEHIND_OFFSET
 			var diag_sign: float = -ball_z_sign
 			if slot_name == &"LW":
-				diag_sign = -float(side)
+				diag_sign = attack_dir_x
 			elif slot_name == &"RW":
-				diag_sign = float(side)
+				diag_sign = -attack_dir_x
 			target_pos = Vector3(run_x, 0.0, base_anchor.z + diag_sign * 2.5)
 			intent_label = &"FWD_RUN_BEHIND"
 			face_target = Vector3(att_goal_x, 0.0, 0.0)
