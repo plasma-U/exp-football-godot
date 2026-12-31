@@ -72,11 +72,11 @@ def build_jog() -> Dict[str, float]:
     for f in range(frame_start, frame_end + 1):
         scene.frame_set(f)
         phase = (f - frame_start) / float(frame_end - frame_start)
-        ang = phase * 2.0 * math.pi
-        # Contact beats at phase = 0.0 (L foot forward) and 0.5 (R foot forward).
+        ang_raw = phase * 2.0 * math.pi
+        # Asymmetric gait shaping: brisker push-off & slightly longer airborne swing recovery.
+        ang = ang_raw + 0.12 * math.sin(ang_raw)
         stride = math.cos(ang)
-        # Double-frequency vertical bounce: lowest at mid-stance (0.35*pi, 1.35*pi), highest at push-off/flight (0.85*pi, 1.85*pi).
-        bounce = -math.sin(2.0 * ang - 0.2 * math.pi)
+        bounce = -math.sin(2.0 * ang - 0.22 * math.pi)
         arm_phase = math.cos(ang - 0.08)
         hand_phase = math.cos(ang - 0.55)
 
@@ -121,11 +121,11 @@ def build_jog() -> Dict[str, float]:
             stance = max(0.0, math.sin(a))
             trail = max(0.0, -s)
 
-            hip_pitch = -6.0 - 30.0 * s - 8.0 * swing  # negative = forward (-Y)
-            knee_flex = 16.0 + 62.0 * swing + 14.0 * stance  # peak ~78 deg swing, ~30 deg stance, ~16 deg toe-off
+            hip_pitch = -6.0 - 32.0 * s - 9.0 * swing  # negative = forward (-Y)
+            knee_flex = 16.0 + 66.0 * swing + 15.0 * stance  # peak ~82 deg swing, ~31 deg stance
             foot_neutral = -(hips_rx + hip_pitch + knee_flex)
-            foot_pitch = foot_neutral * (1.0 - 0.60 * swing - 0.50 * trail) + (24.0 * trail - 12.0 * swing) * 0.55
-            toe_pitch = -18.0 * trail
+            foot_pitch = foot_neutral * (1.0 - 0.62 * swing - 0.52 * trail) + (28.0 * trail - 13.0 * swing) * 0.58
+            toe_pitch = -22.0 * trail
 
             rot(f"UpperLeg.{side}", rx=hip_pitch, ry=1.5 * sign_x, rz=2.0 * sign_x)
             rot(f"LowerLeg.{side}", rx=knee_flex, ry=0.0, rz=0.0)
@@ -171,9 +171,10 @@ def build_sprint() -> Dict[str, float]:
     for f in range(frame_start, frame_end + 1):
         scene.frame_set(f)
         phase = (f - frame_start) / float(frame_end - frame_start)
-        ang = phase * 2.0 * math.pi
+        ang_raw = phase * 2.0 * math.pi
+        ang = ang_raw + 0.14 * math.sin(ang_raw)
         stride = math.cos(ang)
-        bounce = -math.sin(2.0 * ang - 0.2 * math.pi)
+        bounce = -math.sin(2.0 * ang - 0.22 * math.pi)
         arm_phase = math.cos(ang - 0.08)
         hand_phase = math.cos(ang - 0.55)
 
@@ -216,12 +217,12 @@ def build_sprint() -> Dict[str, float]:
             stance = max(0.0, math.sin(a))
             trail = max(0.0, -s)
 
-            # High-knee forward drive + explosive rear extension & ~105 deg swing heel recovery.
-            hip_pitch = -8.0 - 44.0 * s - 14.0 * swing
-            knee_flex = 15.0 + 90.0 * swing + 15.0 * stance
+            # High-knee forward drive + explosive rear extension & ~110 deg swing heel recovery.
+            hip_pitch = -8.0 - 46.0 * s - 16.0 * swing
+            knee_flex = 15.0 + 96.0 * swing + 16.0 * stance
             foot_neutral = -(hips_rx + hip_pitch + knee_flex)
-            foot_pitch = foot_neutral * (1.0 - 0.65 * swing - 0.55 * trail) + (28.0 * trail - 14.0 * swing) * 0.60
-            toe_pitch = -24.0 * trail
+            foot_pitch = foot_neutral * (1.0 - 0.66 * swing - 0.58 * trail) + (32.0 * trail - 15.0 * swing) * 0.62
+            toe_pitch = -28.0 * trail
 
             rot(f"UpperLeg.{side}", rx=hip_pitch, ry=1.5 * sign_x, rz=2.0 * sign_x)
             rot(f"LowerLeg.{side}", rx=knee_flex, ry=0.0, rz=0.0)

@@ -51,6 +51,9 @@ const ACTION_BACKHEEL_PASS: StringName = &"BackheelPass"
 const ACTION_SLIDE_TACKLE: StringName = &"SlideTackle"
 const ACTION_SHOULDER_BARGE: StringName = &"ShoulderBarge"
 const ACTION_STAGGER_RECOVER: StringName = &"StaggerRecover"
+const ACTION_THROW_IN: StringName = &"ThrowIn"
+const ACTION_CELEBRATE_RUN: StringName = &"CelebrateRun"
+const ACTION_SPRINT_CUT_TURN: StringName = &"SprintCutTurn"
 
 const SIDE_VOLLEY_MIN_REL_Y: float = 0.44
 const CURL_STRIKE_MIN_SPIN: float = 8.0
@@ -109,6 +112,9 @@ const ACTION_CLIP_PATHS: Dictionary = {
 	"SlideTackle": "res://assets/characters/player/animations/slide_tackle.glb",
 	"ShoulderBarge": "res://assets/characters/player/animations/shoulder_barge.glb",
 	"StaggerRecover": "res://assets/characters/player/animations/stagger_recover.glb",
+	"ThrowIn": "res://assets/characters/player/animations/throw_in.glb",
+	"CelebrateRun": "res://assets/characters/player/animations/celebrate_run.glb",
+	"SprintCutTurn": "res://assets/characters/player/animations/sprint_cut_turn.glb",
 }
 const ONESHOT_ACTION_ORDER: Array[StringName] = [
 	ACTION_DRIBBLE_TOUCH,
@@ -134,7 +140,16 @@ const ONESHOT_ACTION_ORDER: Array[StringName] = [
 	ACTION_SLIDE_TACKLE,
 	ACTION_SHOULDER_BARGE,
 	ACTION_STAGGER_RECOVER,
+	ACTION_THROW_IN,
+	ACTION_CELEBRATE_RUN,
+	ACTION_SPRINT_CUT_TURN,
 ]
+const UPPER_BODY_BONES: PackedStringArray = [
+	"Spine", "Chest", "Neck", "Head",
+	"Shoulder.L", "UpperArm.L", "LowerArm.L", "Hand.L",
+	"Shoulder.R", "UpperArm.R", "LowerArm.R", "Hand.R",
+]
+const KIT_MATERIAL_BUILDER := preload("res://src/visual/kit_material_builder.gd")
 
 const BAND_CLOSE: StringName = &"close_control"
 const BAND_JOG: StringName = &"jog"
@@ -203,6 +218,8 @@ const IK_MODE_RECEIVE: StringName = &"receive"
 const IK_MODE_KICK: StringName = &"kick"
 
 const SM_PLAYBACK_PARAM: StringName = &"parameters/StateMachine/playback"
+const LOCO_2D_POS_PARAM: StringName = &"parameters/Locomotion2D/blend_position"
+const LOCO_2D_BLEND_PARAM: StringName = &"parameters/Locomotion2DBlend/blend_amount"
 const TIME_SCALE_PARAM: StringName = &"parameters/TimeScale/scale"
 const KICK_CHARGE_SEEK_PARAM: StringName = &"parameters/KickChargeSeek/seek_request"
 const KICK_CHARGE_HOLD_SCALE_PARAM: StringName = &"parameters/KickChargeHold/scale"
@@ -211,6 +228,9 @@ const ACTION_TRANS_REQ_PARAM: StringName = &"parameters/ActionTransition/transit
 const ACTION_SCALE_PARAM: StringName = &"parameters/ActionTimeScale/scale"
 const ACTION_ONESHOT_REQ_PARAM: StringName = &"parameters/ActionOneShot/request"
 const ACTION_ONESHOT_ACTIVE_PARAM: StringName = &"parameters/ActionOneShot/active"
+const UPPER_TRANS_REQ_PARAM: StringName = &"parameters/UpperActionTransition/transition_request"
+const UPPER_ONESHOT_REQ_PARAM: StringName = &"parameters/UpperBodyOneShot/request"
+const UPPER_ONESHOT_ACTIVE_PARAM: StringName = &"parameters/UpperBodyOneShot/active"
 
 @export var use_custom_kit: bool = false
 @export var kit_jersey_color: Color = Color(0.82, 0.14, 0.16, 1.0)
@@ -269,9 +289,23 @@ var _toe_l_idx: int = -1
 var _toe_r_idx: int = -1
 var _celebrating: bool = false
 var _celebrate_time: float = 0.0
+var _idle_breath_time: float = 0.0
+var _blend_pos_2d: Vector2 = Vector2.ZERO
+var _target_blend_pos_2d: Vector2 = Vector2.ZERO
+var _pelvis_drop_cur: float = 0.0
+var _plant_locked_l: bool = false
+var _plant_locked_r: bool = false
+var _plant_anchor_l: Vector3 = Vector3.ZERO
+var _plant_anchor_r: Vector3 = Vector3.ZERO
+var _plant_weight_l: float = 0.0
+var _plant_weight_r: float = 0.0
 var _identity_profile: Dictionary = {}
 var _jersey_number_label: Label3D = null
 var _jersey_bone_attach: BoneAttachment3D = null
+var _head_features_attach: BoneAttachment3D = null
+var _eyebrow_mat: StandardMaterial3D = null
+var _crest_mat: StandardMaterial3D = null
+var _crest_accent_mat: StandardMaterial3D = null
 
 var _foot_ik := FootIKSolver.new()
 var _arm_sync := ArmSyncSolver.new()
@@ -563,6 +597,9 @@ func _ensure_animation_setup() -> void:
 	_anim_tree.set(KICK_CHARGE_BLEND_PARAM, 0.0)
 	_anim_tree.set(ACTION_TRANS_REQ_PARAM, String(ACTION_DRIBBLE_TOUCH))
 	_anim_tree.set(ACTION_SCALE_PARAM, 1.0)
+	_anim_tree.set(UPPER_TRANS_REQ_PARAM, String(ACTION_SHOULDER_BARGE))
+	_anim_tree.set(LOCO_2D_POS_PARAM, Vector2.ZERO)
+	_anim_tree.set(LOCO_2D_BLEND_PARAM, 1.0)
 	_anim_tree.advance(0.0)
 	_current_state = STATE_IDLE
 	_last_time_scale = 1.0
@@ -862,6 +899,31 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 			trans.switch_mode = AnimationNodeStateMachineTransition.SWITCH_MODE_IMMEDIATE
 			sm.add_transition(from_state, to_state, trans)
 
+	var bs2d := AnimationNodeBlendSpace2D.new()
+	bs2d.blend_mode = AnimationNodeBlendSpace2D.BLEND_MODE_INTERPOLATED
+	bs2d.sync = true
+	bs2d.min_space = Vector2(-1.05, -1.05)
+	bs2d.max_space = Vector2(1.05, 1.05)
+	var bs_points: Array = [
+		[STATE_IDLE, Vector2(0.0, 0.0)],
+		[STATE_WALK, Vector2(0.0, 0.22)],
+		[STATE_CLOSE, Vector2(0.0, 0.44)],
+		[STATE_JOG, Vector2(0.0, 0.68)],
+		[STATE_SPRINT, Vector2(0.0, 1.00)],
+		[STATE_STRAFE_LEFT, Vector2(-0.68, 0.0)],
+		[STATE_STRAFE_RIGHT, Vector2(0.68, 0.0)],
+		[STATE_BACKPEDAL, Vector2(0.0, -0.58)],
+		[STATE_JOCKEY_STANCE, Vector2(0.0, -0.18)],
+	]
+	for pt: Variant in bs_points:
+		var arr := pt as Array
+		var a_node := AnimationNodeAnimation.new()
+		a_node.animation = StringName(String(LIB_NAME) + "/" + String(arr[0]))
+		bs2d.add_blend_point(a_node, arr[1] as Vector2)
+
+	var loco_blend := AnimationNodeBlend2.new()
+	loco_blend.sync = true
+
 	var time_scale := AnimationNodeTimeScale.new()
 
 	var charge_anim := AnimationNodeAnimation.new()
@@ -884,8 +946,31 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 	action_oneshot.mix_mode = AnimationNodeOneShot.MIX_MODE_BLEND
 	action_oneshot.autorestart = false
 
+	var upper_inputs: Array[StringName] = [
+		ACTION_SHOULDER_BARGE,
+		StringName(String(ACTION_SHOULDER_BARGE) + "_L"),
+		ACTION_THROW_IN,
+	]
+	var upper_trans := AnimationNodeTransition.new()
+	upper_trans.input_count = upper_inputs.size()
+	upper_trans.xfade_time = 0.0
+	for ui: int in range(upper_inputs.size()):
+		upper_trans.set_input_name(ui, String(upper_inputs[ui]))
+	var upper_oneshot := AnimationNodeOneShot.new()
+	upper_oneshot.fadein_time = 0.06
+	upper_oneshot.fadeout_time = 0.12
+	upper_oneshot.mix_mode = AnimationNodeOneShot.MIX_MODE_BLEND
+	upper_oneshot.autorestart = false
+	upper_oneshot.filter_enabled = true
+	if _skeleton != null:
+		var skel_prefix: String = String(get_path_to(_skeleton)) + ":"
+		for bn: String in UPPER_BODY_BONES:
+			upper_oneshot.set_filter_path(NodePath(skel_prefix + bn), true)
+
 	var bt := AnimationNodeBlendTree.new()
-	bt.add_node(&"StateMachine", sm, Vector2(-640, -60))
+	bt.add_node(&"StateMachine", sm, Vector2(-840, -140))
+	bt.add_node(&"Locomotion2D", bs2d, Vector2(-840, 20))
+	bt.add_node(&"Locomotion2DBlend", loco_blend, Vector2(-620, -60))
 	bt.add_node(&"TimeScale", time_scale, Vector2(-420, -60))
 	bt.add_node(&"KickChargeAnim", charge_anim, Vector2(-640, 140))
 	bt.add_node(&"KickChargeSeek", charge_seek, Vector2(-420, 140))
@@ -899,11 +984,22 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 		var node_name := StringName(String(action_name) + "Anim")
 		bt.add_node(node_name, anim_node, Vector2(-640, 320 + i * 90))
 
+	for ui: int in range(upper_inputs.size()):
+		var u_name: StringName = upper_inputs[ui]
+		var u_anim := AnimationNodeAnimation.new()
+		u_anim.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + String(u_name))
+		var u_node_name := StringName("Upper_" + String(u_name) + "Anim")
+		bt.add_node(u_node_name, u_anim, Vector2(180, 340 + ui * 90))
+
 	bt.add_node(&"ActionTransition", action_trans, Vector2(-340, 440))
 	bt.add_node(&"ActionTimeScale", action_scale, Vector2(-120, 440))
 	bt.add_node(&"ActionOneShot", action_oneshot, Vector2(200, 120))
+	bt.add_node(&"UpperActionTransition", upper_trans, Vector2(400, 360))
+	bt.add_node(&"UpperBodyOneShot", upper_oneshot, Vector2(460, 120))
 
-	bt.connect_node(&"TimeScale", 0, &"StateMachine")
+	bt.connect_node(&"Locomotion2DBlend", 0, &"StateMachine")
+	bt.connect_node(&"Locomotion2DBlend", 1, &"Locomotion2D")
+	bt.connect_node(&"TimeScale", 0, &"Locomotion2DBlend")
 	bt.connect_node(&"KickChargeSeek", 0, &"KickChargeAnim")
 	bt.connect_node(&"KickChargeHold", 0, &"KickChargeSeek")
 	bt.connect_node(&"KickChargeBlend", 0, &"TimeScale")
@@ -914,7 +1010,12 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 	bt.connect_node(&"ActionTimeScale", 0, &"ActionTransition")
 	bt.connect_node(&"ActionOneShot", 0, &"KickChargeBlend")
 	bt.connect_node(&"ActionOneShot", 1, &"ActionTimeScale")
-	bt.connect_node(&"output", 0, &"ActionOneShot")
+	for ui: int in range(upper_inputs.size()):
+		var u_node_name := StringName("Upper_" + String(upper_inputs[ui]) + "Anim")
+		bt.connect_node(&"UpperActionTransition", ui, u_node_name)
+	bt.connect_node(&"UpperBodyOneShot", 0, &"ActionOneShot")
+	bt.connect_node(&"UpperBodyOneShot", 1, &"UpperActionTransition")
+	bt.connect_node(&"output", 0, &"UpperBodyOneShot")
 	return bt
 
 
@@ -957,11 +1058,12 @@ func _band_to_state(band: StringName) -> StringName:
 
 
 func _on_mixer_applied() -> void:
+	var smooth_dt: float = _last_frame_delta if _last_frame_delta > 0.0 else get_process_delta_time()
 	if _skeleton != null:
-		var smooth_dt: float = _last_frame_delta if _last_frame_delta > 0.0 else get_process_delta_time()
 		var is_impact: bool = (_ik_active and _ik_mode == IK_MODE_KICK) or _is_impact_action(_active_action_name)
 		_pose_smoother.smooth_skeleton(_skeleton, smooth_dt, is_impact, _hips_bone_idx)
 	_apply_procedural_lean()
+	_apply_dynamic_pelvis_and_breathing(smooth_dt)
 	_apply_head_look_at_ball()
 	if _celebrating:
 		_apply_celebration_arms()
@@ -972,7 +1074,12 @@ func _on_mixer_applied() -> void:
 			pre_ik_foot_l = _skeleton.get_bone_global_pose(_foot_l_idx).origin
 		if _foot_r_idx >= 0:
 			pre_ik_foot_r = _skeleton.get_bone_global_pose(_foot_r_idx).origin
-	_apply_foot_ik()
+	if _ik_active and _ik_weight > 0.0001:
+		_plant_weight_l = 0.0
+		_plant_weight_r = 0.0
+		_apply_foot_ik()
+	else:
+		_apply_locomotion_foot_plant(smooth_dt)
 	if _skeleton != null:
 		var pre_ik_active_pos: Vector3 = pre_ik_foot_l if _ik_active_foot == FootIKSolver.SIDE_LEFT else pre_ik_foot_r
 		_arm_sync.apply_sync(_skeleton, {
@@ -1100,10 +1207,89 @@ func _apply_celebration_arms() -> void:
 		_skeleton.set_bone_pose_rotation(_upper_arm_r_idx, _skeleton.get_bone_pose_rotation(_upper_arm_r_idx).slerp(q_r, 0.72))
 
 
+func _apply_dynamic_pelvis_and_breathing(dt: float) -> void:
+	if _skeleton == null or _hips_bone_idx < 0:
+		return
+	var safe_dt: float = clampf(dt, 0.0, 0.05)
+	var cut_intensity: float = clampf(absf(_lean_rad.y) / maxf(0.01, LEAN_ROLL_MAX_RAD), 0.0, 1.0)
+	var target_drop: float = -0.052 * cut_intensity if _current_state != STATE_IDLE else 0.0
+	_pelvis_drop_cur = lerpf(_pelvis_drop_cur, target_drop, clampf(safe_dt * 12.0, 0.0, 1.0))
+	var breath_y: float = 0.0
+	if _current_state == STATE_IDLE and not is_action_active() and not _celebrating:
+		_idle_breath_time += safe_dt
+		breath_y = sin(_idle_breath_time * 2.1) * 0.0065
+		if _chest_bone_idx >= 0:
+			_apply_additive_lean_to_bone(_chest_bone_idx, sin(_idle_breath_time * 2.1) * 0.022, sin(_idle_breath_time * 1.05) * 0.014)
+	var total_dy: float = _pelvis_drop_cur + breath_y
+	if absf(total_dy) > 0.0005:
+		var hp: Vector3 = _skeleton.get_bone_pose_position(_hips_bone_idx)
+		if is_finite(hp.x) and is_finite(hp.y) and is_finite(hp.z):
+			_skeleton.set_bone_pose_position(_hips_bone_idx, Vector3(hp.x, hp.y + total_dy, hp.z))
+
+
+func _apply_locomotion_foot_plant(dt: float) -> void:
+	if _skeleton == null or _foot_l_idx < 0 or _foot_r_idx < 0:
+		return
+	var speed: float = _last_speed_ratio * NOMINAL_SPEED_SPRINT
+	if is_action_active() or _celebrating or speed < 0.30 or speed > 5.4:
+		_plant_locked_l = false
+		_plant_locked_r = false
+		_plant_weight_l = maxf(0.0, _plant_weight_l - dt * 10.0)
+		_plant_weight_r = maxf(0.0, _plant_weight_r - dt * 10.0)
+		return
+	var skel_xf: Transform3D = _skeleton.global_transform
+	var fl_w: Vector3 = skel_xf * _skeleton.get_bone_global_pose(_foot_l_idx).origin
+	var fr_w: Vector3 = skel_xf * _skeleton.get_bone_global_pose(_foot_r_idx).origin
+	var fl_sole_y: float = fl_w.y - SOLE_FOOT_OFFSET_Y
+	var fr_sole_y: float = fr_w.y - SOLE_FOOT_OFFSET_Y
+
+	if fl_sole_y < 0.045:
+		if not _plant_locked_l:
+			_plant_locked_l = true
+			_plant_anchor_l = Vector3(fl_w.x, maxf(0.0, fl_sole_y), fl_w.z)
+		var drift_l: float = Vector2(fl_w.x - _plant_anchor_l.x, fl_w.z - _plant_anchor_l.z).length()
+		if drift_l > 0.22:
+			_plant_locked_l = false
+			_plant_weight_l = maxf(0.0, _plant_weight_l - dt * 12.0)
+		else:
+			_plant_weight_l = minf(0.55, _plant_weight_l + dt * 10.0)
+	else:
+		_plant_locked_l = false
+		_plant_weight_l = maxf(0.0, _plant_weight_l - dt * 12.0)
+
+	if fr_sole_y < 0.045:
+		if not _plant_locked_r:
+			_plant_locked_r = true
+			_plant_anchor_r = Vector3(fr_w.x, maxf(0.0, fr_sole_y), fr_w.z)
+		var drift_r: float = Vector2(fr_w.x - _plant_anchor_r.x, fr_w.z - _plant_anchor_r.z).length()
+		if drift_r > 0.22:
+			_plant_locked_r = false
+			_plant_weight_r = maxf(0.0, _plant_weight_r - dt * 12.0)
+		else:
+			_plant_weight_r = minf(0.55, _plant_weight_r + dt * 10.0)
+	else:
+		_plant_locked_r = false
+		_plant_weight_r = maxf(0.0, _plant_weight_r - dt * 12.0)
+
+	if _plant_weight_l > 0.02:
+		_foot_ik.solve_leg(_skeleton, FootIKSolver.SIDE_LEFT, _plant_anchor_l, _plant_weight_l, true)
+	if _plant_weight_r > 0.02:
+		_foot_ik.solve_leg(_skeleton, FootIKSolver.SIDE_RIGHT, _plant_anchor_r, _plant_weight_r, true)
+
+
 func set_celebrating(enabled: bool) -> void:
 	_celebrating = enabled
 	if enabled:
 		_celebrate_time = 0.0
+		_fire_action(ACTION_CELEBRATE_RUN, PRIORITY_KICK, 1.0, FootIKSolver.SIDE_RIGHT)
+
+
+func on_throw_in_started() -> void:
+	_ensure_animation_setup()
+	_abort_kick_charge()
+	if _anim_initialized and _anim_tree != null:
+		_anim_tree.set(UPPER_TRANS_REQ_PARAM, String(ACTION_THROW_IN))
+		_anim_tree.set(UPPER_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
 
 
 func is_celebrating() -> bool:
@@ -1186,6 +1372,12 @@ func update_locomotion(
 		if _current_state != STATE_IDLE:
 			_current_state = STATE_IDLE
 			_sm_playback.travel(STATE_IDLE)
+		_target_blend_pos_2d = Vector2.ZERO
+		if delta > 0.0:
+			_blend_pos_2d = _blend_pos_2d.lerp(_target_blend_pos_2d, 1.0 - exp(-14.0 * delta))
+		else:
+			_blend_pos_2d = _target_blend_pos_2d
+		_anim_tree.set(LOCO_2D_POS_PARAM, _blend_pos_2d)
 		_anim_tree.set(TIME_SCALE_PARAM, _last_time_scale)
 		return
 
@@ -1201,7 +1393,8 @@ func update_locomotion(
 	if speed >= PIVOT_TURN_MIN_SPEED:
 		if is_sharp_reversal:
 			var pivot_foot: StringName = FootIKSolver.SIDE_LEFT if _prev_travel_dir.cross(vel_dir).y >= 0.0 else FootIKSolver.SIDE_RIGHT
-			_fire_action(ACTION_PIVOT_TURN, PRIORITY_DRIBBLE, 1.0, pivot_foot)
+			var turn_action: StringName = ACTION_SPRINT_CUT_TURN if speed >= 5.2 else ACTION_PIVOT_TURN
+			_fire_action(turn_action, PRIORITY_DRIBBLE, 1.0, pivot_foot)
 			_pivot_turn_cooldown = PIVOT_TURN_COOLDOWN
 		_prev_travel_dir = vel_dir
 		_has_prev_travel_dir = true
@@ -1261,6 +1454,13 @@ func update_locomotion(
 	if _current_state != target_state:
 		_current_state = target_state
 		_sm_playback.travel(target_state)
+	var norm_spd: float = clampf(speed / NOMINAL_SPEED_SPRINT, 0.0, 1.0)
+	_target_blend_pos_2d = Vector2(clampf(dot_right * norm_spd * 1.15, -1.0, 1.0), clampf(dot_fwd * norm_spd * 1.15, -1.0, 1.0))
+	if delta > 0.0:
+		_blend_pos_2d = _blend_pos_2d.lerp(_target_blend_pos_2d, 1.0 - exp(-14.0 * delta))
+	else:
+		_blend_pos_2d = _target_blend_pos_2d
+	_anim_tree.set(LOCO_2D_POS_PARAM, _blend_pos_2d)
 	_anim_tree.set(TIME_SCALE_PARAM, _last_time_scale)
 
 
@@ -1571,7 +1771,13 @@ func on_tackle_staggered(_duration: float = 0.0) -> void:
 
 func on_shoulder_barge_started(side: StringName = &"R") -> void:
 	_ensure_animation_setup()
-	_fire_action(ACTION_SHOULDER_BARGE, PRIORITY_RECEIVE, 1.0, _normalize_foot_side(side))
+	var norm_side: StringName = _normalize_foot_side(side)
+	# Also fire upper-body masked barge so running legs stay uninterrupted.
+	if _anim_initialized and _anim_tree != null:
+		var u_req: String = String(ACTION_SHOULDER_BARGE) + ("_L" if norm_side == FootIKSolver.SIDE_LEFT else "")
+		_anim_tree.set(UPPER_TRANS_REQ_PARAM, u_req)
+		_anim_tree.set(UPPER_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
+	_fire_action(ACTION_SHOULDER_BARGE, PRIORITY_RECEIVE, 1.0, norm_side)
 
 
 func on_kick_executed(contact_world_pos: Vector3, kick_dir: Vector3, kick_type: StringName, spin_vec: Vector3) -> void:
@@ -1843,6 +2049,106 @@ func apply_player_identity(profile: Dictionary) -> void:
 	var shirt_num: int = int(profile.get("number", 0))
 	if shirt_num > 0:
 		_ensure_jersey_number_label(shirt_num, profile.get("number_color", Color.WHITE) as Color)
+	_ensure_head_features(profile.get("hair_color", Color(0.14, 0.10, 0.08, 1.0)) as Color)
+	_ensure_chest_crest(profile.get("crest_color", Color(0.95, 0.82, 0.22, 1.0)) as Color)
+
+
+func _ensure_head_features(hair_color: Color) -> void:
+	if _skeleton == null or _head_bone_idx < 0:
+		return
+	if _head_features_attach == null:
+		_head_features_attach = BoneAttachment3D.new()
+		_head_features_attach.name = "HeadFeaturesAttach"
+		_head_features_attach.bone_name = _skeleton.get_bone_name(_head_bone_idx)
+		_skeleton.add_child(_head_features_attach)
+
+		var eye_white_mesh := SphereMesh.new()
+		eye_white_mesh.radius = 0.0125
+		eye_white_mesh.height = 0.018
+		var eye_white_mat := StandardMaterial3D.new()
+		eye_white_mat.albedo_color = Color(0.93, 0.94, 0.95, 1.0)
+		eye_white_mat.roughness = 0.22
+		eye_white_mesh.material = eye_white_mat
+
+		var pupil_mesh := SphereMesh.new()
+		pupil_mesh.radius = 0.0072
+		pupil_mesh.height = 0.013
+		var pupil_mat := StandardMaterial3D.new()
+		pupil_mat.albedo_color = Color(0.08, 0.07, 0.07, 1.0)
+		pupil_mat.roughness = 0.12
+		pupil_mesh.material = pupil_mat
+
+		var brow_mesh := BoxMesh.new()
+		brow_mesh.size = Vector3(0.032, 0.007, 0.010)
+		_eyebrow_mat = StandardMaterial3D.new()
+		_eyebrow_mat.albedo_color = hair_color.darkened(0.18)
+		_eyebrow_mat.roughness = 0.72
+		brow_mesh.material = _eyebrow_mat
+
+		# In ModelRoot glTF space: +Z is front of face, +X is player left, -X is player right.
+		# Seated flush against head ellipsoid surface so side profiles never show floating eyes.
+		for sx: float in [-1.0, 1.0]:
+			var ew := MeshInstance3D.new()
+			ew.mesh = eye_white_mesh
+			ew.position = Vector3(sx * 0.028, 0.086, 0.073)
+			ew.scale = Vector3(1.0, 0.85, 0.42)
+			ew.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_head_features_attach.add_child(ew)
+
+			var ep := MeshInstance3D.new()
+			ep.mesh = pupil_mesh
+			ep.position = Vector3(sx * 0.028, 0.086, 0.077)
+			ep.scale = Vector3(1.0, 0.90, 0.35)
+			ep.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_head_features_attach.add_child(ep)
+
+			var br := MeshInstance3D.new()
+			br.mesh = brow_mesh
+			br.position = Vector3(sx * 0.028, 0.106, 0.075)
+			br.rotation = Vector3(0.0, 0.0, sx * -0.06)
+			br.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_head_features_attach.add_child(br)
+	elif _eyebrow_mat != null:
+		_eyebrow_mat.albedo_color = hair_color.darkened(0.18)
+
+
+func _ensure_chest_crest(crest_color: Color) -> void:
+	if _skeleton == null or _chest_bone_idx < 0:
+		return
+	if _jersey_bone_attach == null:
+		_jersey_bone_attach = BoneAttachment3D.new()
+		_jersey_bone_attach.name = "JerseyNumberAttach"
+		_jersey_bone_attach.bone_name = _skeleton.get_bone_name(_chest_bone_idx)
+		_skeleton.add_child(_jersey_bone_attach)
+	if _crest_mat == null:
+		var crest_mesh := BoxMesh.new()
+		crest_mesh.size = Vector3(0.038, 0.044, 0.006)
+		_crest_mat = StandardMaterial3D.new()
+		_crest_mat.albedo_color = crest_color
+		_crest_mat.roughness = 0.38
+		_crest_mat.metallic = 0.32
+		crest_mesh.material = _crest_mat
+		var crest := MeshInstance3D.new()
+		crest.name = "ClubCrest"
+		crest.mesh = crest_mesh
+		# Front-left chest in glTF space (+X left, +Z front), flush on jersey surface.
+		crest.position = Vector3(0.080, 0.075, 0.112)
+		crest.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_jersey_bone_attach.add_child(crest)
+
+		var inner_mesh := BoxMesh.new()
+		inner_mesh.size = Vector3(0.022, 0.026, 0.008)
+		_crest_accent_mat = StandardMaterial3D.new()
+		_crest_accent_mat.albedo_color = Color(0.96, 0.98, 1.0, 1.0)
+		_crest_accent_mat.roughness = 0.38
+		inner_mesh.material = _crest_accent_mat
+		var inner := MeshInstance3D.new()
+		inner.mesh = inner_mesh
+		inner.position = Vector3(0.080, 0.075, 0.114)
+		inner.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_jersey_bone_attach.add_child(inner)
+	else:
+		_crest_mat.albedo_color = crest_color
 
 
 func get_player_identity() -> Dictionary:
@@ -1878,14 +2184,7 @@ func _override_part_albedo(part_name: String, color: Color) -> void:
 	var part := get_part_mesh(part_name)
 	if part == null:
 		return
-	var base_mat: Material = part.get_active_material(0)
-	var mat: StandardMaterial3D
-	if base_mat is StandardMaterial3D:
-		mat = (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
-	else:
-		mat = StandardMaterial3D.new()
-	mat.albedo_color = color
-	part.material_override = mat
+	part.material_override = KIT_MATERIAL_BUILDER.make_for_part(part_name, color)
 
 
 func reset_visual() -> void:
@@ -1917,6 +2216,13 @@ func reset_visual() -> void:
 	_target_lean_rad = Vector2.ZERO
 	_celebrating = false
 	_celebrate_time = 0.0
+	_blend_pos_2d = Vector2.ZERO
+	_target_blend_pos_2d = Vector2.ZERO
+	_pelvis_drop_cur = 0.0
+	_plant_locked_l = false
+	_plant_locked_r = false
+	_plant_weight_l = 0.0
+	_plant_weight_r = 0.0
 	_ik_active = false
 	_ik_mode = IK_MODE_NONE
 	_ik_elapsed = 0.0

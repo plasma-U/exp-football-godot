@@ -28,13 +28,20 @@ sky_material = SubResource("ProceduralSkyMaterial_match")
 background_mode = 2
 sky = SubResource("Sky_match")
 ambient_light_source = 3
-ambient_light_energy = 0.45
+ambient_light_energy = 0.44
 tonemap_mode = 3
-tonemap_exposure = 1.04
+tonemap_exposure = 1.05
+ssao_enabled = true
+ssao_radius = 1.15
+ssao_intensity = 1.05
+glow_enabled = true
+glow_intensity = 0.30
+glow_bloom = 0.08
+glow_hdr_threshold = 1.05
 fog_enabled = true
 fog_light_color = Color(0.72, 0.80, 0.86, 1)
-fog_density = 0.0022
-fog_sky_affect = 0.35
+fog_density = 0.0018
+fog_sky_affect = 0.30
 
 [sub_resource type="Shader" id="Shader_pitch_stripes"]
 code = "shader_type spatial;
@@ -146,7 +153,17 @@ code = "shader_type spatial;
 render_mode cull_disabled, unshaded, depth_draw_opaque;
 uniform float grid_scale = 5.5;
 uniform float thickness = 0.11;
-uniform vec4 net_color : source_color = vec4(0.95, 0.96, 0.97, 0.58);
+uniform vec4 net_color : source_color = vec4(0.95, 0.96, 0.97, 0.62);
+uniform vec3 impact_pos = vec3(0.0, 1.2, 0.0);
+uniform float impact_time = 10.0;
+uniform float impact_strength = 0.0;
+void vertex() {
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float dist = length(wp - impact_pos);
+	float env = exp(-dist * 0.85) * exp(-impact_time * 3.2);
+	float wave = sin(dist * 7.5 - impact_time * 24.0) * env * impact_strength;
+	VERTEX += NORMAL * wave;
+}
 void fragment() {
 	vec2 g = fract(UV * grid_scale);
 	float line_x = step(g.x, thickness) + step(1.0 - thickness, g.x);
@@ -316,11 +333,15 @@ environment = SubResource("Environment_sky")
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
 transform = Transform3D(0.906308, -0.346189, 0.242404, 0, 0.573576, 0.819152, -0.422618, -0.742404, 0.519837, 0, 40, 0)
 light_color = Color(1, 0.96, 0.88, 1)
-light_energy = 1.28
+light_energy = 1.30
 shadow_enabled = true
-shadow_bias = 0.035
-shadow_blur = 1.6
+shadow_bias = 0.03
+shadow_normal_bias = 1.2
+shadow_blur = 1.5
 directional_shadow_mode = 2
+directional_shadow_split_1 = 0.12
+directional_shadow_split_2 = 0.30
+directional_shadow_split_3 = 0.62
 directional_shadow_max_distance = 135.0
 
 [node name="RimFillLight" type="DirectionalLight3D" parent="."]

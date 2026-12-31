@@ -90,9 +90,10 @@ const SM_STATES: Array[StringName] = [
 const SIDE_LEFT: StringName = &"L"
 const SIDE_RIGHT: StringName = &"R"
 
-const XFADE_TIME: float = 0.12
-const ACTION_FADE_IN: float = 0.04
-const ACTION_FADE_OUT: float = 0.08
+const XFADE_TIME: float = 0.08
+const ACTION_FADE_IN: float = 0.03
+const ACTION_FADE_OUT: float = 0.07
+const KIT_MATERIAL_BUILDER := preload("res://src/visual/kit_material_builder.gd")
 const TIME_SCALE_MIN: float = 0.60
 const TIME_SCALE_MAX: float = 1.45
 const TIME_SCALE_SMOOTH_RATE: float = 14.0
@@ -1071,14 +1072,7 @@ func _override_part_albedo(part_name: String, color: Color) -> void:
 	var part := get_part_mesh(part_name)
 	if part == null:
 		return
-	var base_mat: Material = part.get_active_material(0)
-	var mat: StandardMaterial3D
-	if base_mat is StandardMaterial3D:
-		mat = (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
-	else:
-		mat = StandardMaterial3D.new()
-	mat.albedo_color = color
-	part.material_override = mat
+	part.material_override = KIT_MATERIAL_BUILDER.make_for_part(part_name, color)
 
 
 func get_skeleton() -> Skeleton3D:

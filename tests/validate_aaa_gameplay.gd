@@ -282,6 +282,29 @@ func _run_all() -> void:
 	await _step_physics(3)
 	_check(ball.global_position.y > 1.3, "Overhead throw-in launches ball from overhead height (y=%.2fm)" % ball.global_position.y)
 
+	# 17. AAA Animation pipeline: BlendSpace2D, UpperBodyOneShot, new clips, PBR kit, face, crest, shadows, VFX, stadium.
+	var pv_node := player.get_node_or_null("PlayerVisual") as PlayerVisual
+	var at_node: AnimationTree = pv_node.get_animation_tree() if pv_node != null else null
+	var bt_root := at_node.tree_root as AnimationNodeBlendTree if at_node != null else null
+	var ap_node: AnimationPlayer = pv_node.get_animation_player() if pv_node != null else null
+	_check(bt_root != null and bt_root.has_node(&"Locomotion2D") and bt_root.has_node(&"UpperBodyOneShot"), "PlayerVisual uses Locomotion2D BlendSpace2D and UpperBodyOneShot mask")
+	_check(
+		ap_node != null and ap_node.has_animation(&"actions/ThrowIn") and ap_node.has_animation(&"actions/CelebrateRun") and ap_node.has_animation(&"actions/SprintCutTurn"),
+		"New Blender 5.3 clips loaded (ThrowIn, CelebrateRun, SprintCutTurn)"
+	)
+	var j_mesh: MeshInstance3D = pv_node.get_part_mesh("Mesh_Jersey") if pv_node != null else null
+	var j_mat := j_mesh.material_override as StandardMaterial3D if j_mesh != null else null
+	_check(j_mat != null and j_mat.normal_enabled and j_mat.rim_enabled, "KitMaterialBuilder applied PBR weave normal & rim sheen to Mesh_Jersey")
+	var head_feat := pv_node.find_child("HeadFeaturesAttach", true, false) as BoneAttachment3D if pv_node != null else null
+	var crest_node := pv_node.find_child("ClubCrest", true, false) as MeshInstance3D if pv_node != null else null
+	_check(head_feat != null and head_feat.get_child_count() >= 6 and crest_node != null, "Stylized face features & ClubCrest attached cleanly to skeleton")
+	var p_shadow := player.get_node_or_null("PlayerGroundShadow") as MeshInstance3D
+	var vfx_node := scene_root.get_node_or_null("MatchVFX") as Node3D
+	var stadium := scene_root.find_child("StadiumBackdrop", true, false) as Node3D
+	var d_arc := scene_root.find_child("EastPenaltyArc", true, false) as MeshInstance3D
+	var c_arc := scene_root.find_child("CornerArcNE", true, false) as MeshInstance3D
+	_check(p_shadow != null and vfx_node != null and stadium != null and d_arc != null and c_arc != null, "GroundShadow, MatchVFX, StadiumBackdrop, PenaltyArc & CornerArc created")
+
 	scene_root.queue_free()
 	await process_frame
 	_finish()

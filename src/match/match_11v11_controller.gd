@@ -78,6 +78,8 @@ const OPPONENT_SCRIPT := preload("res://src/ai/opponent_controller.gd")
 const DEBUG_DRAWER_SCRIPT := preload("res://src/debug/tactical_debug_drawer.gd")
 const DEBUG_CAPTURE_SCRIPT := preload("res://src/debug/debug_capture_manager.gd")
 const MATCH_AUDIO_SCRIPT := preload("res://src/audio/match_audio.gd")
+const PLAYER_GROUND_SHADOW_SCRIPT := preload("res://src/visual/player_ground_shadow.gd")
+const MATCH_VFX_SCRIPT := preload("res://src/visual/match_vfx.gd")
 
 @export var player_path: NodePath
 @export var home_gk_path: NodePath
@@ -162,6 +164,11 @@ var _goal_scorer: CharacterBody3D = null
 var _last_kicker_actor: Node3D = null
 var _celebration_dir := Vector3(0.0, 0.0, 1.0)
 var _banner_tween: Tween = null
+var _match_vfx: MatchVFX = null
+var _east_net_mat: ShaderMaterial = null
+var _west_net_mat: ShaderMaterial = null
+var _east_ripple_time: float = 10.0
+var _west_ripple_time: float = 10.0
 var _camera_mode_index: int = 0
 var _time_scale_index: int = 0
 var _is_spawned: bool = false
@@ -212,6 +219,8 @@ func _ready() -> void:
 	_build_roster_identities()
 	_setup_broadcast_hud_styles()
 	_setup_pitch_atmosphere()
+	_setup_goal_net_materials()
+	_setup_vfx()
 	_setup_context_and_coordinators()
 	_setup_debug_tools()
 	_setup_audio()
@@ -333,6 +342,15 @@ func _physics_process(delta: float) -> void:
 
 	if is_match_paused():
 		return
+
+	if _east_net_mat != null and _east_ripple_time < 4.0:
+		_east_ripple_time += delta
+		_east_net_mat.set_shader_parameter("impact_time", _east_ripple_time)
+	if _west_net_mat != null and _west_ripple_time < 4.0:
+		_west_ripple_time += delta
+		_west_net_mat.set_shader_parameter("impact_time", _west_ripple_time)
+	if _match_vfx != null and _ball != null:
+		_match_vfx.update_ball_trail(_ball.global_position, _ball.linear_velocity, delta)
 
 	if Input.is_action_just_pressed("switch_player"):
 		switch_to_nearest_teammate()
@@ -855,6 +873,173 @@ func _setup_pitch_atmosphere() -> void:
 		eb.position = Vector3(x_sign * (pitch_half_extents.x + 6.5), 0.475, 0.0)
 		env_props.add_child(eb)
 
+	# Authentic penalty D-arcs (radius 9.15m around penalty spots +/-41.5m) & 4 corner quadrant arcs.
+	var arc_mat := StandardMaterial3D.new()
+	arc_mat.albedo_color = Color(0.95, 0.96, 0.95, 1.0)
+	arc_mat.roughness = 0.85
+	env_props.add_child(_build_arc_strip(Vector3(41.5, 0.018, 0.0), 9.15, PI - 0.927, PI + 0.927, 24, 0.16, arc_mat, "EastPenaltyArc"))
+	env_props.add_child(_build_arc_strip(Vector3(-41.5, 0.018, 0.0), 9.15, -0.927, 0.927, 24, 0.16, arc_mat, "WestPenaltyArc"))
+	env_props.add_child(_build_arc_strip(Vector3(-52.42, 0.018, -33.92), 1.0, 0.0, PI * 0.5, 10, 0.14, arc_mat, "CornerArcNW"))
+	env_props.add_child(_build_arc_strip(Vector3(52.42, 0.018, -33.92), 1.0, PI * 0.5, PI, 10, 0.14, arc_mat, "CornerArcNE"))
+	env_props.add_child(_build_arc_strip(Vector3(52.42, 0.018, 33.92), 1.0, PI, PI * 1.5, 10, 0.14, arc_mat, "CornerArcSE"))
+	env_props.add_child(_build_arc_strip(Vector3(-52.42, 0.018, 33.92), 1.0, PI * 1.5, TAU, 10, 0.14, arc_mat, "CornerArcSW"))
+
+	# Minimalist low-poly stadium bowl silhouette (north, east, west only — south left open for broadcast camera) + 4 floodlights.
+	var stadium_root := Node3D.new()
+	stadium_root.name = "StadiumBackdrop"
+	env_props.add_child(stadium_root)
+
+	var concrete_mat := StandardMaterial3D.new()
+	concrete_mat.albedo_color = Color(0.18, 0.21, 0.26, 1.0)
+	concrete_mat.roughness = 0.88
+	var seat_band_a := StandardMaterial3D.new()
+	seat_band_a.albedo_color = Color(0.13, 0.26, 0.44, 1.0)
+	seat_band_a.roughness = 0.72
+	var seat_band_b := StandardMaterial3D.new()
+	seat_band_b.albedo_color = Color(0.16, 0.22, 0.30, 1.0)
+	seat_band_b.roughness = 0.78
+	var roof_mat := StandardMaterial3D.new()
+	roof_mat.albedo_color = Color(0.14, 0.16, 0.20, 1.0)
+	roof_mat.roughness = 0.65
+
+	# North grandstand (3 stepped tiers + overhanging roof canopy).
+	for tier: int in range(3):
+		var t_mesh := BoxMesh.new()
+		t_mesh.size = Vector3(132.0, 3.2, 4.2)
+		t_mesh.material = seat_band_a if (tier % 2 == 0) else seat_band_b
+		var t_node := MeshInstance3D.new()
+		t_node.mesh = t_mesh
+		t_node.position = Vector3(0.0, 1.6 + float(tier) * 2.8, -(pitch_half_extents.y + 9.2 + float(tier) * 3.8))
+		t_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		stadium_root.add_child(t_node)
+	var n_roof := MeshInstance3D.new()
+	var n_roof_m := BoxMesh.new()
+	n_roof_m.size = Vector3(136.0, 0.8, 12.0)
+	n_roof_m.material = roof_mat
+	n_roof.mesh = n_roof_m
+	n_roof.position = Vector3(0.0, 13.8, -(pitch_half_extents.y + 13.8))
+	n_roof.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	stadium_root.add_child(n_roof)
+
+	# East and West behind-goal stands.
+	for x_sign: float in [-1.0, 1.0]:
+		for tier: int in range(3):
+			var et_mesh := BoxMesh.new()
+			et_mesh.size = Vector3(4.2, 3.0, 88.0)
+			et_mesh.material = seat_band_b if (tier % 2 == 0) else concrete_mat
+			var et_node := MeshInstance3D.new()
+			et_node.mesh = et_mesh
+			et_node.position = Vector3(x_sign * (pitch_half_extents.x + 11.2 + float(tier) * 3.8), 1.5 + float(tier) * 2.6, 0.0)
+			et_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			stadium_root.add_child(et_node)
+
+	# 4 corner floodlight towers with soft emissive lamp banks.
+	var tower_mat := StandardMaterial3D.new()
+	tower_mat.albedo_color = Color(0.28, 0.31, 0.36, 1.0)
+	tower_mat.metallic = 0.55
+	tower_mat.roughness = 0.42
+	var lamp_mat := StandardMaterial3D.new()
+	lamp_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	lamp_mat.albedo_color = Color(1.0, 0.97, 0.88, 1.0)
+	var tower_mesh := CylinderMesh.new()
+	tower_mesh.top_radius = 0.35
+	tower_mesh.bottom_radius = 0.65
+	tower_mesh.height = 28.0
+	tower_mesh.radial_segments = 8
+	tower_mesh.material = tower_mat
+	var bank_mesh := BoxMesh.new()
+	bank_mesh.size = Vector3(4.2, 2.2, 0.6)
+	bank_mesh.material = lamp_mat
+
+	for cx: float in [-1.0, 1.0]:
+		for cz: float in [-1.0, 1.0]:
+			var tx: float = cx * (pitch_half_extents.x + 13.5)
+			var tz: float = cz * (pitch_half_extents.y + 11.5)
+			var pole := MeshInstance3D.new()
+			pole.mesh = tower_mesh
+			pole.position = Vector3(tx, 14.0, tz)
+			pole.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			stadium_root.add_child(pole)
+			var bank := MeshInstance3D.new()
+			bank.mesh = bank_mesh
+			bank.position = Vector3(tx, 27.6, tz)
+			bank.look_at_from_position(bank.position, Vector3(0.0, 0.0, 0.0), Vector3.UP)
+			bank.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			stadium_root.add_child(bank)
+
+
+func _build_arc_strip(center: Vector3, radius: float, start_angle: float, end_angle: float, segments: int, width: float, mat: Material, node_name: String) -> MeshInstance3D:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var half_w: float = width * 0.5
+	for i: int in range(segments):
+		var a0: float = lerpf(start_angle, end_angle, float(i) / float(segments))
+		var a1: float = lerpf(start_angle, end_angle, float(i + 1) / float(segments))
+		var p0_in := center + Vector3(cos(a0) * (radius - half_w), 0.0, sin(a0) * (radius - half_w))
+		var p0_out := center + Vector3(cos(a0) * (radius + half_w), 0.0, sin(a0) * (radius + half_w))
+		var p1_in := center + Vector3(cos(a1) * (radius - half_w), 0.0, sin(a1) * (radius - half_w))
+		var p1_out := center + Vector3(cos(a1) * (radius + half_w), 0.0, sin(a1) * (radius + half_w))
+		st.set_normal(Vector3.UP)
+		st.add_vertex(p0_in)
+		st.add_vertex(p0_out)
+		st.add_vertex(p1_out)
+		st.add_vertex(p0_in)
+		st.add_vertex(p1_out)
+		st.add_vertex(p1_in)
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	mi.mesh = st.commit()
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
+
+
+func _setup_goal_net_materials() -> void:
+	var scene_root: Node = get_parent()
+	if scene_root == null:
+		return
+	var east_net: Node = scene_root.get_node_or_null("EastGoal/GoalNet")
+	if east_net != null:
+		for ch: Node in east_net.get_children():
+			if ch is MeshInstance3D:
+				var mi := ch as MeshInstance3D
+				if _east_net_mat == null:
+					var base_m: Material = mi.get_active_material(0)
+					if base_m is ShaderMaterial:
+						_east_net_mat = (base_m as ShaderMaterial).duplicate() as ShaderMaterial
+				if _east_net_mat != null:
+					mi.material_override = _east_net_mat
+	var west_net: Node = scene_root.get_node_or_null("WestGoal/GoalNet")
+	if west_net != null:
+		for ch: Node in west_net.get_children():
+			if ch is MeshInstance3D:
+				var mi := ch as MeshInstance3D
+				if _west_net_mat == null:
+					var base_m: Material = mi.get_active_material(0)
+					if base_m is ShaderMaterial:
+						_west_net_mat = (base_m as ShaderMaterial).duplicate() as ShaderMaterial
+				if _west_net_mat != null:
+					mi.material_override = _west_net_mat
+
+
+func _setup_vfx() -> void:
+	var scene_root: Node = get_parent()
+	if scene_root == null:
+		return
+	_match_vfx = scene_root.get_node_or_null("MatchVFX") as MatchVFX
+	if _match_vfx == null:
+		_match_vfx = MATCH_VFX_SCRIPT.new() as MatchVFX
+		_match_vfx.name = "MatchVFX"
+		scene_root.call_deferred("add_child", _match_vfx)
+
+
+func _ensure_ground_shadow(actor: Node3D) -> void:
+	if actor == null or actor.get_node_or_null("PlayerGroundShadow") != null:
+		return
+	var sh := PLAYER_GROUND_SHADOW_SCRIPT.new() as MeshInstance3D
+	sh.name = "PlayerGroundShadow"
+	actor.add_child(sh)
+
 
 func _update_tactical_indicators() -> void:
 	if is_instance_valid(_overhead_cursor):
@@ -957,6 +1142,7 @@ func _configure_existing_nodes() -> void:
 			pvis.call("apply_kit_colors", HOME_KIT_JERSEY, HOME_KIT_SHORTS, HOME_KIT_SOCKS)
 		if pvis != null and pvis.has_method("apply_player_identity") and PLAYER_START_SLOT < _home_identities.size():
 			pvis.call("apply_player_identity", _home_identities[PLAYER_START_SLOT])
+		_ensure_ground_shadow(_player)
 		if pvis != null and pvis.has_method("bind_ball") and _ball != null:
 			pvis.call("bind_ball", _ball)
 		if _player.has_method("set_match_context"):
@@ -978,6 +1164,7 @@ func _configure_existing_nodes() -> void:
 		_home_gk.velocity = Vector3.ZERO
 		if _home_gk.has_method("set_match_context"):
 			_home_gk.call("set_match_context", _match_context)
+		_ensure_ground_shadow(_home_gk)
 		_home_gk.reset_physics_interpolation()
 
 	if _away_gk != null:
@@ -994,6 +1181,7 @@ func _configure_existing_nodes() -> void:
 		_away_gk.velocity = Vector3.ZERO
 		if _away_gk.has_method("set_match_context"):
 			_away_gk.call("set_match_context", _match_context)
+		_ensure_ground_shadow(_away_gk)
 		_away_gk.reset_physics_interpolation()
 
 	if _ball != null:
@@ -1139,6 +1327,7 @@ func _create_ai_player(
 		var id_list: Array[Dictionary] = _home_identities if side == MatchContext.TeamSide.HOME else _away_identities
 		if slot_idx >= 0 and slot_idx < id_list.size():
 			vis.call("apply_player_identity", id_list[slot_idx])
+	_ensure_ground_shadow(ai)
 	if vis.has_method("bind_ball") and _ball != null:
 		vis.call("bind_ball", _ball)
 
@@ -1353,6 +1542,8 @@ func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_d
 		_match_audio.play_kick(kick_type)
 	if kick_type == &"shot" and _camera != null and _camera.has_method("add_impact_shake"):
 		_camera.call("add_impact_shake", 0.24, 0.18)
+	if _match_vfx != null and kick_type == &"shot":
+		_match_vfx.spawn_turf_burst(_contact_world_pos, _kick_dir, 1.1)
 	if _capture_manager != null:
 		var actor_name: String = actor.name if is_instance_valid(actor) else "unknown"
 		var ev_type: String = "pass"
@@ -1368,6 +1559,10 @@ func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_d
 		var was_throw_in: bool = (_set_piece_type == SetPieceType.THROW_IN)
 		var was_direct_restart: bool = (was_throw_in or _set_piece_type == SetPieceType.CORNER_KICK or _set_piece_type == SetPieceType.GOAL_KICK)
 		if was_throw_in and _ball != null and _ball.has_method("request_serve"):
+			if is_instance_valid(actor):
+				var t_vis: Node = actor.get_node_or_null("PlayerVisual")
+				if t_vis != null and t_vis.has_method("on_throw_in_started"):
+					t_vis.call("on_throw_in_started")
 			var t_pos: Vector3 = _ball.global_position
 			var throw_dir := Vector3(_kick_dir.x, 0.0, _kick_dir.z)
 			throw_dir = throw_dir.normalized() if throw_dir.length_squared() > 0.001 else Vector3.FORWARD
@@ -1385,6 +1580,8 @@ func _on_actor_kick_executed(actor: Node3D, _contact_world_pos: Vector3, _kick_d
 func _on_actor_tackle_started(_lunge_dir: Vector3, actor: Node3D) -> void:
 	if _match_audio != null:
 		_match_audio.play_tackle()
+	if _match_vfx != null and is_instance_valid(actor):
+		_match_vfx.spawn_turf_burst(actor.global_position, _lunge_dir, 1.0)
 	if _capture_manager != null:
 		_capture_manager.record_event("tackle", actor.name if is_instance_valid(actor) else "unknown")
 
@@ -1397,6 +1594,19 @@ func _on_gk_dive_started(side: StringName, _is_high: bool, _target_world_pos: Ve
 func _on_ball_net_hit(impact_speed: float) -> void:
 	if _match_audio != null:
 		_match_audio.play_net_hit(impact_speed)
+	if _ball != null:
+		var bp: Vector3 = _ball.global_position
+		var strength: float = clampf(impact_speed * 0.042, 0.16, 0.65)
+		if bp.x >= 0.0 and _east_net_mat != null:
+			_east_ripple_time = 0.0
+			_east_net_mat.set_shader_parameter("impact_pos", bp)
+			_east_net_mat.set_shader_parameter("impact_time", 0.0)
+			_east_net_mat.set_shader_parameter("impact_strength", strength)
+		elif bp.x < 0.0 and _west_net_mat != null:
+			_west_ripple_time = 0.0
+			_west_net_mat.set_shader_parameter("impact_pos", bp)
+			_west_net_mat.set_shader_parameter("impact_time", 0.0)
+			_west_net_mat.set_shader_parameter("impact_strength", strength)
 
 
 func _on_ball_post_hit(impact_speed: float) -> void:
