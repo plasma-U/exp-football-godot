@@ -253,7 +253,7 @@ def _author_kick_clip(
         keyframe_all_bones(arm_obj, f)
 
     metrics = _audit_kick_clip(arm_obj, action_name, frame_start, frame_end, expected_duration_s, boots_obj)
-    save_anim_blend_and_export(arm_obj, action, blend_path, glb_path, interpolation="LINEAR")
+    save_anim_blend_and_export(arm_obj, action, blend_path, glb_path, interpolation="BEZIER")
     audit_reimported_glb(glb_path, action_name, expected_duration_s)
     return metrics
 

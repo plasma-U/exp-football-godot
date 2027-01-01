@@ -158,55 +158,114 @@ def _finalize_mesh_object(name: str, bm: bmesh.types.BMesh) -> bpy.types.Object:
 
 
 def _head_shape(theta: float, cx: float, sy: float, rx: float, ry: float, z_norm: float):
-    """Subtle athletic skull/jaw shaping facing -Y (sin(theta) < 0 is front)."""
+    """Athletic cranial, cheekbone, orbital socket, brow, nose, lip, and jaw shaping (-Y = front)."""
     lx = cx * rx
     ly = sy * ry
-    # Slight cheek/jaw taper on front lower face.
     if sy < 0.0:
-        front_factor = -sy
-        jaw_taper = max(0.0, 1.0 - z_norm * 1.4)
-        lx *= 1.0 - 0.14 * front_factor * jaw_taper
-        # Subtle chin/brow projection facing -Y.
-        if 0.08 < z_norm < 0.28:
-            ly -= 0.010 * (front_factor ** 2)
-        elif 0.50 < z_norm < 0.68:
-            ly -= 0.008 * (front_factor ** 3)
-        elif 0.36 < z_norm < 0.50:
-            # Subtle stylized nose bridge ridge.
-            ly -= 0.015 * (front_factor ** 8)
+        front = -sy
+        center_mask = max(0.0, 1.0 - abs(cx) * 1.15)
+        # Taper lower jaw cleanly toward chin while retaining athletic masseter width.
+        jaw_taper = max(0.0, 1.0 - z_norm * 1.55)
+        lx *= 1.0 - 0.17 * front * jaw_taper
+        # Subtle cheekbone (zygomatic) widening at mid-face.
+        cheek_band = math.exp(-((z_norm - 0.36) / 0.14) ** 2)
+        side_cheek = max(0.0, abs(cx) - 0.28) * front
+        lx *= 1.0 + 0.065 * cheek_band * side_cheek
+        # Subtle temple hollow above brow edges.
+        temple_band = math.exp(-((z_norm - 0.66) / 0.14) ** 2)
+        lx *= 1.0 - 0.035 * temple_band * (abs(cx) ** 1.6) * front
+        # Chin & jaw shelf facing -Y.
+        chin_band = math.exp(-((z_norm - 0.14) / 0.10) ** 2)
+        ly -= 0.013 * chin_band * (front ** 2.2)
+        # Subtle lip / mouth contour.
+        lip_band = math.exp(-((z_norm - 0.25) / 0.045) ** 2)
+        ly -= 0.006 * lip_band * (front ** 4.0)
+        # Brow ridge framing the eye sockets.
+        brow_band = math.exp(-((z_norm - 0.61) / 0.075) ** 2)
+        ly -= 0.010 * brow_band * (front ** 2.4)
+        # Recessed orbital eye sockets (left and right of midline).
+        eye_z = math.exp(-((z_norm - 0.51) / 0.075) ** 2)
+        eye_x = math.exp(-((abs(cx) - 0.34) / 0.18) ** 2)
+        ly += 0.0095 * eye_z * eye_x * (front ** 1.6)
+        # Sculpted nose bridge and tip tapering cleanly downward.
+        nose_band = math.exp(-((z_norm - 0.42) / 0.105) ** 2)
+        nose_tip = math.exp(-((z_norm - 0.355) / 0.048) ** 2)
+        ly -= (0.016 * nose_band + 0.008 * nose_tip) * (front ** 9.0) * (0.4 + 0.6 * center_mask)
+        # Slight forehead slope above brow.
+        if z_norm > 0.72:
+            ly += 0.006 * ((z_norm - 0.72) / 0.28) * front
     else:
-        # Fuller occipital cranium toward +Y.
-        back_factor = sy
-        if 0.35 < z_norm < 0.85:
-            ly += 0.007 * back_factor
+        # Fuller occipital cranium and defined nape taper toward +Y.
+        back = sy
+        if 0.35 < z_norm < 0.88:
+            ly += 0.009 * back * math.sin(min(1.0, (z_norm - 0.30) / 0.62) * math.pi)
+        elif z_norm < 0.22:
+            ly -= 0.006 * (1.0 - z_norm / 0.22) * (back ** 1.5)
     return lx, ly
 
 
+def _add_sculpted_ear(
+    bm: bmesh.types.BMesh,
+    side: float,
+    x_attach: float,
+    y_center: float,
+    z_center: float,
+    scale: float = 1.0,
+) -> None:
+    """Append a compact, anatomically angled outer ear shell seamlessly embedded in the head."""
+    # Ear loops stack outward along X*side with swept-back C-curve contour.
+    layers = [
+        (0.000, 0.002 * scale, 0.016 * scale, 0.029 * scale),  # base embedded in skull
+        (0.008 * side * scale, 0.004 * scale, 0.014 * scale, 0.027 * scale),  # mid concha flare
+        (0.013 * side * scale, 0.007 * scale, 0.011 * scale, 0.022 * scale),  # outer helix rim
+        (0.010 * side * scale, 0.006 * scale, 0.007 * scale, 0.016 * scale),  # inner hollow rim
+    ]
+    segs = 8
+    rings = []
+    for dx, dy, ry, rz in layers:
+        ring = []
+        for i in range(segs):
+            th = (2.0 * math.pi * i) / segs
+            cy = math.cos(th)
+            sz = math.sin(th)
+            # Taper ear lobe at bottom (sz < 0) and flare helix slightly at top-back.
+            lobe_taper = 0.72 if sz < -0.35 else 1.0
+            py = y_center + dy + cy * ry * lobe_taper + (0.003 * scale if sz > 0.2 and cy > 0.0 else 0.0)
+            pz = z_center + sz * rz
+            px = x_attach + dx + (0.002 * side * scale * max(0.0, cy))
+            ring.append(bm.verts.new(Vector((px, py, pz))))
+        if side < 0.0:
+            ring = list(reversed(ring))
+        rings.append(ring)
+    _bridge_rings(bm, rings, cap_start=True, cap_end=True)
+
+
 def _build_body() -> bpy.types.Object:
-    """Build Mesh_Body: head, neck, bare arms + mitten hands, and knees/lower thighs."""
+    """Build Mesh_Body: sculpted head + ears, neck, athletic arms + thumb/finger hands, and knees."""
     bm = bmesh.new()
     u_world = Vector((1.0, 0.0, 0.0))
     v_world = Vector((0.0, 1.0, 0.0))
 
-    # --- Head + Neck (continuous loft for seamless jaw/neck transition) ---
-    # Front faces -Y. Crown of skull sits at Z = 1.772 (hair reaches 1.800).
+    # --- Head + Neck (higher-res continuous loft for sculpted orbital, jaw, and nose form) ---
     head_neck_profiles = [
         # (z, y_offset, rx, ry, z_norm_for_head)
-        (1.440, 0.010, 0.068, 0.068, -1.0),  # tucked inside collar
-        (1.475, 0.008, 0.059, 0.061, -1.0),  # base of neck
-        (1.515, 0.002, 0.056, 0.058, -1.0),  # mid neck
-        (1.548, -0.004, 0.057, 0.062, -1.0),  # upper neck / throat
-        (1.564, -0.012, 0.062, 0.072, 0.02),  # jawline start
-        (1.588, -0.014, 0.071, 0.088, 0.16),  # chin / jaw
-        (1.622, -0.008, 0.079, 0.097, 0.32),  # cheeks / lower mid-face
-        (1.658, -0.002, 0.083, 0.102, 0.50),  # brow / nose bridge / ears level
-        (1.696, 0.003, 0.083, 0.102, 0.68),  # forehead / temples
-        (1.732, 0.006, 0.076, 0.094, 0.82),  # upper cranium
+        (1.440, 0.010, 0.072, 0.070, -1.0),  # trapezius/collar base
+        (1.472, 0.008, 0.060, 0.061, -1.0),  # lower neck
+        (1.512, 0.002, 0.056, 0.058, -1.0),  # mid neck
+        (1.546, -0.004, 0.057, 0.062, -1.0), # throat / upper neck
+        (1.564, -0.012, 0.061, 0.072, 0.03), # jaw under-plane
+        (1.584, -0.014, 0.070, 0.087, 0.14), # chin / mandible
+        (1.608, -0.011, 0.076, 0.094, 0.25), # lips / mouth plane
+        (1.630, -0.007, 0.080, 0.098, 0.37), # cheekbones / nose tip
+        (1.650, -0.004, 0.082, 0.100, 0.49), # orbital eye socket level
+        (1.672, -0.001, 0.083, 0.102, 0.61), # brow ridge / upper ear
+        (1.698, 0.003, 0.083, 0.102, 0.72),  # forehead / temples
+        (1.732, 0.006, 0.076, 0.094, 0.84),  # upper cranium
         (1.758, 0.006, 0.055, 0.068, 0.93),  # crown taper
         (1.772, 0.005, 0.024, 0.029, 0.98),  # top skull cap
     ]
     head_rings = []
-    segs_head = 20
+    segs_head = 26
     for z, y_off, rx, ry, zn in head_neck_profiles:
         fn = None
         if zn >= 0.0:
@@ -216,7 +275,11 @@ def _build_body() -> bpy.types.Object:
         )
     _bridge_rings(bm, head_rings, cap_start=True, cap_end=True)
 
-    # --- Bare Arms + Stylized Mitten Hands (Left +X, Right mirrored -X) ---
+    # Symmetric sculpted outer ears sitting slightly behind face midline (+Y).
+    for side in (1.0, -1.0):
+        _add_sculpted_ear(bm, side, x_attach=0.076 * side, y_center=0.009, z_center=1.648, scale=1.0)
+
+    # --- Bare Arms + Athletic Palm/Finger Block + Separate Thumb ---
     arm_segs = 14
     for side in (1.0, -1.0):
         sh_pos = Vector((SHOULDER_X * side, SHOULDER_Y, SHOULDER_Z))
@@ -225,64 +288,87 @@ def _build_body() -> bpy.types.Object:
         d_fo = Vector((ARM_DIR_FORE.x * side, ARM_DIR_FORE.y, ARM_DIR_FORE.z)).normalized()
         wr_pos = Vector((WRIST_POS_L.x * side, WRIST_POS_L.y, WRIST_POS_L.z))
 
-        # Stations from deep inside sleeve through elbow, forearm, wrist, and mitten hand.
         stations = [
-            # (center, tangent, rx, ry)
-            (sh_pos + d_up * 0.075, d_up, 0.052, 0.054),  # tucked inside jersey sleeve
-            (sh_pos + d_up * 0.165, d_up, 0.049, 0.051),  # bicep exit zone
-            (el_pos - d_up * 0.042, d_up, 0.043, 0.045),  # elbow upper loop
+            (sh_pos + d_up * 0.075, d_up, 0.053, 0.055),  # tucked inside sleeve
+            (sh_pos + d_up * 0.160, d_up, 0.051, 0.053),  # bicep muscle bulge
+            (el_pos - d_up * 0.042, d_up, 0.044, 0.046),  # elbow upper loop
             (el_pos, (d_up + d_fo).normalized(), 0.041, 0.044),  # elbow crease
-            (el_pos + d_fo * 0.042, d_fo, 0.043, 0.046),  # elbow lower loop
-            (el_pos + d_fo * 0.105, d_fo, 0.042, 0.045),  # forearm muscle bulge
+            (el_pos + d_fo * 0.044, d_fo, 0.045, 0.048),  # brachioradialis bulge
+            (el_pos + d_fo * 0.105, d_fo, 0.043, 0.046),  # mid forearm taper
             (el_pos + d_fo * 0.190, d_fo, 0.034, 0.037),  # lower forearm
-            (wr_pos, d_fo, 0.027, 0.032),                 # wrist
-            # Stylized mitten hand (flattened laterally, wider front-to-back)
-            (wr_pos + d_fo * 0.032, d_fo, 0.024, 0.042),  # heel of palm
-            (wr_pos + d_fo * 0.075, d_fo, 0.021, 0.046),  # palm widest
-            (wr_pos + d_fo * 0.120, d_fo, 0.017, 0.040),  # knuckle taper
-            (wr_pos + d_fo * 0.155, d_fo, 0.012, 0.026),  # fingertips
+            (wr_pos, d_fo, 0.026, 0.032),                 # wrist
+            # Athletic palm + gently curled 4-finger silhouette.
+            (wr_pos + d_fo * 0.032, d_fo, 0.022, 0.041),  # heel of palm
+            (wr_pos + d_fo * 0.072, d_fo, 0.019, 0.045),  # palm widest / knuckles
+            (wr_pos + d_fo * 0.112, d_fo, 0.015, 0.041),  # proximal finger bend
+            (wr_pos + d_fo * 0.146, d_fo, 0.012, 0.031),  # mid fingers curled slightly inward
+            (wr_pos + d_fo * 0.162, d_fo, 0.009, 0.020),  # fingertips
         ]
 
         arm_rings = []
-        # Deterministic frame aligned to anatomical front (-Y) so hands flatten consistently.
         for idx, (ctr, tang, rx, ry) in enumerate(stations):
             v_ax = Vector((0.0, 1.0, 0.0))
             v_ax = (v_ax - tang * v_ax.dot(tang)).normalized()
             u_ax = v_ax.cross(tang).normalized() * side
-            # Add subtle thumb projection toward -Y on palm station.
+            # Subtle natural inward curl of fingers on stations >= 10.
+            curl_ctr = ctr
+            if idx >= 10:
+                curl_ctr = ctr - u_ax * (0.004 * (idx - 9))
+            # Subtle knuckle ridge on station 9.
             if idx == 9:
-                def _palm_fn(th, cx, sy, _rx, _ry):
+                def _knuckle_fn(th, cx, sy, _rx, _ry):
                     lx = cx * _rx
                     ly = sy * _ry
-                    if sy < -0.3:
-                        ly -= 0.012 * ((-sy - 0.3) / 0.7)
+                    if cx > 0.2:
+                        lx += 0.003 * math.cos(sy * 6.0) * cx
                     return lx, ly
-                fn = _palm_fn
+                fn = _knuckle_fn
             else:
                 fn = None
-            ring = _add_loft_ring(bm, ctr, u_ax, v_ax, rx, ry, arm_segs, shape_fn=fn)
+            ring = _add_loft_ring(bm, curl_ctr, u_ax, v_ax, rx, ry, arm_segs, shape_fn=fn)
             if side < 0.0:
                 ring = list(reversed(ring))
             arm_rings.append(ring)
         _bridge_rings(bm, arm_rings, cap_start=True, cap_end=True)
 
-    # --- Bare Knees & Lower Thighs (bridging shorts bottom and sock top) ---
-    knee_segs = 16
+        # Articulated separate thumb pointing forward (-v_ax) and slightly inward (-u_ax).
+        v_ax = Vector((0.0, 1.0, 0.0))
+        v_ax = (v_ax - d_fo * v_ax.dot(d_fo)).normalized()
+        u_ax = v_ax.cross(d_fo).normalized() * side
+        thumb_base = wr_pos + d_fo * 0.030 - v_ax * 0.030 - u_ax * 0.006
+        thumb_dir = (d_fo * 0.72 - v_ax * 0.65 - u_ax * 0.24).normalized()
+        tv_ax = (v_ax - thumb_dir * v_ax.dot(thumb_dir)).normalized()
+        tu_ax = tv_ax.cross(thumb_dir).normalized() * side
+        thumb_rings = []
+        for tdist, trx, try_ in ((0.000, 0.012, 0.013), (0.024, 0.011, 0.012), (0.050, 0.009, 0.010), (0.068, 0.006, 0.007)):
+            tring = _add_loft_ring(bm, thumb_base + thumb_dir * tdist, tu_ax, tv_ax, trx, try_, 8)
+            if side < 0.0:
+                tring = list(reversed(tring))
+            thumb_rings.append(tring)
+        _bridge_rings(bm, thumb_rings, cap_start=True, cap_end=True)
+
+    # --- Bare Knees & Lower Thighs (athletic quadriceps & patella contour) ---
+    knee_segs = 18
     knee_profiles = [
-        # (z, y_off, rx, ry)
-        (0.625, 0.002, 0.072, 0.076),  # tucked cleanly inside shorts hem
-        (0.575, 0.000, 0.064, 0.068),  # just below shorts hem
-        (0.532, -0.004, 0.059, 0.063),  # knee upper deformation loop
-        (0.500, -0.008, 0.057, 0.061),  # knee center (patella slightly forward -Y)
-        (0.468, -0.003, 0.055, 0.059),  # knee lower deformation loop
-        (0.425, 0.003, 0.054, 0.057),  # tucked inside sock cuff
+        (0.625, 0.002, 0.074, 0.078, 0.004),  # tucked cleanly inside shorts hem
+        (0.575, 0.000, 0.066, 0.070, 0.004),  # lower quad
+        (0.532, -0.005, 0.060, 0.064, 0.005), # upper knee
+        (0.500, -0.009, 0.057, 0.062, 0.006), # patella forward (-Y)
+        (0.468, -0.004, 0.055, 0.059, 0.002), # lower knee taper
+        (0.425, 0.003, 0.054, 0.057, 0.000),  # tucked inside sock cuff
     ]
     for side in (1.0, -1.0):
         x_ctr = LEG_X * side
         rings = []
-        for z, y_off, rx, ry in knee_profiles:
+        for z, y_off, rx, ry, patella in knee_profiles:
+            def _knee_fn(th, cx, sy, _rx, _ry, _pat=patella):
+                lx = cx * _rx
+                ly = sy * _ry
+                if sy < 0.0:
+                    ly -= _pat * ((-sy) ** 3.0)
+                return lx, ly
             rings.append(
-                _add_loft_ring(bm, Vector((x_ctr, y_off, z)), u_world, v_world, rx, ry, knee_segs)
+                _add_loft_ring(bm, Vector((x_ctr, y_off, z)), u_world, v_world, rx, ry, knee_segs, shape_fn=_knee_fn)
             )
         _bridge_rings(bm, rings, cap_start=True, cap_end=True)
 
@@ -297,7 +383,7 @@ def _build_hair() -> bpy.types.Object:
 
     # Build a thick closed athletic hair shell sitting cleanly over the cranium.
     # Outer profile wraps lower at back/sides and rises with a swept crest at forehead.
-    def _hair_ring(z_base: float, rx: float, ry: float, y_off: float, front_lift: float, back_drop: float, crest_lift: float, segs: int):
+    def _hair_ring(z_base: float, rx: float, ry: float, y_off: float, front_lift: float, back_drop: float, crest_lift: float, segs: int, texture_amp: float = 0.0):
         ring = []
         for i in range(segs):
             theta = (2.0 * math.pi * i) / segs
@@ -310,26 +396,34 @@ def _build_hair() -> bpy.types.Object:
             if sy < 0.0:
                 f = -sy
                 z += front_lift * f
-                # Slight forward athletic crest/quiff silhouette on forehead.
-                ly -= 0.012 * crest_lift * (f ** 2)
-                z += 0.010 * crest_lift * (f ** 2)
+                # Tapered athletic front hairline with subtle swept texture.
+                ly -= 0.011 * crest_lift * (f ** 2)
+                z += 0.009 * crest_lift * (f ** 2)
+                # Subtle side temple tuck for natural hairline framing.
+                if 0.35 < abs(cx) < 0.85:
+                    z += 0.008 * f * abs(cx)
             else:
                 b = sy
                 z -= back_drop * b
-                # Tapered nape silhouette at rear.
-                ly += 0.008 * b
+                # Clean tapered nape.
+                ly += 0.006 * b
+            if texture_amp > 0.0:
+                wave = math.sin(theta * 5.0 + 0.6) * texture_amp + math.cos(theta * 3.0) * texture_amp * 0.5
+                lx += cx * wave
+                ly += sy * wave
+                z += abs(wave) * 0.45
             ring.append(bm.verts.new(Vector((lx, y_off + ly, z))))
         return ring
 
-    segs = 20
-    # Start tucked slightly inward at hairline rim -> expand cleanly over skull -> crown -> top crest.
+    segs = 24
+    # Tapered athletic fade on sides/back with textured volume on crown.
     rings = [
-        _hair_ring(1.652, 0.077, 0.094, 0.004, front_lift=0.058, back_drop=0.048, crest_lift=0.0, segs=segs),  # inner tucked rim
-        _hair_ring(1.656, 0.088, 0.107, 0.004, front_lift=0.056, back_drop=0.052, crest_lift=0.2, segs=segs),  # hairline edge
-        _hair_ring(1.692, 0.091, 0.111, 0.005, front_lift=0.040, back_drop=0.032, crest_lift=0.8, segs=segs),  # temple/side volume
-        _hair_ring(1.732, 0.086, 0.106, 0.005, front_lift=0.022, back_drop=0.016, crest_lift=1.2, segs=segs),  # upper hair mass
-        _hair_ring(1.766, 0.070, 0.089, 0.001, front_lift=0.012, back_drop=0.008, crest_lift=1.1, segs=segs),  # crown ridge
-        _hair_ring(1.787, 0.044, 0.058, -0.005, front_lift=0.004, back_drop=0.004, crest_lift=0.6, segs=segs), # crest peak plateau
+        _hair_ring(1.652, 0.077, 0.094, 0.004, front_lift=0.056, back_drop=0.048, crest_lift=0.0, segs=segs, texture_amp=0.0),
+        _hair_ring(1.657, 0.087, 0.106, 0.004, front_lift=0.054, back_drop=0.050, crest_lift=0.18, segs=segs, texture_amp=0.0012),
+        _hair_ring(1.693, 0.090, 0.110, 0.005, front_lift=0.038, back_drop=0.030, crest_lift=0.72, segs=segs, texture_amp=0.0022),
+        _hair_ring(1.732, 0.086, 0.105, 0.005, front_lift=0.020, back_drop=0.015, crest_lift=1.15, segs=segs, texture_amp=0.0028),
+        _hair_ring(1.766, 0.071, 0.089, 0.001, front_lift=0.011, back_drop=0.007, crest_lift=1.08, segs=segs, texture_amp=0.0022),
+        _hair_ring(1.787, 0.045, 0.058, -0.005, front_lift=0.004, back_drop=0.004, crest_lift=0.60, segs=segs, texture_amp=0.0010),
     ]
     _bridge_rings(bm, rings, cap_start=True, cap_end=False)
 
@@ -390,6 +484,11 @@ def _build_jersey() -> bpy.types.Object:
             cx = math.cos(theta)
             sy = math.sin(theta)
             lx, ly = _torso_shape(theta, cx, sy, rx, ry, cp, bp, sq)
+            # Subtle natural cloth drapery ripple near lower waist/hem.
+            if 0.99 < z < 1.16:
+                ripple = 0.0022 * math.sin(theta * 6.0) * (1.0 - (z - 0.99) / 0.17)
+                lx += cx * ripple
+                ly += sy * ripple
             dz = -dip * ((-sy) ** 2) if sy < 0.0 else 0.0
             ring.append(bm.verts.new(Vector((lx, y_off + ly, z + dz))))
         rings.append(ring)
@@ -406,13 +505,13 @@ def _build_jersey() -> bpy.types.Object:
 
         sleeve_stations = [
             # (dist_along_arm, rx, ry)
-            (-0.042, 0.056, 0.060),  # tapered cleanly inside rounded torso shoulder
-            (0.000, 0.070, 0.076),   # smooth rounded deltoid cap
-            (0.038, 0.069, 0.074),   # upper sleeve swell
-            (0.098, 0.066, 0.069),   # mid upper sleeve
-            (0.155, 0.063, 0.065),   # lower sleeve
-            (0.190, 0.064, 0.066),   # subtle athletic cuff edge
-            (0.180, 0.054, 0.056),   # inner cuff thickness tuck
+            (-0.055, 0.052, 0.056),  # deeply tucked inside rounded torso shoulder
+            (-0.004, 0.062, 0.068),  # smooth flush deltoid transition (no boxy bump)
+            (0.038, 0.064, 0.069),   # upper sleeve contour
+            (0.098, 0.062, 0.066),   # mid upper sleeve
+            (0.155, 0.060, 0.063),   # lower sleeve
+            (0.190, 0.061, 0.064),   # subtle athletic cuff edge
+            (0.180, 0.052, 0.054),   # inner cuff thickness tuck
         ]
         s_rings = []
         for dist, rx, ry in sleeve_stations:
@@ -514,6 +613,10 @@ def _build_socks() -> bpy.types.Object:
                 ly = sy * ry
                 if sy > 0.0:
                     ly += cp * (sy ** 1.6)
+                # Subtle molded shin-guard profile along front shin (-Y).
+                if sy < 0.0 and 0.16 < z < 0.38:
+                    sg = math.sin(((z - 0.16) / 0.22) * math.pi)
+                    ly -= 0.0055 * sg * ((-sy) ** 2.2)
                 ring.append(bm.verts.new(Vector((x_ctr + lx, y_off + ly, z))))
             rings.append(ring)
         _bridge_rings(bm, rings, cap_start=True, cap_end=True)
@@ -543,22 +646,24 @@ def _build_boots() -> bpy.types.Object:
     # Ring vertex layout (14 verts around cross-section in X-Z plane):
     # Flat bottom plate with sharp sole rim so boot orientation reads cleanly from side.
     def _boot_ring(x_ctr: float, y: float, hw: float, z_bot: float, z_top: float) -> List[bmesh.types.BMVert]:
-        sole_h = min(z_bot + 0.014, z_top - 0.008)
+        sole_h = min(z_bot + 0.015, z_top - 0.008)
         mid_h = z_bot + (z_top - z_bot) * 0.56
+        # Sculpt subtle instep lace ridge for mid/forefoot stations.
+        lace_ridge = 0.004 if -0.13 < y < -0.02 else 0.0
         # Ordered CCW looking from +Y toward -Y.
         pts = [
             (0.00, z_bot),
             (hw * 0.62, z_bot),
             (hw * 0.94, z_bot + 0.002 if z_bot == 0.0 else z_bot),
-            (hw * 1.00, sole_h),
+            (hw * 1.02, sole_h),
             (hw * 0.95, mid_h),
             (hw * 0.72, z_top * 0.84 + z_bot * 0.16),
-            (hw * 0.34, z_top),
-            (0.00, z_top + 0.002),
-            (-hw * 0.34, z_top),
+            (hw * 0.33, z_top),
+            (0.00, z_top + 0.002 + lace_ridge),
+            (-hw * 0.33, z_top),
             (-hw * 0.72, z_top * 0.84 + z_bot * 0.16),
             (-hw * 0.95, mid_h),
-            (-hw * 1.00, sole_h),
+            (-hw * 1.02, sole_h),
             (-hw * 0.94, z_bot + 0.002 if z_bot == 0.0 else z_bot),
             (-hw * 0.62, z_bot),
         ]
@@ -653,7 +758,7 @@ def main() -> None:
     assert abs(mins.z) <= 0.002, f"Boot soles not at Z=0: {mins.z}"
     assert abs(maxs.z - 1.80) <= 0.01, f"Top height not 1.80m: {maxs.z}"
     assert sym_err <= 0.002, f"Bilateral symmetry error too large: {sym_err}"
-    assert 2500 <= total_tris <= 6000, f"Triangle count outside [2500, 6000]: {total_tris}"
+    assert 2500 <= total_tris <= 8000, f"Triangle count outside [2500, 8000]: {total_tris}"
     for o in objs:
         assert len(o.vertex_groups) == 0, f"Unexpected vertex groups on {o.name}"
         assert tuple(round(s, 4) for s in o.scale) == (1.0, 1.0, 1.0), f"Unapplied scale on {o.name}"

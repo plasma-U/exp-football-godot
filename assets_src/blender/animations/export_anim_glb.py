@@ -420,13 +420,19 @@ def align_stance_feet_to_floor(
     hips_world_offset: Vector,
     floor_target_z: float = 0.0,
     min_allowed_offset_z: float = -0.30,
+    flight_lift_z: float = 0.0,
 ) -> float:
-    """Solve Hips vertical offset shift so the lowest foot sole rests at >= floor_target_z."""
+    """Solve Hips vertical offset shift so the lowest foot sole rests at >= floor_target_z + flight_lift_z.
+
+    When flight_lift_z > 0.0, running/sprinting cycles achieve authentic airborne flight phase
+    while guaranteeing zero ground clipping during stance.
+    """
+    target_z = floor_target_z + max(0.0, flight_lift_z)
     set_bone_world_delta_location(arm_obj, "Hips", hips_world_offset)
     bpy.context.view_layer.update()
     lowest = compute_boot_min_z(arm_obj, None)
-    if lowest < floor_target_z:
-        shift = floor_target_z - lowest
+    if lowest < target_z:
+        shift = target_z - lowest
         new_z = max(min_allowed_offset_z, hips_world_offset.z + shift)
         set_bone_world_delta_location(arm_obj, "Hips", Vector((hips_world_offset.x, hips_world_offset.y, new_z)))
         bpy.context.view_layer.update()

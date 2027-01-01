@@ -118,8 +118,15 @@ def _mark_natural_seams(obj: bpy.types.Object) -> None:
     bm.free()
 
 
+from apply_player_uv_materials import (
+    _connected_face_islands,
+    _island_bbox,
+    _map_cylindrical_island,
+)
+
+
 def _unwrap_object_uv(obj: bpy.types.Object) -> None:
-    """Create single UVMap, unwrap cleanly with smart_project + average scale + pack."""
+    """Create deterministic anatomical UVMap per goalkeeper part matching procedural PBR kit zones."""
     mesh = obj.data
     while len(mesh.uv_layers) > 0:
         mesh.uv_layers.remove(mesh.uv_layers[0])
@@ -127,26 +134,81 @@ def _unwrap_object_uv(obj: bpy.types.Object) -> None:
     mesh.uv_layers.active = uv_layer
     uv_layer.active_render = True
 
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.faces.ensure_lookup_table()
+    bm.faces.index_update()
+    bm.normal_update()
+    uv_bm = bm.loops.layers.uv.verify()
 
-    _mark_natural_seams(obj)
+    islands = _connected_face_islands(bm)
+    name = obj.name
+    h_scale = TARGET_HEIGHT / 1.800
 
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(
-        angle_limit=math.radians(66.0),
-        margin_method="SCALED",
-        island_margin=0.02,
-        area_weight=0.0,
-        correct_aspect=True,
-        scale_to_bounds=False,
-    )
-    bpy.ops.uv.select_all(action="SELECT")
-    bpy.ops.uv.average_islands_scale(scale_uv=False, shear=False)
-    bpy.ops.uv.pack_islands(rotate=True, margin_method="SCALED", margin=0.02)
-    bpy.ops.object.mode_set(mode="OBJECT")
+    if name == "Mesh_Jersey":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            cx = 0.5 * (x0 + x1)
+            if abs(cx) < 0.08:
+                _map_cylindrical_island(comp, uv_bm, (0.0, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.02, 0.70), (0.04, 0.96))
+            elif cx > 0.0:
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.73, 0.97), (0.52, 0.96))
+            else:
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.73, 0.97), (0.04, 0.48))
+    elif name == "Mesh_Shorts":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            cx = 0.5 * (x0 + x1)
+            if abs(cx) < 0.05:
+                _map_cylindrical_island(comp, uv_bm, (0.0, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.02, 0.48), (0.04, 0.96))
+            elif cx > 0.0:
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.51, 0.74), (0.04, 0.96))
+            else:
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.76, 0.98), (0.04, 0.96))
+    elif name == "Mesh_Socks":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            cx = 0.5 * (x0 + x1)
+            u_rng = (0.03, 0.48) if cx > 0.0 else (0.52, 0.97)
+            _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), u_rng, (0.04, 0.96))
+    elif name == "Mesh_Boots":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            cx = 0.5 * (x0 + x1)
+            u_rng = (0.03, 0.48) if cx > 0.0 else (0.52, 0.97)
+            _map_cylindrical_island(comp, uv_bm, (cx, y0, 0.045), (0, 1, 0), (0, 0, -1), u_rng, (0.04, 0.96))
+    elif name == "Mesh_Hair":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            _map_cylindrical_island(comp, uv_bm, (0.0, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.03, 0.97), (0.04, 0.96))
+    elif name == "Mesh_Gloves":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            cx = 0.5 * (x0 + x1)
+            is_thumb = (z1 - z0) < 0.12
+            if not is_thumb:
+                u_rng = (0.03, 0.46) if cx > 0.0 else (0.52, 0.96)
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), u_rng, (0.20, 0.96))
+            else:
+                u_rng = (0.03, 0.46) if cx > 0.0 else (0.52, 0.96)
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), u_rng, (0.03, 0.18))
+    elif name == "Mesh_Body":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            cx = 0.5 * (x0 + x1)
+            cz = 0.5 * (z0 + z1)
+            if abs(cx) < 0.04 and cz > 1.40 * h_scale:
+                _map_cylindrical_island(comp, uv_bm, (0.0, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.02, 0.62), (0.04, 0.96))
+            elif cz > 1.55 * h_scale:
+                v_rng = (0.72, 0.94) if cx > 0.0 else (0.48, 0.70)
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.01, cz), (1 if cx > 0 else -1, 0, 0), (0, -1, 0), (0.65, 0.80), v_rng)
+            else:
+                u_rng = (0.65, 0.80)
+                v_rng = (0.26, 0.46) if cx > 0.0 else (0.04, 0.24)
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), u_rng, v_rng)
+
+    bm.to_mesh(mesh)
+    bm.free()
 
 
 def _tri_area_2d(a: Tuple[float, float], b: Tuple[float, float], c: Tuple[float, float]) -> float:

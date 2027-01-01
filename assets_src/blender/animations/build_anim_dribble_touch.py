@@ -259,7 +259,7 @@ def build() -> None:
 
     set_action_interpolation(action, "LINEAR")
     _audit_dribble_touch(arm_obj)
-    save_anim_blend_and_export(arm_obj, action, BLEND_PATH, GLB_PATH, interpolation="LINEAR")
+    save_anim_blend_and_export(arm_obj, action, BLEND_PATH, GLB_PATH, interpolation="BEZIER")
     audit_reimported_glb(GLB_PATH, ACTION_NAME, DURATION_S)
 
 

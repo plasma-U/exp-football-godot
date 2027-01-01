@@ -84,23 +84,22 @@ def build_idle() -> None:
 
         _reset_root(arm_obj)
 
-        # Gentle lateral weight shift and subtle breathing bob.
-        # +Z moves Left (+X) back and Right (-X) forward.
-        hips_x = 0.008 * s1
-        hips_y = 0.003 * s2
-        hips_z = -0.024 + 0.006 * s1
-        hips_rx = 3.5 + 0.6 * s1
-        hips_yaw = -2.0 * c1
-        hips_roll = -1.2 * s1
-        spine_rx = 2.5 + 1.0 * s1
-        chest_rx = 2.0 + 1.4 * s1
+        # Natural athletic weight shift and breathing sway (avoids stiff standing-at-attention).
+        hips_x = 0.015 * s1
+        hips_y = 0.005 * s2
+        hips_z = -0.028 + 0.009 * s1
+        hips_rx = 4.2 + 0.9 * s1
+        hips_yaw = -3.4 * c1
+        hips_roll = -2.2 * s1
+        spine_rx = 2.8 + 1.3 * s1
+        chest_rx = 2.4 + 1.8 * s1
         torso_lean_rx = hips_rx + spine_rx + chest_rx
 
         rot("Hips", rx=hips_rx, ry=hips_roll, rz=hips_yaw)
-        rot("Spine", rx=spine_rx, ry=0.8 * s1, rz=1.2 * c1)
-        rot("Chest", rx=chest_rx, ry=0.5 * s1, rz=1.4 * c1)
-        rot("Neck", rx=-2.5 - 0.8 * s1, ry=-0.4 * s1, rz=-0.3 * c1)
-        rot("Head", rx=-3.0 - 0.6 * s1, ry=-0.3 * s1, rz=-0.3 * c1)
+        rot("Spine", rx=spine_rx, ry=1.3 * s1, rz=2.0 * c1)
+        rot("Chest", rx=chest_rx, ry=0.9 * s1, rz=2.2 * c1)
+        rot("Neck", rx=-2.8 - 1.0 * s1, ry=-0.6 * s1, rz=1.6 * s1 - 0.5 * c1)
+        rot("Head", rx=-3.2 - 0.8 * s1, ry=-0.4 * s1, rz=2.6 * s1 - 0.6 * c1)
 
         # Relaxed athletic arm hang compensated for torso lean with delayed symmetric breathing follow-through.
         arm_comp = -0.85 * torso_lean_rx
@@ -141,7 +140,7 @@ def build_idle() -> None:
         min_stride_sweep_m=0.0,
         boots_obj=boots_obj,
     )
-    save_anim_blend_and_export(arm_obj, action, IDLE_BLEND, IDLE_GLB, interpolation="LINEAR")
+    save_anim_blend_and_export(arm_obj, action, IDLE_BLEND, IDLE_GLB, interpolation="BEZIER")
     audit_reimported_glb(IDLE_GLB, "Idle", 2.00)
 
 
@@ -242,7 +241,7 @@ def build_close_control() -> None:
         min_stride_sweep_m=0.18,
         boots_obj=boots_obj,
     )
-    save_anim_blend_and_export(arm_obj, action, CLOSE_BLEND, CLOSE_GLB, interpolation="LINEAR")
+    save_anim_blend_and_export(arm_obj, action, CLOSE_BLEND, CLOSE_GLB, interpolation="BEZIER")
     audit_reimported_glb(CLOSE_GLB, "CloseControl", 0.42)
 
 

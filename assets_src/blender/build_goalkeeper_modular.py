@@ -150,49 +150,101 @@ def _finalize_mesh_object(name: str, bm: bmesh.types.BMesh) -> bpy.types.Object:
 
 
 def _head_shape(theta: float, cx: float, sy: float, rx: float, ry: float, z_norm: float):
-    """Subtle athletic skull/jaw shaping facing -Y (sin(theta) < 0 is front)."""
+    """Athletic cranial, cheekbone, orbital socket, brow, nose, lip, and jaw shaping (-Y = front)."""
     lx = cx * rx
     ly = sy * ry
     if sy < 0.0:
-        front_factor = -sy
-        jaw_taper = max(0.0, 1.0 - z_norm * 1.4)
-        lx *= 1.0 - 0.13 * front_factor * jaw_taper
-        if 0.08 < z_norm < 0.28:
-            ly -= 0.011 * (front_factor ** 2)
-        elif 0.50 < z_norm < 0.68:
-            ly -= 0.009 * (front_factor ** 3)
-        elif 0.36 < z_norm < 0.50:
-            ly -= 0.016 * (front_factor ** 8)
+        front = -sy
+        center_mask = max(0.0, 1.0 - abs(cx) * 1.15)
+        jaw_taper = max(0.0, 1.0 - z_norm * 1.55)
+        lx *= 1.0 - 0.16 * front * jaw_taper
+        cheek_band = math.exp(-((z_norm - 0.36) / 0.14) ** 2)
+        side_cheek = max(0.0, abs(cx) - 0.28) * front
+        lx *= 1.0 + 0.065 * cheek_band * side_cheek
+        temple_band = math.exp(-((z_norm - 0.66) / 0.14) ** 2)
+        lx *= 1.0 - 0.035 * temple_band * (abs(cx) ** 1.6) * front
+        chin_band = math.exp(-((z_norm - 0.14) / 0.10) ** 2)
+        ly -= 0.014 * chin_band * (front ** 2.2)
+        lip_band = math.exp(-((z_norm - 0.25) / 0.045) ** 2)
+        ly -= 0.006 * lip_band * (front ** 4.0)
+        brow_band = math.exp(-((z_norm - 0.61) / 0.075) ** 2)
+        ly -= 0.011 * brow_band * (front ** 2.4)
+        eye_z = math.exp(-((z_norm - 0.51) / 0.075) ** 2)
+        eye_x = math.exp(-((abs(cx) - 0.34) / 0.18) ** 2)
+        ly += 0.0095 * eye_z * eye_x * (front ** 1.6)
+        nose_band = math.exp(-((z_norm - 0.42) / 0.105) ** 2)
+        nose_tip = math.exp(-((z_norm - 0.355) / 0.048) ** 2)
+        ly -= (0.017 * nose_band + 0.008 * nose_tip) * (front ** 9.0) * (0.4 + 0.6 * center_mask)
+        if z_norm > 0.72:
+            ly += 0.006 * ((z_norm - 0.72) / 0.28) * front
     else:
-        back_factor = sy
-        if 0.35 < z_norm < 0.85:
-            ly += 0.007 * back_factor
+        back = sy
+        if 0.35 < z_norm < 0.88:
+            ly += 0.009 * back * math.sin(min(1.0, (z_norm - 0.30) / 0.62) * math.pi)
+        elif z_norm < 0.22:
+            ly -= 0.006 * (1.0 - z_norm / 0.22) * (back ** 1.5)
     return lx, ly
 
 
+def _add_sculpted_ear(
+    bm: bmesh.types.BMesh,
+    side: float,
+    x_attach: float,
+    y_center: float,
+    z_center: float,
+    scale: float = 1.0,
+) -> None:
+    """Append a compact, anatomically angled outer ear shell seamlessly embedded in the head."""
+    layers = [
+        (0.000, 0.002 * scale, 0.016 * scale, 0.029 * scale),
+        (0.008 * side * scale, 0.004 * scale, 0.014 * scale, 0.027 * scale),
+        (0.013 * side * scale, 0.007 * scale, 0.011 * scale, 0.022 * scale),
+        (0.010 * side * scale, 0.006 * scale, 0.007 * scale, 0.016 * scale),
+    ]
+    segs = 8
+    rings = []
+    for dx, dy, ry, rz in layers:
+        ring = []
+        for i in range(segs):
+            th = (2.0 * math.pi * i) / segs
+            cy = math.cos(th)
+            sz = math.sin(th)
+            lobe_taper = 0.72 if sz < -0.35 else 1.0
+            py = y_center + dy + cy * ry * lobe_taper + (0.003 * scale if sz > 0.2 and cy > 0.0 else 0.0)
+            pz = z_center + sz * rz
+            px = x_attach + dx + (0.002 * side * scale * max(0.0, cy))
+            ring.append(bm.verts.new(Vector((px, py, pz))))
+        if side < 0.0:
+            ring = list(reversed(ring))
+        rings.append(ring)
+    _bridge_rings(bm, rings, cap_start=True, cap_end=True)
+
+
 def _build_body() -> bpy.types.Object:
-    """Build Mesh_Body: head, neck, and exposed knees (arms/hands covered by jersey & gloves)."""
+    """Build Mesh_Body: sculpted head + ears, neck, and exposed knees."""
     bm = bmesh.new()
     u_world = Vector((1.0, 0.0, 0.0))
     v_world = Vector((0.0, 1.0, 0.0))
 
     # --- Head + Neck ---
     head_neck_profiles = [
-        (1.440, 0.010, 0.071, 0.070, -1.0),
-        (1.475, 0.008, 0.062, 0.063, -1.0),
-        (1.515, 0.002, 0.059, 0.060, -1.0),
-        (1.548, -0.004, 0.060, 0.064, -1.0),
-        (1.564, -0.012, 0.064, 0.074, 0.02),
-        (1.588, -0.014, 0.073, 0.090, 0.16),
-        (1.622, -0.008, 0.081, 0.099, 0.32),
-        (1.658, -0.002, 0.085, 0.104, 0.50),
-        (1.696, 0.003, 0.085, 0.104, 0.68),
-        (1.732, 0.006, 0.078, 0.096, 0.82),
+        (1.440, 0.010, 0.074, 0.072, -1.0),
+        (1.472, 0.008, 0.062, 0.063, -1.0),
+        (1.512, 0.002, 0.059, 0.060, -1.0),
+        (1.546, -0.004, 0.060, 0.064, -1.0),
+        (1.564, -0.012, 0.063, 0.074, 0.03),
+        (1.584, -0.014, 0.072, 0.089, 0.14),
+        (1.608, -0.011, 0.078, 0.096, 0.25),
+        (1.630, -0.007, 0.082, 0.100, 0.37),
+        (1.650, -0.004, 0.084, 0.102, 0.49),
+        (1.672, -0.001, 0.085, 0.104, 0.61),
+        (1.698, 0.003, 0.085, 0.104, 0.72),
+        (1.732, 0.006, 0.078, 0.096, 0.84),
         (1.758, 0.006, 0.056, 0.070, 0.93),
         (1.772, 0.005, 0.024, 0.030, 0.98),
     ]
     head_rings = []
-    segs_head = 20
+    segs_head = 26
     for z, y_off, rx, ry, zn in head_neck_profiles:
         fn = None
         if zn >= 0.0:
@@ -210,6 +262,9 @@ def _build_body() -> bpy.types.Object:
             )
         )
     _bridge_rings(bm, head_rings, cap_start=True, cap_end=True)
+
+    for side in (1.0, -1.0):
+        _add_sculpted_ear(bm, side, x_attach=0.078 * side, y_center=0.009 * H_SCALE, z_center=1.648 * H_SCALE, scale=1.02)
 
     # --- Exposed Knees & Lower Thighs (bridging slightly longer shorts hem and sock cuff) ---
     knee_segs = 16
@@ -488,6 +543,9 @@ def _build_socks() -> bpy.types.Object:
                 ly = sy * ry
                 if sy > 0.0:
                     ly += cp * (sy ** 1.6)
+                if sy < 0.0 and 0.16 < z < 0.38:
+                    sg = math.sin(((z - 0.16) / 0.22) * math.pi)
+                    ly -= 0.0055 * sg * ((-sy) ** 2.2)
                 ring.append(bm.verts.new(Vector((x_ctr + lx, y_off * H_SCALE + ly, z * H_SCALE))))
             rings.append(ring)
         _bridge_rings(bm, rings, cap_start=True, cap_end=True)
@@ -513,21 +571,22 @@ def _build_boots() -> bpy.types.Object:
     ]
 
     def _boot_ring(x_ctr: float, y: float, hw: float, z_bot: float, z_top: float) -> List[bmesh.types.BMVert]:
-        sole_h = min(z_bot + 0.015, z_top - 0.008)
+        sole_h = min(z_bot + 0.016, z_top - 0.008)
         mid_h = z_bot + (z_top - z_bot) * 0.56
+        lace_ridge = 0.004 if -0.14 < y < -0.02 else 0.0
         pts = [
             (0.00, z_bot),
             (hw * 0.62, z_bot),
             (hw * 0.94, z_bot + 0.002 if z_bot == 0.0 else z_bot),
-            (hw * 1.00, sole_h),
+            (hw * 1.02, sole_h),
             (hw * 0.95, mid_h),
             (hw * 0.72, z_top * 0.84 + z_bot * 0.16),
-            (hw * 0.34, z_top),
-            (0.00, z_top + 0.002),
-            (-hw * 0.34, z_top),
+            (hw * 0.33, z_top),
+            (0.00, z_top + 0.002 + lace_ridge),
+            (-hw * 0.33, z_top),
             (-hw * 0.72, z_top * 0.84 + z_bot * 0.16),
             (-hw * 0.95, mid_h),
-            (-hw * 1.00, sole_h),
+            (-hw * 1.02, sole_h),
             (-hw * 0.94, z_bot + 0.002 if z_bot == 0.0 else z_bot),
             (-hw * 0.62, z_bot),
         ]

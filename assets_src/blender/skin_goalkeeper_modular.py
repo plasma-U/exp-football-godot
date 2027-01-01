@@ -153,7 +153,7 @@ def _compute_mesh_weights(
             mean_x = sum(p.x for p in pts) / len(pts)
             mean_z = sum(p.z for p in pts) / len(pts)
 
-            if abs(mean_x) < 0.05 and mean_z > 1.35 * H_SCALE:
+            if (abs(mean_x) < 0.05 and mean_z > 1.35 * H_SCALE) or mean_z > 1.50 * H_SCALE:
                 for i in comp:
                     p = vpos(i)
                     if p.z < 1.500 * H_SCALE:

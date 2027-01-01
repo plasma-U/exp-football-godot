@@ -231,7 +231,7 @@ func _test_loaded_libraries_and_cubic() -> void:
 	var loco_lib := pv_ap.get_animation_library(&"locomotion")
 	var act_lib := pv_ap.get_animation_library(&"actions")
 	_assert(loco_lib.get_animation_list().size() == 9, "Player locomotion library has 9 clips (got %d)" % loco_lib.get_animation_list().size())
-	_assert(act_lib.get_animation_list().size() == 47, "Player actions library has 47 clips (KickCharge + 23*2 mirrored, got %d)" % act_lib.get_animation_list().size())
+	_assert(act_lib.get_animation_list().size() == 53, "Player actions library has 53 clips (KickCharge + 26*2 mirrored, got %d)" % act_lib.get_animation_list().size())
 
 	for cname in loco_lib.get_animation_list():
 		_verify_all_tracks_cubic(loco_lib.get_animation(cname), "player/locomotion/" + String(cname))

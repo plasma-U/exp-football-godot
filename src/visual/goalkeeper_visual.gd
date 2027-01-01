@@ -191,6 +191,15 @@ func _ready() -> void:
 			kit_gloves_color,
 			kit_boots_color,
 		)
+	var body_part := get_part_mesh("Mesh_Body")
+	if body_part != null and body_part.material_override == null:
+		body_part.material_override = KIT_MATERIAL_BUILDER.make_for_part("Mesh_Body", Color(0.82, 0.63, 0.50, 1.0), 1)
+	var hair_part := get_part_mesh("Mesh_Hair")
+	if hair_part != null and hair_part.material_override == null:
+		hair_part.material_override = KIT_MATERIAL_BUILDER.make_for_part("Mesh_Hair", Color(0.14, 0.10, 0.08, 1.0))
+	var boots_part := get_part_mesh("Mesh_Boots")
+	if boots_part != null and boots_part.material_override == null:
+		boots_part.material_override = KIT_MATERIAL_BUILDER.make_for_part("Mesh_Boots", Color(0.12, 0.72, 0.88, 1.0))
 	_ensure_animation_setup()
 	_bind_parent_actor()
 	_try_bind_ball()

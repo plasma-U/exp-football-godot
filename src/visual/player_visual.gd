@@ -168,19 +168,19 @@ const TIME_SCALE_MIN: float = 0.55
 const TIME_SCALE_MAX: float = 1.35
 const TIME_SCALE_SMOOTH_RATE: float = 20.0
 
-const LEAN_PITCH_MIN_RAD: float = -0.15707963 # -9 deg
-const LEAN_PITCH_MAX_RAD: float = 0.19198622  # +11 deg
-const LEAN_ROLL_MAX_RAD: float = 0.20943951   # +/-12 deg
-const LEAN_PITCH_GAIN: float = 0.010
-const LEAN_ROLL_GAIN: float = 0.011
-const LEAN_ACCEL_CLAMP: float = 32.0
-const LEAN_SMOOTH_RATE: float = 13.0
+const LEAN_PITCH_MIN_RAD: float = -0.22689280 # -13 deg
+const LEAN_PITCH_MAX_RAD: float = 0.27925268  # +16 deg
+const LEAN_ROLL_MAX_RAD: float = 0.33161256   # +/-19 deg
+const LEAN_PITCH_GAIN: float = 0.013
+const LEAN_ROLL_GAIN: float = 0.016
+const LEAN_ACCEL_CLAMP: float = 34.0
+const LEAN_SMOOTH_RATE: float = 14.0
 const LEAN_SPINE_SHARE: float = 0.45
 const LEAN_CHEST_SHARE: float = 0.55
 
-const ACTION_FADE_IN: float = 0.015
-const ACTION_FADE_OUT: float = 0.055
-const KICK_ACTION_SETTLE_SEC: float = 0.25 # Clears active kick state around T14-T15 once recovery settles
+const ACTION_FADE_IN: float = 0.045
+const ACTION_FADE_OUT: float = 0.12
+const KICK_ACTION_SETTLE_SEC: float = 0.36 # Plays full athletic follow-through before easing back into locomotion
 const HEADER_JUMP_SETTLE_SEC: float = 0.54 # Lets full aerial jump and cushioned landing play out
 const DRIBBLE_TOUCH_SCALE_MIN: float = 0.55
 const DRIBBLE_TOUCH_SCALE_MAX: float = 1.85
@@ -268,6 +268,9 @@ var _kick_charge_blend: float = 0.0
 
 var _prev_velocity: Vector3 = Vector3.ZERO
 var _has_prev_velocity: bool = false
+var _prev_facing_fwd: Vector3 = Vector3.RIGHT
+var _has_prev_facing_fwd: bool = false
+var _turn_lead_yaw: float = 0.0
 var _prev_travel_dir: Vector3 = Vector3.RIGHT
 var _has_prev_travel_dir: bool = false
 var _pivot_turn_cooldown: float = 0.0
@@ -290,6 +293,8 @@ var _toe_r_idx: int = -1
 var _celebrating: bool = false
 var _celebrate_time: float = 0.0
 var _idle_breath_time: float = 0.0
+var _phase_seed: float = 0.0
+var _facial_style: int = 0
 var _blend_pos_2d: Vector2 = Vector2.ZERO
 var _target_blend_pos_2d: Vector2 = Vector2.ZERO
 var _pelvis_drop_cur: float = 0.0
@@ -328,8 +333,17 @@ var _ik_target_world: Vector3 = Vector3.ZERO
 
 func _ready() -> void:
 	_ensure_cached()
+	# Desynchronize idle breathing & subtle stance shifts across players.
+	_phase_seed = float(abs(get_instance_id()) % 1000) * 0.037
+	_idle_breath_time = _phase_seed
 	if use_custom_kit:
 		apply_kit_colors(kit_jersey_color, kit_shorts_color, kit_socks_color, kit_boots_color)
+	var body_part := get_part_mesh("Mesh_Body")
+	if body_part != null and body_part.material_override == null:
+		body_part.material_override = KIT_MATERIAL_BUILDER.make_for_part("Mesh_Body", Color(0.82, 0.63, 0.50, 1.0), _facial_style)
+	var hair_part := get_part_mesh("Mesh_Hair")
+	if hair_part != null and hair_part.material_override == null:
+		hair_part.material_override = KIT_MATERIAL_BUILDER.make_for_part("Mesh_Hair", Color(0.14, 0.10, 0.08, 1.0))
 	_ensure_animation_setup()
 	_bind_parent_actor()
 	_try_bind_ball()
@@ -919,7 +933,7 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 		var arr := pt as Array
 		var a_node := AnimationNodeAnimation.new()
 		a_node.animation = StringName(String(LIB_NAME) + "/" + String(arr[0]))
-		bs2d.add_blend_point(a_node, arr[1] as Vector2)
+		bs2d.add_blend_point(a_node, arr[1] as Vector2, -1, StringName(arr[0]))
 
 	var loco_blend := AnimationNodeBlend2.new()
 	loco_blend.sync = true
@@ -1166,10 +1180,24 @@ func _advance_ik_envelope(delta: float) -> void:
 
 
 func _apply_procedural_lean() -> void:
-	if _skeleton == null or _lean_rad.length_squared() < 1e-8:
+	if _skeleton == null:
 		return
-	_apply_additive_lean_to_bone(_spine_bone_idx, _lean_rad.x * LEAN_SPINE_SHARE, _lean_rad.y * LEAN_SPINE_SHARE)
-	_apply_additive_lean_to_bone(_chest_bone_idx, _lean_rad.x * LEAN_CHEST_SHARE, _lean_rad.y * LEAN_CHEST_SHARE)
+	if _lean_rad.length_squared() >= 1e-8:
+		_apply_additive_lean_to_bone(_spine_bone_idx, _lean_rad.x * LEAN_SPINE_SHARE, _lean_rad.y * LEAN_SPINE_SHARE)
+		_apply_additive_lean_to_bone(_chest_bone_idx, _lean_rad.x * LEAN_CHEST_SHARE, _lean_rad.y * LEAN_CHEST_SHARE)
+	if absf(_turn_lead_yaw) > 0.004:
+		_apply_additive_yaw_to_bone(_chest_bone_idx, _turn_lead_yaw * 0.45)
+		_apply_additive_yaw_to_bone(_head_bone_idx, _turn_lead_yaw * 0.75)
+
+
+func _apply_additive_yaw_to_bone(bone_idx: int, yaw_rad: float) -> void:
+	if bone_idx < 0:
+		return
+	var q_delta := Quaternion(Vector3.UP, yaw_rad).normalized()
+	var parent_idx: int = _skeleton.get_bone_parent(bone_idx)
+	var parent_q: Quaternion = _skeleton.get_bone_global_pose(parent_idx).basis.get_rotation_quaternion() if parent_idx >= 0 else Quaternion.IDENTITY
+	var cur_global_q: Quaternion = _skeleton.get_bone_global_pose(bone_idx).basis.get_rotation_quaternion()
+	_skeleton.set_bone_pose_rotation(bone_idx, (parent_q.inverse() * q_delta * cur_global_q).normalized())
 
 
 func _apply_head_look_at_ball() -> void:
@@ -1231,7 +1259,7 @@ func _apply_locomotion_foot_plant(dt: float) -> void:
 	if _skeleton == null or _foot_l_idx < 0 or _foot_r_idx < 0:
 		return
 	var speed: float = _last_speed_ratio * NOMINAL_SPEED_SPRINT
-	if is_action_active() or _celebrating or speed < 0.30 or speed > 5.4:
+	if is_action_active() or _celebrating or speed < 0.12 or speed > 6.2:
 		_plant_locked_l = false
 		_plant_locked_r = false
 		_plant_weight_l = maxf(0.0, _plant_weight_l - dt * 10.0)
@@ -1243,30 +1271,30 @@ func _apply_locomotion_foot_plant(dt: float) -> void:
 	var fl_sole_y: float = fl_w.y - SOLE_FOOT_OFFSET_Y
 	var fr_sole_y: float = fr_w.y - SOLE_FOOT_OFFSET_Y
 
-	if fl_sole_y < 0.045:
+	if fl_sole_y < 0.048:
 		if not _plant_locked_l:
 			_plant_locked_l = true
 			_plant_anchor_l = Vector3(fl_w.x, maxf(0.0, fl_sole_y), fl_w.z)
 		var drift_l: float = Vector2(fl_w.x - _plant_anchor_l.x, fl_w.z - _plant_anchor_l.z).length()
-		if drift_l > 0.22:
+		if drift_l > 0.18:
 			_plant_locked_l = false
 			_plant_weight_l = maxf(0.0, _plant_weight_l - dt * 12.0)
 		else:
-			_plant_weight_l = minf(0.55, _plant_weight_l + dt * 10.0)
+			_plant_weight_l = minf(0.68, _plant_weight_l + dt * 12.0)
 	else:
 		_plant_locked_l = false
 		_plant_weight_l = maxf(0.0, _plant_weight_l - dt * 12.0)
 
-	if fr_sole_y < 0.045:
+	if fr_sole_y < 0.048:
 		if not _plant_locked_r:
 			_plant_locked_r = true
 			_plant_anchor_r = Vector3(fr_w.x, maxf(0.0, fr_sole_y), fr_w.z)
 		var drift_r: float = Vector2(fr_w.x - _plant_anchor_r.x, fr_w.z - _plant_anchor_r.z).length()
-		if drift_r > 0.22:
+		if drift_r > 0.18:
 			_plant_locked_r = false
 			_plant_weight_r = maxf(0.0, _plant_weight_r - dt * 12.0)
 		else:
-			_plant_weight_r = minf(0.55, _plant_weight_r + dt * 10.0)
+			_plant_weight_r = minf(0.68, _plant_weight_r + dt * 12.0)
 	else:
 		_plant_locked_r = false
 		_plant_weight_r = maxf(0.0, _plant_weight_r - dt * 12.0)
@@ -1348,6 +1376,15 @@ func update_locomotion(
 	_pivot_turn_cooldown = maxf(0.0, _pivot_turn_cooldown - maxf(0.0, delta))
 	_hard_stop_cooldown = maxf(0.0, _hard_stop_cooldown - maxf(0.0, delta))
 	var speed: float = vel.length()
+	if delta > 0.0:
+		if _has_prev_facing_fwd and speed < 0.35:
+			var yaw_delta: float = _prev_facing_fwd.signed_angle_to(fwd, Vector3.UP)
+			var target_lead: float = clampf((yaw_delta / maxf(0.008, delta)) * 0.075, -0.34, 0.34)
+			_turn_lead_yaw = lerpf(_turn_lead_yaw, target_lead, 1.0 - exp(-10.0 * delta))
+		else:
+			_turn_lead_yaw = lerpf(_turn_lead_yaw, 0.0, 1.0 - exp(-12.0 * delta))
+		_prev_facing_fwd = fwd
+		_has_prev_facing_fwd = true
 	if _prev_loco_speed >= HARD_STOP_PREV_MIN_SPEED and speed <= HARD_STOP_MAX_SPEED and _hard_stop_cooldown <= 0.0:
 		var stop_foot: StringName = FootIKSolver.SIDE_RIGHT
 		if _has_prev_travel_dir and speed > 0.01:
@@ -2036,6 +2073,13 @@ func apply_kit_colors(jersey: Color, shorts: Color, socks: Color, boots: Color =
 func apply_player_identity(profile: Dictionary) -> void:
 	_ensure_cached()
 	_identity_profile = profile.duplicate()
+	var shirt_num: int = int(profile.get("number", 0))
+	if shirt_num > 0:
+		_phase_seed = float(shirt_num) * 1.731
+		_idle_breath_time = _phase_seed
+		_facial_style = int(profile.get("facial_style", shirt_num % 4))
+	elif profile.has("facial_style"):
+		_facial_style = int(profile["facial_style"])
 	if profile.has("skin_color") and profile["skin_color"] is Color:
 		_override_part_albedo("Mesh_Body", profile["skin_color"] as Color)
 	if profile.has("hair_color") and profile["hair_color"] is Color:
@@ -2043,17 +2087,20 @@ func apply_player_identity(profile: Dictionary) -> void:
 	if profile.has("boot_color") and profile["boot_color"] is Color:
 		_override_part_albedo("Mesh_Boots", profile["boot_color"] as Color)
 	if model_root != null and profile.has("height_scale"):
-		var hs: float = clampf(float(profile["height_scale"]), 0.96, 1.05)
-		var bs: float = clampf(float(profile.get("build_scale", hs)), 0.95, 1.06)
+		var hs: float = clampf(float(profile["height_scale"]), 0.95, 1.06)
+		var bs: float = clampf(float(profile.get("build_scale", hs)), 0.94, 1.07)
 		model_root.scale = Vector3(bs, hs, bs)
-	var shirt_num: int = int(profile.get("number", 0))
+	# Keep Mesh_Hair scale at Vector3.ONE (origin is at feet Y=0, scaling would offset hair off skull).
 	if shirt_num > 0:
 		_ensure_jersey_number_label(shirt_num, profile.get("number_color", Color.WHITE) as Color)
 	_ensure_head_features(profile.get("hair_color", Color(0.14, 0.10, 0.08, 1.0)) as Color)
 	_ensure_chest_crest(profile.get("crest_color", Color(0.95, 0.82, 0.22, 1.0)) as Color)
 
 
-func _ensure_head_features(hair_color: Color) -> void:
+func _ensure_head_features(_hair_color: Color) -> void:
+	# Facial features (almond eyes, orbital shadows, arched eyebrows, lips, beard/stubble)
+	# are sculpted into Mesh_Body geometry and painted onto anatomical face UVs by KitMaterialBuilder.
+	# Remove primitive floating spheres/boxes so close-ups look athletic instead of toy-like.
 	if _skeleton == null or _head_bone_idx < 0:
 		return
 	if _head_features_attach == null:
@@ -2061,55 +2108,7 @@ func _ensure_head_features(hair_color: Color) -> void:
 		_head_features_attach.name = "HeadFeaturesAttach"
 		_head_features_attach.bone_name = _skeleton.get_bone_name(_head_bone_idx)
 		_skeleton.add_child(_head_features_attach)
-
-		var eye_white_mesh := SphereMesh.new()
-		eye_white_mesh.radius = 0.0125
-		eye_white_mesh.height = 0.018
-		var eye_white_mat := StandardMaterial3D.new()
-		eye_white_mat.albedo_color = Color(0.93, 0.94, 0.95, 1.0)
-		eye_white_mat.roughness = 0.22
-		eye_white_mesh.material = eye_white_mat
-
-		var pupil_mesh := SphereMesh.new()
-		pupil_mesh.radius = 0.0072
-		pupil_mesh.height = 0.013
-		var pupil_mat := StandardMaterial3D.new()
-		pupil_mat.albedo_color = Color(0.08, 0.07, 0.07, 1.0)
-		pupil_mat.roughness = 0.12
-		pupil_mesh.material = pupil_mat
-
-		var brow_mesh := BoxMesh.new()
-		brow_mesh.size = Vector3(0.032, 0.007, 0.010)
-		_eyebrow_mat = StandardMaterial3D.new()
-		_eyebrow_mat.albedo_color = hair_color.darkened(0.18)
-		_eyebrow_mat.roughness = 0.72
-		brow_mesh.material = _eyebrow_mat
-
-		# In ModelRoot glTF space: +Z is front of face, +X is player left, -X is player right.
-		# Seated flush against head ellipsoid surface so side profiles never show floating eyes.
-		for sx: float in [-1.0, 1.0]:
-			var ew := MeshInstance3D.new()
-			ew.mesh = eye_white_mesh
-			ew.position = Vector3(sx * 0.028, 0.086, 0.073)
-			ew.scale = Vector3(1.0, 0.85, 0.42)
-			ew.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			_head_features_attach.add_child(ew)
-
-			var ep := MeshInstance3D.new()
-			ep.mesh = pupil_mesh
-			ep.position = Vector3(sx * 0.028, 0.086, 0.077)
-			ep.scale = Vector3(1.0, 0.90, 0.35)
-			ep.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			_head_features_attach.add_child(ep)
-
-			var br := MeshInstance3D.new()
-			br.mesh = brow_mesh
-			br.position = Vector3(sx * 0.028, 0.106, 0.075)
-			br.rotation = Vector3(0.0, 0.0, sx * -0.06)
-			br.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			_head_features_attach.add_child(br)
-	elif _eyebrow_mat != null:
-		_eyebrow_mat.albedo_color = hair_color.darkened(0.18)
+	_eyebrow_mat = null
 
 
 func _ensure_chest_crest(crest_color: Color) -> void:
@@ -2121,32 +2120,24 @@ func _ensure_chest_crest(crest_color: Color) -> void:
 		_jersey_bone_attach.bone_name = _skeleton.get_bone_name(_chest_bone_idx)
 		_skeleton.add_child(_jersey_bone_attach)
 	if _crest_mat == null:
-		var crest_mesh := BoxMesh.new()
-		crest_mesh.size = Vector3(0.038, 0.044, 0.006)
+		var crest_mesh := QuadMesh.new()
+		crest_mesh.size = Vector2(0.044, 0.052)
 		_crest_mat = StandardMaterial3D.new()
 		_crest_mat.albedo_color = crest_color
-		_crest_mat.roughness = 0.38
-		_crest_mat.metallic = 0.32
+		_crest_mat.albedo_texture = KIT_MATERIAL_BUILDER.get_crest_texture()
+		_crest_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+		_crest_mat.alpha_scissor_threshold = 0.45
+		_crest_mat.roughness = 0.56
+		_crest_mat.metallic = 0.14
 		crest_mesh.material = _crest_mat
 		var crest := MeshInstance3D.new()
 		crest.name = "ClubCrest"
 		crest.mesh = crest_mesh
-		# Front-left chest in glTF space (+X left, +Z front), flush on jersey surface.
-		crest.position = Vector3(0.080, 0.075, 0.112)
+		# Flush woven shield badge on front-left chest in glTF space (+X left, +Z front).
+		crest.position = Vector3(0.082, 0.072, 0.130)
+		crest.rotation = Vector3(-0.08, 0.24, 0.0)
 		crest.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_jersey_bone_attach.add_child(crest)
-
-		var inner_mesh := BoxMesh.new()
-		inner_mesh.size = Vector3(0.022, 0.026, 0.008)
-		_crest_accent_mat = StandardMaterial3D.new()
-		_crest_accent_mat.albedo_color = Color(0.96, 0.98, 1.0, 1.0)
-		_crest_accent_mat.roughness = 0.38
-		inner_mesh.material = _crest_accent_mat
-		var inner := MeshInstance3D.new()
-		inner.mesh = inner_mesh
-		inner.position = Vector3(0.080, 0.075, 0.114)
-		inner.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_jersey_bone_attach.add_child(inner)
 	else:
 		_crest_mat.albedo_color = crest_color
 
@@ -2184,7 +2175,7 @@ func _override_part_albedo(part_name: String, color: Color) -> void:
 	var part := get_part_mesh(part_name)
 	if part == null:
 		return
-	part.material_override = KIT_MATERIAL_BUILDER.make_for_part(part_name, color)
+	part.material_override = KIT_MATERIAL_BUILDER.make_for_part(part_name, color, _facial_style)
 
 
 func reset_visual() -> void:
@@ -2205,6 +2196,9 @@ func reset_visual() -> void:
 	_kick_charge_blend = 0.0
 	_prev_velocity = Vector3.ZERO
 	_has_prev_velocity = false
+	_prev_facing_fwd = Vector3.RIGHT
+	_has_prev_facing_fwd = false
+	_turn_lead_yaw = 0.0
 	_prev_travel_dir = Vector3.RIGHT
 	_has_prev_travel_dir = false
 	_pivot_turn_cooldown = 0.0

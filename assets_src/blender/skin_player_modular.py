@@ -17,6 +17,7 @@ Design:
 from __future__ import annotations
 
 import math
+import sys
 from collections import deque
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
@@ -25,7 +26,14 @@ import bpy
 from mathutils import Matrix, Vector
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = SCRIPT_DIR.parent.parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from export_glb import export_objects_to_glb
+
 BLEND_PATH = SCRIPT_DIR / "player_modular.blend"
+GLB_OUT = PROJECT_ROOT / "assets" / "characters" / "player" / "player_rig.glb"
 
 EXPECTED_MESH_MATS: Dict[str, str] = {
     "Mesh_Body": "Mat_Skin",
@@ -146,8 +154,8 @@ def _compute_mesh_weights(
             mean_x = sum(p.x for p in pts) / len(pts)
             mean_z = sum(p.z for p in pts) / len(pts)
 
-            if abs(mean_x) < 0.05 and mean_z > 1.35:
-                # Head + Neck island.
+            if (abs(mean_x) < 0.05 and mean_z > 1.35) or mean_z > 1.50:
+                # Head + Neck + sculpted Ears island (always rigid to Head above jawline).
                 for i in comp:
                     p = vpos(i)
                     if p.z < 1.500:
@@ -576,6 +584,14 @@ def main() -> None:
     _verify_rest_and_scene(arm_obj, mesh_objs, before_snap)
 
     bpy.ops.wm.save_as_mainfile(filepath=str(BLEND_PATH))
+    exported = export_objects_to_glb(
+        [arm_obj] + mesh_objs,
+        GLB_OUT,
+        export_apply=False,
+        export_skins=True,
+        export_def_bones=False,
+    )
+    print(f"Exported glb: {exported} ({exported.stat().st_size} bytes) | animations=0")
     print(f"ALL STEP 002 ASSERTIONS PASSED. Saved: {BLEND_PATH} ({BLEND_PATH.stat().st_size} bytes)")
 
 

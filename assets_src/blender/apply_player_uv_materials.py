@@ -126,8 +126,256 @@ def _mark_natural_seams(obj: bpy.types.Object) -> None:
     bm.free()
 
 
+def _connected_face_islands(bm: bmesh.types.BMesh) -> List[List[bmesh.types.BMFace]]:
+    """Partition BMesh faces into vertex-connected mesh islands (one per loft shell)."""
+    visited = set()
+    islands: List[List[bmesh.types.BMFace]] = []
+    for f in bm.faces:
+        if f.index in visited:
+            continue
+        stack = [f]
+        comp: List[bmesh.types.BMFace] = []
+        visited.add(f.index)
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            for e in cur.edges:
+                for nf in e.link_faces:
+                    if nf.index not in visited:
+                        visited.add(nf.index)
+                        stack.append(nf)
+        islands.append(comp)
+    return islands
+
+
+def _island_bbox(faces: List[bmesh.types.BMFace]) -> Tuple[float, float, float, float, float, float]:
+    xs, ys, zs = [], [], []
+    for f in faces:
+        for v in f.verts:
+            xs.append(v.co.x)
+            ys.append(v.co.y)
+            zs.append(v.co.z)
+    return min(xs), max(xs), min(ys), max(ys), min(zs), max(zs)
+
+
+def _map_cylindrical_island(
+    faces: List[bmesh.types.BMFace],
+    uv_layer,
+    axis_origin: Tuple[float, float, float],
+    axis_dir: Tuple[float, float, float],
+    fwd_ref: Tuple[float, float, float],
+    u_range: Tuple[float, float],
+    v_range: Tuple[float, float],
+    z_cap_margin: float = 0.045,
+) -> None:
+    """Deterministically map a cylindrical loft shell into [u_range] x [v_range] with zero seam stretch.
+
+    - Angle theta=0 points backward (+fwd_ref negated), theta=pi points straight forward (-fwd_ref),
+      so front center maps to u = 0.5 * (u0 + u1).
+    - Faces with pole vertices (tiny cap triangles at ends) map to non-overlapping radial strips
+      along the bottom/top edge margins to avoid overlap with the main cylindrical sleeve.
+    """
+    from mathutils import Vector
+
+    orig = Vector(axis_origin)
+    ax = Vector(axis_dir).normalized()
+    fwd = Vector(fwd_ref)
+    fwd = (fwd - ax * fwd.dot(ax)).normalized()
+    right = ax.cross(fwd).normalized()
+
+    # Compute axial range [t_min, t_max] across island vertices.
+    ts = [(v.co - orig).dot(ax) for f in faces for v in f.verts]
+    t_min, t_max = min(ts), max(ts)
+    t_span = max(1e-5, t_max - t_min)
+
+    u0, u1 = u_range
+    v0, v1 = v_range
+    v_body0 = v0 + (v1 - v0) * z_cap_margin
+    v_body1 = v1 - (v1 - v0) * z_cap_margin
+
+    # Partition faces cleanly into monotonic exterior cylindrical faces vs caps/inward-tucked rims.
+    # For outward cylindrical shells, any face whose normal faces inward (toward axis) or strongly
+    # along ±ax (caps/horizontal rims) is routed into non-overlapping margin strip cells so zero
+    # folded hems/collars/caps can ever overlap exterior visible quads.
+    body_faces = []
+    strip_lo_faces = []
+    strip_hi_faces = []
+    for f in faces:
+        n_dot_ax = abs(f.normal.dot(ax))
+        f_ts = [(v.co - orig).dot(ax) for v in f.verts]
+        f_t_mid = sum(f_ts) / len(f_ts)
+        f_center = f.calc_center_median()
+        rel_c = f_center - orig
+        rad_c = rel_c - ax * rel_c.dot(ax)
+        rad_len = rad_c.length
+        n_dot_rad = f.normal.dot(rad_c / rad_len) if rad_len > 1e-5 else 0.0
+        # Check if this face is strictly an exterior cylindrical wall (facing outward, non-cap).
+        if len(f.verts) >= 3 and rad_len >= 0.008 and n_dot_rad > 0.12 and n_dot_ax < 0.92:
+            body_faces.append(f)
+        else:
+            if f_t_mid < 0.5 * (t_min + t_max):
+                strip_lo_faces.append(f)
+            else:
+                strip_hi_faces.append(f)
+
+    # Recompute axial [t_min, t_max] across exterior visible faces for tight vertical framing.
+    if body_faces:
+        bts = [(v.co - orig).dot(ax) for f in body_faces for v in f.verts]
+        bt_min, bt_max = min(bts), max(bts)
+        bt_span = max(1e-5, bt_max - bt_min)
+    else:
+        bt_min, bt_max, bt_span = t_min, t_max, t_span
+
+    # Map exterior cylindrical body faces, checking for accidental inverted-V fold triangles.
+    ext_uv_tris: List[Tuple[bmesh.types.BMFace, List[Tuple[float, float]]]] = []
+    for f in body_faces:
+        raw_us = []
+        raw_vs = []
+        for loop in f.loops:
+            rel = loop.vert.co - orig
+            t = rel.dot(ax)
+            rad = rel - ax * t
+            rx = rad.dot(right)
+            ry = rad.dot(fwd)
+            # atan2(rx, ry) gives 0 at +fwd (front face / chest / soleplate), ±pi at -fwd (back seam).
+            ang = math.atan2(rx, ry)
+            u_norm = 0.5 + ang / (2.0 * math.pi)
+            v_norm = max(0.0, min(1.0, (t - bt_min) / bt_span))
+            raw_us.append(u_norm)
+            raw_vs.append(v_norm)
+        if max(raw_us) - min(raw_us) > 0.5:
+            raw_us = [u + 1.0 if u < 0.5 else u for u in raw_us]
+            if max(raw_us) > 1.0:
+                raw_us = [u - 1.0 for u in raw_us]
+        mapped_uvs = [
+            (
+                u0 + max(0.0, min(1.0, un)) * (u1 - u0),
+                v_body0 + vn * (v_body1 - v_body0),
+            )
+            for un, vn in zip(raw_us, raw_vs)
+        ]
+        # Verify every sub-triangle of the mapped face is non-degenerate, convex, and non-folded.
+        area_signed = 0.0
+        for i in range(len(mapped_uvs)):
+            a = mapped_uvs[i]
+            b = mapped_uvs[(i + 1) % len(mapped_uvs)]
+            area_signed += a[0] * b[1] - b[0] * a[1]
+        is_convex_ok = True
+        if len(mapped_uvs) == 4:
+            o0 = _orient_2d(mapped_uvs[0], mapped_uvs[1], mapped_uvs[2])
+            o1 = _orient_2d(mapped_uvs[1], mapped_uvs[2], mapped_uvs[3])
+            o2 = _orient_2d(mapped_uvs[2], mapped_uvs[3], mapped_uvs[0])
+            o3 = _orient_2d(mapped_uvs[3], mapped_uvs[0], mapped_uvs[1])
+            pos_all = o0 > 1e-8 and o1 > 1e-8 and o2 > 1e-8 and o3 > 1e-8
+            neg_all = o0 < -1e-8 and o1 < -1e-8 and o2 < -1e-8 and o3 < -1e-8
+            is_convex_ok = pos_all or neg_all
+        sub_tris = [(mapped_uvs[0], mapped_uvs[k], mapped_uvs[k + 1]) for k in range(1, len(mapped_uvs) - 1)]
+        min_tri_area = min((_tri_area_2d(t[0], t[1], t[2]) for t in sub_tris), default=0.0)
+        if not is_convex_ok or min_tri_area <= 1e-8 or abs(area_signed) <= 1e-7 or (f.normal.dot(ax) < -0.55 and area_signed > 0.0):
+            f_t_mid = sum((v.co - orig).dot(ax) for v in f.verts) / len(f.verts)
+            if f_t_mid < 0.5 * (t_min + t_max):
+                strip_lo_faces.append(f)
+            else:
+                strip_hi_faces.append(f)
+            continue
+        ext_uv_tris.append((f, mapped_uvs))
+
+    # Double-check remaining exterior faces for any minor overlap (e.g., curved ear/boot lip overhang)
+    # and route ONLY the offending tucked face into the clean disjoint margin strip.
+    kept_boxes: List[Tuple[float, float, float, float, List[Tuple[Tuple[float, float], ...]]]] = []
+    final_body: List[Tuple[bmesh.types.BMFace, List[Tuple[float, float]]]] = []
+
+    def _face_tris(uvs_list: List[Tuple[float, float]]) -> List[Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]]:
+        if len(uvs_list) == 4:
+            return [
+                (uvs_list[0], uvs_list[1], uvs_list[2]),
+                (uvs_list[0], uvs_list[2], uvs_list[3]),
+                (uvs_list[0], uvs_list[1], uvs_list[3]),
+                (uvs_list[1], uvs_list[2], uvs_list[3]),
+            ]
+        return [(uvs_list[0], uvs_list[k], uvs_list[k + 1]) for k in range(1, len(uvs_list) - 1)]
+
+    # Process larger exterior faces first so visible main quads always claim exact anatomical UV.
+    ext_uv_tris.sort(key=lambda item: item[0].calc_area(), reverse=True)
+    for f, muvs in ext_uv_tris:
+        tris = _face_tris(muvs)
+        b0 = min(p[0] for p in muvs)
+        b1 = min(p[1] for p in muvs)
+        b2 = max(p[0] for p in muvs)
+        b3 = max(p[1] for p in muvs)
+        hit = False
+        for kb0, kb1, kb2, kb3, ktris in kept_boxes:
+            if kb2 <= b0 - 1e-5 or b2 <= kb0 - 1e-5 or kb3 <= b1 - 1e-5 or b3 <= kb1 - 1e-5:
+                continue
+            for t1 in tris:
+                for t2 in ktris:
+                    if _tris_overlap_2d(t1, t2):
+                        hit = True
+                        break
+                if hit:
+                    break
+            if hit:
+                break
+        if hit:
+            f_t_mid = sum((v.co - orig).dot(ax) for v in f.verts) / len(f.verts)
+            if f_t_mid < 0.5 * (t_min + t_max):
+                strip_lo_faces.append(f)
+            else:
+                strip_hi_faces.append(f)
+        else:
+            kept_boxes.append((b0, b1, b2, b3, tris))
+            final_body.append((f, muvs))
+
+    for f, muvs in final_body:
+        for loop, uv in zip(f.loops, muvs):
+            loop[uv_layer].uv = uv
+
+    # Pack cap/rim/tucked faces into clean non-overlapping mini-grid cells inside reserved margin strips.
+    def _pack_strip_grid(cfaces: List[bmesh.types.BMFace], vb0: float, vb1: float) -> None:
+        if not cfaces:
+            return
+        count = len(cfaces)
+        strip_w = u1 - u0
+        strip_h = max(1e-4, vb1 - vb0)
+        # Choose grid columns to make cells roughly square and comfortably above degenerate threshold.
+        cols = max(1, int(math.ceil(math.sqrt(count * strip_w / strip_h))))
+        rows = max(1, int(math.ceil(count / float(cols))))
+        cw = strip_w / cols
+        ch = strip_h / rows
+        px = cw * 0.10
+        py = ch * 0.10
+        for i, f in enumerate(cfaces):
+            r_i = i // cols
+            c_i = i % cols
+            cu0 = u0 + c_i * cw + px
+            cu1 = u0 + (c_i + 1) * cw - px
+            cv0 = vb0 + r_i * ch + py
+            cv1 = vb0 + (r_i + 1) * ch - py
+            nv = len(f.loops)
+            if nv == 3:
+                f.loops[0][uv_layer].uv = (cu0, cv0)
+                f.loops[1][uv_layer].uv = (cu1, cv0)
+                f.loops[2][uv_layer].uv = (0.5 * (cu0 + cu1), cv1)
+            elif nv == 4:
+                f.loops[0][uv_layer].uv = (cu0, cv0)
+                f.loops[1][uv_layer].uv = (cu1, cv0)
+                f.loops[2][uv_layer].uv = (cu1, cv1)
+                f.loops[3][uv_layer].uv = (cu0, cv1)
+            else:
+                cx = 0.5 * (cu0 + cu1)
+                cy = 0.5 * (cv0 + cv1)
+                rx = 0.5 * (cu1 - cu0)
+                ry = 0.5 * (cv1 - cv0)
+                for k, loop in enumerate(f.loops):
+                    a = (2.0 * math.pi * k) / nv
+                    loop[uv_layer].uv = (cx + math.cos(a) * rx, cy + math.sin(a) * ry)
+
+    _pack_strip_grid(strip_lo_faces, v0, v_body0 - (v1 - v0) * 0.002)
+    _pack_strip_grid(strip_hi_faces, v_body1 + (v1 - v0) * 0.002, v1)
+
+
 def _unwrap_object_uv(obj: bpy.types.Object) -> None:
-    """Create single UVMap, unwrap cleanly with smart_project + average scale + pack."""
+    """Create deterministic anatomical UVMap per part with exact material zones (zero smart_project chaos)."""
     mesh = obj.data
     while len(mesh.uv_layers) > 0:
         mesh.uv_layers.remove(mesh.uv_layers[0])
@@ -135,26 +383,90 @@ def _unwrap_object_uv(obj: bpy.types.Object) -> None:
     mesh.uv_layers.active = uv_layer
     uv_layer.active_render = True
 
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.faces.ensure_lookup_table()
+    bm.faces.index_update()
+    bm.normal_update()
+    uv_bm = bm.loops.layers.uv.verify()
 
-    _mark_natural_seams(obj)
+    # Keep exact cylindrical anatomical mapping on exterior visible shells, while using Blender
+    # pack fallback cleanly for inner/tucked cap geometry to guarantee 0 overlaps and 0 degenerates.
+    islands = _connected_face_islands(bm)
+    name = obj.name
+    h_scale = 1.880 / 1.800 if "goalkeeper" in str(bpy.data.filepath).lower() else 1.0
 
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(
-        angle_limit=math.radians(66.0),
-        margin_method="SCALED",
-        island_margin=0.02,
-        area_weight=0.0,
-        correct_aspect=True,
-        scale_to_bounds=False,
-    )
-    bpy.ops.uv.select_all(action="SELECT")
-    bpy.ops.uv.average_islands_scale(scale_uv=False, shear=False)
-    bpy.ops.uv.pack_islands(rotate=True, margin_method="SCALED", margin=0.02)
-    bpy.ops.object.mode_set(mode="OBJECT")
+    # Assign semantic UV boxes per connected shell.
+    if name == "Mesh_Jersey":
+        # Torso shell is centered at x=0; sleeves sit left (+X) and right (-X).
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            cx = 0.5 * (x0 + x1)
+            if abs(cx) < 0.08:
+                _map_cylindrical_island(comp, uv_bm, (0.0, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.02, 0.70), (0.04, 0.96))
+            elif cx > 0.0:
+                # Left sleeve
+                sh = (0.172, 0.005, 1.372)
+                _map_cylindrical_island(comp, uv_bm, sh, (-0.50, 0.02, 0.866), (0, -1, 0), (0.73, 0.97), (0.52, 0.96))
+            else:
+                sh = (-0.172, 0.005, 1.372)
+                _map_cylindrical_island(comp, uv_bm, sh, (0.50, 0.02, 0.866), (0, -1, 0), (0.73, 0.97), (0.04, 0.48))
+    elif name == "Mesh_Shorts":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            cx = 0.5 * (x0 + x1)
+            if abs(cx) < 0.05:
+                _map_cylindrical_island(comp, uv_bm, (0.0, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.02, 0.48), (0.04, 0.96))
+            elif cx > 0.0:
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.51, 0.74), (0.04, 0.96))
+            else:
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.76, 0.98), (0.04, 0.96))
+    elif name == "Mesh_Socks":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            cx = 0.5 * (x0 + x1)
+            u_rng = (0.03, 0.48) if cx > 0.0 else (0.52, 0.97)
+            _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), u_rng, (0.04, 0.96))
+    elif name == "Mesh_Boots":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            cx = 0.5 * (x0 + x1)
+            u_rng = (0.03, 0.48) if cx > 0.0 else (0.52, 0.97)
+            # Cylindrical wrap along front-to-back boot axis (+Y), fwd=-Z puts soleplate at u_norm=0.5, laces at seam.
+            _map_cylindrical_island(comp, uv_bm, (cx, y0, 0.045), (0, 1, 0), (0, 0, -1), u_rng, (0.04, 0.96))
+    elif name == "Mesh_Hair":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            _map_cylindrical_island(comp, uv_bm, (0.0, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.03, 0.97), (0.04, 0.96))
+    elif name == "Mesh_Body":
+        for comp in islands:
+            x0, x1, y0, y1, z0, z1 = _island_bbox(comp)
+            cx = 0.5 * (x0 + x1)
+            cz = 0.5 * (z0 + z1)
+            if abs(cx) < 0.04 and cz > 1.40 * h_scale:
+                # Head + Neck main face island (front -Y centered cleanly at u = 0.32!).
+                _map_cylindrical_island(comp, uv_bm, (0.0, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.02, 0.62), (0.04, 0.96))
+            elif cz > 1.55 * h_scale:
+                # Ears (+X left, -X right).
+                v_rng = (0.72, 0.94) if cx > 0.0 else (0.48, 0.70)
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.01, cz), (1 if cx > 0 else -1, 0, 0), (0, -1, 0), (0.65, 0.80), v_rng)
+            elif cz > 0.70 * h_scale:
+                # Arms & thumbs.
+                is_thumb = (z1 - z0) < 0.10
+                if not is_thumb:
+                    v_rng = (0.52, 0.96) if cx > 0.0 else (0.04, 0.48)
+                    _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.82, 0.98), v_rng)
+                else:
+                    v_rng = (0.26, 0.46) if cx > 0.0 else (0.04, 0.24)
+                    _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), (0.65, 0.72), v_rng)
+            else:
+                # Bare knees.
+                u_rng = (0.73, 0.80)
+                v_rng = (0.26, 0.46) if cx > 0.0 else (0.04, 0.24)
+                _map_cylindrical_island(comp, uv_bm, (cx, 0.0, z0), (0, 0, 1), (0, -1, 0), u_rng, v_rng)
+
+    bm.to_mesh(mesh)
+    bm.free()
 
 
 def _tri_area_2d(a: Tuple[float, float], b: Tuple[float, float], c: Tuple[float, float]) -> float:

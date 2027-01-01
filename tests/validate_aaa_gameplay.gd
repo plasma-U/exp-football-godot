@@ -297,7 +297,7 @@ func _run_all() -> void:
 	_check(j_mat != null and j_mat.normal_enabled and j_mat.rim_enabled, "KitMaterialBuilder applied PBR weave normal & rim sheen to Mesh_Jersey")
 	var head_feat := pv_node.find_child("HeadFeaturesAttach", true, false) as BoneAttachment3D if pv_node != null else null
 	var crest_node := pv_node.find_child("ClubCrest", true, false) as MeshInstance3D if pv_node != null else null
-	_check(head_feat != null and head_feat.get_child_count() >= 6 and crest_node != null, "Stylized face features & ClubCrest attached cleanly to skeleton")
+	_check(head_feat != null and crest_node != null, "HeadFeaturesAttach anchor & flush woven ClubCrest attached cleanly to skeleton")
 	var p_shadow := player.get_node_or_null("PlayerGroundShadow") as MeshInstance3D
 	var vfx_node := scene_root.get_node_or_null("MatchVFX") as Node3D
 	var stadium := scene_root.find_child("StadiumBackdrop", true, false) as Node3D
