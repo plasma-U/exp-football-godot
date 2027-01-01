@@ -49,7 +49,7 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 @export var team_side: int = 1
 @export var formation_slot_index: int = 0
 @export var decision_interval: float = 0.12
-@export var teammate_separation_dist: float = 2.6
+@export var teammate_separation_dist: float = 4.2
 
 @export var stamina_enabled: bool = true
 @export var sprint_drain_rate: float = 0.08
@@ -163,6 +163,7 @@ var _yaw_flip_hold_timer: float = 0.0
 var _skill_cooldown_timer: float = 0.0
 var _skill_alt_idx: int = 0
 var _carry_time: float = 0.0
+var human_team_defer_on_ball: bool = false
 var difficulty_level: int = 1
 
 
@@ -774,7 +775,13 @@ func _process_coordinated_ai(
 		TeamCoordinator.TacticalRole.BALL_CARRIER:
 			_tackle_reaction_timer = 0.0
 			_carry_time += delta
-			if ai_locked:
+			if human_team_defer_on_ball:
+				_ai_state = AIState.ATTACK_DRIBBLE
+				_last_intent_label = &"DEFER_TO_HUMAN"
+				desired_dir = to_ball_dir if ai_ball_dist > 0.7 else Vector3(_get_attack_dir_x(), 0.0, 0.0)
+				desired_band = &"close_control"
+				face_dir = Vector3(_get_attack_dir_x(), 0.0, 0.0)
+			elif ai_locked:
 				_ai_state = AIState.CHASE_LOOSE
 				desired_dir = to_ball_dir
 				desired_band = &"jog"
@@ -882,9 +889,9 @@ func _process_coordinated_ai(
 				and _match_context.get_team_side(_match_context.carrier) == team_side
 			):
 				var from_car := Vector3(target_pos.x - _match_context.carrier.global_position.x, 0.0, target_pos.z - _match_context.carrier.global_position.z)
-				if from_car.length() < 4.5:
+				if from_car.length() < 7.5:
 					var car_push: Vector3 = from_car.normalized() if from_car.length_squared() > 0.001 else Vector3(-float(team_side), 0.0, 1.0 if global_position.z >= _match_context.carrier.global_position.z else -1.0).normalized()
-					target_pos = _clamp_point_to_pitch(_match_context.carrier.global_position + car_push * 4.8)
+					target_pos = _clamp_point_to_pitch(_match_context.carrier.global_position + car_push * 8.0)
 			var to_anchor := Vector3(target_pos.x - global_position.x, 0.0, target_pos.z - global_position.z)
 			var a_dist: float = to_anchor.length()
 			var raw_dir: Vector3 = to_anchor / a_dist if a_dist > 0.45 else Vector3.ZERO
@@ -954,7 +961,7 @@ func _compute_chase_loose(ball_pos: Vector3, to_ball_dir: Vector3, ai_ball_dist:
 	var to_target := Vector3(target_pt.x - global_position.x, 0.0, target_pt.z - global_position.z)
 	var dist: float = to_target.length()
 	var dir: Vector3 = to_target / dist if dist > 0.05 else to_ball_dir
-	dir = _blend_teammate_space(dir, ball_pos, ai_ball_dist, 1.8, false)
+	dir = _blend_teammate_space(dir, ball_pos, ai_ball_dist, 2.6, false)
 	var band: StringName = &"sprint" if ai_ball_dist > 2.2 else (&"jog" if ai_ball_dist >= 1.15 else &"close_control")
 	var horiz_speed: float = Vector2(velocity.x, velocity.z).length()
 	var face: Vector3 = dir if (dist > 0.6 and horiz_speed > 0.35) else (to_ball_dir if ai_ball_dist > 0.55 else get_facing_direction())
@@ -1030,7 +1037,7 @@ func _compute_press_or_jockey(
 			press_target = jockey_pt
 		var to_press := Vector3(press_target.x - global_position.x, 0.0, press_target.z - global_position.z)
 		var dir: Vector3 = to_press.normalized() if to_press.length_squared() > 0.0025 else Vector3.ZERO
-		dir = _blend_teammate_space(dir, ball_pos, ai_ball_dist, 1.8, true)
+		dir = _blend_teammate_space(dir, ball_pos, ai_ball_dist, 2.6, true)
 		var band: StringName = &"sprint" if ai_ball_dist > 4.2 else (&"jog" if ai_ball_dist > 1.9 else &"close_control")
 		if can_start_tackle() and ai_ball_dist <= tackle_trigger_dist and ball_pos.y <= tackle_max_height and get_facing_direction().dot(to_ball_dir) >= 0.45:
 			if ai_ball_dist <= 1.15:
@@ -1074,7 +1081,7 @@ func _blend_teammate_space(
 	raw_dir: Vector3,
 	ball_pos: Vector3,
 	ai_ball_dist: float,
-	min_sep: float = 1.8,
+	min_sep: float = 2.6,
 	only_if_mate_closer_near_ball: bool = false
 ) -> Vector3:
 	if not is_instance_valid(_match_context) or min_sep <= 0.01:

@@ -527,7 +527,7 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 		_anchors[tm_id] = tm_pt
 		chosen_outlets.append(tm_pt)
 
-	# Primary short support triangle outlet (unblocked lane scan at 9.5m).
+	# Primary short support triangle outlet (unblocked lane scan at 11.5m).
 	var support_actor: CharacterBody3D = null
 	var best_support_score: float = -INF
 	for p: CharacterBody3D in roster:
@@ -537,7 +537,7 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 		var dist: float = _flat_dist(p.global_position, carrier_pos_att)
 		if dist < 3.5 or dist > 26.0:
 			continue
-		var dist_score: float = -absf(dist - 9.5)
+		var dist_score: float = -absf(dist - 11.5)
 		var fwd_bonus: float = (p.global_position.x - carrier_pos_att.x) * attack_dir_x * 0.22
 		var score: float = dist_score + fwd_bonus
 		if score > best_support_score:
@@ -549,7 +549,7 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 		_roles[sid] = TacticalRole.SUPPORT_SHORT
 		_support_outlet_ids[sid] = true
 		assigned[sid] = true
-		var sup_pt: Vector3 = _pick_open_triangle_outlet(carrier_pos_att, att_base_dir, 9.5, opps_att, chosen_outlets)
+		var sup_pt: Vector3 = _pick_open_triangle_outlet(carrier_pos_att, att_base_dir, 11.5, opps_att, chosen_outlets)
 		_anchors[sid] = sup_pt
 		chosen_outlets.append(sup_pt)
 
@@ -577,7 +577,7 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 			_roles[s2_id] = TacticalRole.WIDTH_HOLD
 			_support_outlet_ids[s2_id] = true
 			assigned[s2_id] = true
-			var sup2_pt: Vector3 = _pick_open_triangle_outlet(carrier_pos_att, att_base_dir, 13.0, opps_att, chosen_outlets)
+			var sup2_pt: Vector3 = _pick_open_triangle_outlet(carrier_pos_att, att_base_dir, 16.5, opps_att, chosen_outlets)
 			_anchors[s2_id] = sup2_pt
 			chosen_outlets.append(sup2_pt)
 
@@ -663,7 +663,7 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 			_roles[piv_id] = TacticalRole.WIDTH_HOLD
 			assigned[piv_id] = true
 			var opp_lat: float = 1.0 if ball_pos.z >= 0.0 else -1.0
-			_anchors[piv_id] = _clamp_pitch(Vector3(ball_pos.x - attack_dir_x * 6.5, 0.0, clampf(ball_pos.z - opp_lat * 4.5, -14.0, 14.0)))
+			_anchors[piv_id] = _clamp_pitch(Vector3(ball_pos.x - attack_dir_x * 10.5, 0.0, clampf(ball_pos.z - opp_lat * 4.5, -14.0, 14.0)))
 
 	var overlap_thresh: float = 0.56 if mentality == TeamMentality.DEFENSIVE else (0.28 if mentality == TeamMentality.ATTACKING else 0.42)
 	for p: CharacterBody3D in roster:
@@ -690,9 +690,9 @@ func _assign_attacking(roster: Array[CharacterBody3D], slots: Array[Dictionary])
 				_anchors[pid] = _clamp_pitch(pocket_a)
 		var cur_a: Vector3 = _anchors[pid]
 		var from_ball := Vector3(cur_a.x - ball_pos.x, 0.0, cur_a.z - ball_pos.z)
-		if from_ball.length() < 5.6:
+		if from_ball.length() < 10.0:
 			var push_d: Vector3 = from_ball.normalized() if from_ball.length_squared() > 0.001 else Vector3(-attack_dir_x, 0.0, 1.0 if p.global_position.z >= ball_pos.z else -1.0).normalized()
-			_anchors[pid] = _clamp_pitch(ball_pos + push_d * 6.0)
+			_anchors[pid] = _clamp_pitch(ball_pos + push_d * 10.5)
 
 
 func _assign_loose_ball(roster: Array[CharacterBody3D], slots: Array[Dictionary]) -> void:
@@ -800,7 +800,7 @@ func _assign_defending(roster: Array[CharacterBody3D]) -> void:
 				human_pressing = true
 				break
 	if roster.size() >= 2 and (presser != null or human_pressing):
-		var cover_dist: float = 3.8 if team_phase == TeamPhase.COUNTER_PRESS else 5.2
+		var cover_dist: float = 4.4 if team_phase == TeamPhase.COUNTER_PRESS else 6.2
 		var to_goal: Vector3 = own_goal - ball_pos
 		to_goal.y = 0.0
 		var g_dir: Vector3 = to_goal.normalized() if to_goal.length_squared() > 0.01 else Vector3(def_dir_x, 0.0, 0.0)
@@ -865,14 +865,14 @@ func _assign_defending(roster: Array[CharacterBody3D]) -> void:
 			var goal_side_pt: Vector3 = best_opp.global_position + gs_dir * 1.4
 			var blended_a: Vector3 = base_anchor.lerp(goal_side_pt, 0.45)
 			var dist_to_ball: Vector3 = Vector3(blended_a.x - ball_pos.x, 0.0, blended_a.z - ball_pos.z)
-			if dist_to_ball.length() < 4.8:
+			if dist_to_ball.length() < 7.8:
 				var sep_dir: Vector3 = dist_to_ball.normalized() if dist_to_ball.length_squared() > 0.001 else gs_dir
-				blended_a = ball_pos + sep_dir * 4.8
+				blended_a = ball_pos + sep_dir * 7.8
 			_anchors[id] = _clamp_pitch(blended_a)
 		else:
 			var dist_to_ball2 := Vector3(base_anchor.x - ball_pos.x, 0.0, base_anchor.z - ball_pos.z)
-			if dist_to_ball2.length() < 4.8:
+			if dist_to_ball2.length() < 7.8:
 				var sep_dir2: Vector3 = dist_to_ball2.normalized() if dist_to_ball2.length_squared() > 0.001 else Vector3(def_dir_x, 0.0, 0.0)
-				_anchors[id] = _clamp_pitch(ball_pos + sep_dir2 * 4.8)
+				_anchors[id] = _clamp_pitch(ball_pos + sep_dir2 * 7.8)
 			else:
 				_anchors[id] = _clamp_pitch(base_anchor)

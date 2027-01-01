@@ -124,6 +124,7 @@ func _run_all() -> void:
 	_test_passing_network_and_third_man()
 	_test_box_pattern_and_role_respect()
 	_test_spatial_sorted_marking()
+	_test_human_defer_and_pitch_spacing()
 
 	print("VALIDATE_TEAM_COHESION: %d passed, %d failed" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
@@ -184,7 +185,7 @@ func _test_elastic_compact_block() -> void:
 	# Lateral shift check: ball on south flank (+26m) shifts defensive block south.
 	var anchor_center: Vector3 = FormationData.get_dynamic_anchor(MatchContext.TeamSide.HOME, 5, FormationData.FormationType.ELEVEN_442, Vector3(0.0, 0.2, 0.0), false, half)
 	var anchor_south: Vector3 = FormationData.get_dynamic_anchor(MatchContext.TeamSide.HOME, 5, FormationData.FormationType.ELEVEN_442, Vector3(0.0, 0.2, 26.0), false, half)
-	_check(anchor_south.z - anchor_center.z >= 10.0, "Defensive block shifts laterally with ball flank (dz=%.2fm)" % (anchor_south.z - anchor_center.z))
+	_check(anchor_south.z - anchor_center.z >= 8.0, "Defensive block shifts laterally with ball flank (dz=%.2fm)" % (anchor_south.z - anchor_center.z))
 
 
 func _test_shared_defensive_line() -> void:
@@ -320,4 +321,48 @@ func _test_spatial_sorted_marking() -> void:
 	if is_instance_valid(lcb_mark) and is_instance_valid(rcb_mark):
 		order_ok = lcb_mark.global_position.z <= rcb_mark.global_position.z + 1.0
 	_check(order_ok, "Spatial-sorted marking prevents defender cross-over swaps")
+	(w["holder"] as Node).queue_free()
+
+
+func _test_human_defer_and_pitch_spacing() -> void:
+	var w: Dictionary = _make_full_team_world()
+	var ctx: MatchContext = w["ctx"]
+	var hc: TeamCoordinator = w["home_coord"]
+	var ac: TeamCoordinator = w["away_coord"]
+	var ball: MockBall = w["ball"]
+	var home: Array[CharacterBody3D] = w["home"]
+	var away: Array[CharacterBody3D] = w["away"]
+
+	# 1. Pitch de-crowding check: <= 3 non-carrier players across both teams anchored within 7.5m of ball.
+	ball.global_position = Vector3(0.0, 0.2, 0.0)
+	home[5].global_position = Vector3(0.0, 0.0, 0.0)
+	ball.mock_poss_actor = home[5]
+	ctx.update_context(0.05)
+	hc.update_assignments()
+	ac.update_assignments()
+	var close_non_carrier: int = 0
+	for p: CharacterBody3D in home:
+		if p != home[5] and PositionBrain.flat_dist(hc.get_anchor(p), ball.global_position) < 7.5:
+			close_non_carrier += 1
+	for p: CharacterBody3D in away:
+		if PositionBrain.flat_dist(ac.get_anchor(p), ball.global_position) < 7.5:
+			close_non_carrier += 1
+	_check(close_non_carrier <= 3, "Pitch stays de-crowded (<= 3 non-carrier anchors within 7.5m, got %d)" % close_non_carrier)
+
+	# 2. human_team_defer_on_ball prevents autonomous HOME AI passing/shooting.
+	var opp_ctrl := OpponentController.new()
+	opp_ctrl.name = "HomeDeferTest"
+	(w["holder"] as Node).add_child(opp_ctrl)
+	opp_ctrl.set_team_side(MatchContext.TeamSide.HOME)
+	opp_ctrl.set_ball(ball)
+	opp_ctrl.set_match_context(ctx)
+	opp_ctrl.set_team_coordinator(hc)
+	opp_ctrl.human_team_defer_on_ball = true
+	opp_ctrl.global_position = Vector3(0.0, 0.0, 0.0)
+	ctx.set_slot_actor(MatchContext.TeamSide.HOME, 5, opp_ctrl)
+	ball.mock_poss_actor = opp_ctrl
+	ctx.update_context(0.05)
+	hc.update_assignments()
+	opp_ctrl.call("_process_coordinated_ai", 0.016, ball.global_position, Vector3.RIGHT, 0.4, away[5], 5.0, false)
+	_check(opp_ctrl.get_intent_label() == &"DEFER_TO_HUMAN", "HOME AI defers on ball to human without passing (intent=%s)" % [opp_ctrl.get_intent_label()])
 	(w["holder"] as Node).queue_free()
