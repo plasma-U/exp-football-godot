@@ -142,7 +142,8 @@ static func get_dynamic_anchor(
 	ball_pos: Vector3,
 	team_has_ball: bool,
 	pitch_half_extents: Vector2,
-	mentality_shift: float = 0.0
+	mentality_shift: float = 0.0,
+	compact_shift_scale: float = 1.0
 ) -> Vector3:
 	var slots: Array[Dictionary] = get_slots(formation)
 	if slots.is_empty():
@@ -157,13 +158,20 @@ static func get_dynamic_anchor(
 
 	var shift_x: float = float(slot["attack_shift_x"]) if team_has_ball else float(slot["defend_shift_x"])
 	var ment_x: float = clampf(mentality_shift, -1.0, 1.0) * 0.08
-	var norm_x: float = clampf(float(slot["base_x"]) + shift_x + ment_x + (ball_norm_x - 0.5) * 0.26, 0.08, 0.92)
+	var block_center_norm: float = clampf(
+		0.5 + (ball_norm_x - 0.5) * 0.54 * compact_shift_scale + (0.06 if team_has_ball else -0.06) + ment_x,
+		0.22,
+		0.80
+	)
+	var depth_scale: float = 0.82 if team_has_ball else 0.68
+	var rel_x: float = (float(slot["base_x"]) - 0.48) * depth_scale
+	var norm_x: float = clampf(block_center_norm + rel_x + shift_x * 0.45, 0.08, 0.92)
 	var world_x: float = lerpf(own_goal_x, opp_goal_x, norm_x)
 
 	var z_sign: float = -float(side)
-	var width_scale: float = 1.05 if team_has_ball else 0.80
+	var width_scale: float = 1.06 if team_has_ball else 0.68
 	var base_world_z: float = float(slot["base_z"]) * z_sign * pitch_half_extents.y * width_scale
-	var world_z: float = base_world_z + ball_pos.z * 0.28
+	var world_z: float = base_world_z + ball_pos.z * 0.48
 
 	var margin: float = 1.6
 	var safe_max_x: float = maxf(0.5, pitch_half_extents.x - margin)

@@ -111,9 +111,14 @@ func evaluate_off_ball(
 	var target_pos: Vector3 = base_anchor
 	var intent_label: StringName = &"DEF_LINE_HOLD"
 	var press_aggression: float = 0.85
+	var role: TeamCoordinator.TacticalRole = coord.get_role(actor) if is_instance_valid(coord) else TeamCoordinator.TacticalRole.ZONE_MARK
 
 	if team_has_ball:
-		if is_fb:
+		if is_instance_valid(coord) and coord.is_support_outlet(actor):
+			target_pos = base_anchor
+			intent_label = &"DEF_BUILDUP_OUTLET"
+			press_aggression = 0.70
+		elif is_fb:
 			# Fullbacks / wingbacks overlap wide channels in possession.
 			var z_sign: float = -1.0 if (slot_name == &"LB" or slot_name == &"LWB") else 1.0
 			var world_z_sign: float = z_sign * attack_dir_x
@@ -123,18 +128,25 @@ func evaluate_off_ball(
 			intent_label = &"DEF_FB_OVERLAP"
 			press_aggression = 0.70
 		else:
-			# CBs hold central rest defense.
+			# CBs hold central rest defense scaled up behind team block.
 			var rest_x: float = lerpf(own_goal.x, 0.0, 0.62)
 			if absf(ctx.ball_pos.x - own_goal.x) > half_x:
-				rest_x = lerpf(own_goal.x, 0.0, 0.80)
+				rest_x = lerpf(own_goal.x, base_anchor.x, 0.55)
 			target_pos = Vector3(rest_x, 0.0, clampf(base_anchor.z, -half_z * 0.42, half_z * 0.42))
 			intent_label = &"DEF_LINE_HOLD"
 			press_aggression = 0.65
+	elif role == TeamCoordinator.TacticalRole.COVER and is_instance_valid(coord):
+		target_pos = base_anchor
+		intent_label = &"DEF_COVER"
+		press_aggression = 0.95
 	else:
-		# Compute flat back-4 defensive line X based on ball X and deepest opposing attacker in own half.
+		# Use shared coordinator defensive line so the entire back-4 shifts together as one unit.
 		var ball_dist_own: float = absf(ctx.ball_pos.x - own_goal.x)
 		var line_dist: float = clampf(ball_dist_own - minf(12.0, pitch_len * 0.20), minf(6.0, half_x * 0.22), half_x * 0.85)
 		var line_x: float = own_goal.x + attack_dir_x * line_dist
+		if is_instance_valid(coord) and absf(coord.get_shared_def_line_x()) > 0.001:
+			line_x = coord.get_shared_def_line_x()
+			line_dist = absf(line_x - own_goal.x)
 
 		var deepest_opp_x: float = get_deepest_opposing_attacker_x(side, ctx)
 		var opp_dist_own: float = absf(deepest_opp_x - own_goal.x)

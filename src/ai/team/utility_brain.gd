@@ -209,7 +209,8 @@ static func score_pass_to_mate(
 	var receiver_open: float = clampf(_nearest_opp_dist(lead_pos, opps) / 5.2, 0.0, 1.0)
 	var dist_score: float = clampf(1.0 - absf(dist - 11.5) / 16.0, 0.25, 1.0)
 	var cross_bonus: float = 0.14 if is_cross else 0.0
-	var score: float = clampf(0.22 + lane_score * 0.32 + prog_score * 0.30 + receiver_open * 0.20 + dist_score * 0.10 + cross_bonus, 0.0, 0.94)
+	var pressure_bonus: float = 0.10 if (min_lane_d >= 2.0 and _nearest_opp_dist(ball_pos, opps) < 4.5) else 0.0
+	var score: float = clampf(0.22 + lane_score * 0.32 + prog_score * 0.30 + receiver_open * 0.20 + dist_score * 0.10 + cross_bonus + pressure_bonus, 0.0, 0.94)
 	if ctx.is_actor_offside(mate, side):
 		score *= 0.10
 	var dir_v := Vector3(lead_pos.x - ball_pos.x, 0.0, lead_pos.z - ball_pos.z)

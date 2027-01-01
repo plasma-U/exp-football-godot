@@ -22,12 +22,12 @@ enum AIState {
 
 const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.60]
 
-@export var jog_speed: float = 5.2
+@export var jog_speed: float = 4.9
 @export var jog_accel: float = 18.0
 @export var jog_decel: float = 22.0
 @export var jog_turn_rate_high: float = 9.5
 
-@export var sprint_speed: float = 8.0
+@export var sprint_speed: float = 7.45
 @export var sprint_accel: float = 15.0
 @export var sprint_decel: float = 17.0
 @export var sprint_turn_rate_high: float = 6.2
@@ -48,8 +48,8 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 
 @export var team_side: int = 1
 @export var formation_slot_index: int = 0
-@export var decision_interval: float = 0.10
-@export var teammate_separation_dist: float = 1.85
+@export var decision_interval: float = 0.12
+@export var teammate_separation_dist: float = 2.6
 
 @export var stamina_enabled: bool = true
 @export var sprint_drain_rate: float = 0.08
@@ -81,7 +81,7 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 @export var tackle_miss_speed_scale: float = 0.40
 @export var stagger_speed_scale: float = 0.45
 @export var tackle_trigger_dist: float = 1.40
-@export var tackle_reaction_delay: float = 0.20
+@export var tackle_reaction_delay: float = 0.36
 
 @export var shoot_range_x: float = -3.5
 @export var shoot_open_range_x: float = 2.0
@@ -90,17 +90,17 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 @export var ai_pass_kick_reach: float = 1.05
 @export var kick_max_height: float = 0.95
 @export var shot_min_speed: float = 15.5
-@export var shot_max_speed: float = 21.5
+@export var shot_max_speed: float = 21.0
 @export var shot_min_vy: float = 1.0
 @export var shot_max_vy: float = 3.2
 @export var shot_topspin_min: float = 8.0
 @export var shot_topspin_max: float = 18.0
-@export var shot_aim_variance_z: float = 0.70
+@export var shot_aim_variance_z: float = 0.75
 @export var shot_charge_min: float = 0.22
 @export var shot_charge_max: float = 0.38
 @export var shot_cooldown_duration: float = 0.65
-@export var jockey_standoff_dist: float = 2.0
-@export var jockey_danger_standoff: float = 1.35
+@export var jockey_standoff_dist: float = 2.35
+@export var jockey_danger_standoff: float = 1.45
 @export var press_trigger_x: float = -4.0
 @export var avoid_player_dist: float = 4.6
 
@@ -162,6 +162,7 @@ var _last_yaw_step_sign: float = 0.0
 var _yaw_flip_hold_timer: float = 0.0
 var _skill_cooldown_timer: float = 0.0
 var _skill_alt_idx: int = 0
+var _carry_time: float = 0.0
 var difficulty_level: int = 1
 
 
@@ -742,6 +743,8 @@ func _process_coordinated_ai(
 	ai_locked: bool
 ) -> void:
 	var role: TeamCoordinator.TacticalRole = _team_coordinator.get_role(self)
+	if role != TeamCoordinator.TacticalRole.BALL_CARRIER:
+		_carry_time = 0.0
 	var brain: PositionBrain = _ensure_position_brain()
 	var slot_info: Dictionary = _team_coordinator.get_slot_info(self)
 	var desired_dir: Vector3 = Vector3.ZERO
@@ -770,6 +773,7 @@ func _process_coordinated_ai(
 
 		TeamCoordinator.TacticalRole.BALL_CARRIER:
 			_tackle_reaction_timer = 0.0
+			_carry_time += delta
 			if ai_locked:
 				_ai_state = AIState.CHASE_LOOSE
 				desired_dir = to_ball_dir
@@ -778,6 +782,12 @@ func _process_coordinated_ai(
 				if _decision_timer <= 0.0 or _cached_decision.is_empty():
 					_decision_timer = decision_interval
 					_cached_decision = brain.evaluate_with_ball(self, _match_context, slot_info, _last_brain_action)
+					# Encourage team ball circulation instead of solo hero-ball dribbling after > 1.35s carry.
+					if _carry_time > 1.35 and _cached_decision.get("action", &"") == &"DRIBBLE" and _pass_cooldown_timer <= 0.0:
+						var tempo_pass: Dictionary = UtilityBrain.eval_pass(self, team_side, _match_context)
+						if float(tempo_pass.get("score", 0.0)) >= 0.40:
+							_cached_decision = tempo_pass
+							_cached_decision["intent_label"] = &"TEMPO_PASS"
 				_last_intent_label = _cached_decision.get("intent_label", &"") as StringName
 				var action: StringName = _cached_decision.get("action", &"DRIBBLE") as StringName
 				if action == &"SHOOT":
@@ -987,10 +997,35 @@ func _compute_press_or_jockey(
 		_tackle_reaction_timer = 0.0
 		return {"dir": to_jockey.normalized() if jockey_dist > 0.32 else Vector3.ZERO, "band": &"sprint", "tackled": false}
 
-	var should_press: bool = force_press or in_danger or ai_ball_dist <= 3.0 or (opp_speed < 2.2 and ai_ball_dist <= 5.5)
+	var is_assigned_presser: bool = _team_coordinator == null or _team_coordinator.get_role(self) == TeamCoordinator.TacticalRole.PRESSER
+	var should_press: bool = force_press or (
+		is_assigned_presser
+		and (in_danger or ai_ball_dist <= 3.0 or (opp_speed < 2.2 and ai_ball_dist <= 5.5))
+	)
 	if should_press:
 		_ai_state = AIState.PRESS_CONTEST
-		var press_target: Vector3 = ball_pos
+		var press_target: Vector3 = _clamp_point_to_pitch(ball_pos + to_goal_dir * 1.15)
+		# Cover-shadow pressing angle: bias slightly toward the most dangerous forward passing lane.
+		if is_instance_valid(_match_context) and is_assigned_presser:
+			var opp_team: Array[CharacterBody3D] = _match_context.get_team_outfield(-team_side)
+			var best_lane_opp: CharacterBody3D = null
+			var best_lane_score: float = -INF
+			for o: CharacterBody3D in opp_team:
+				if not is_instance_valid(o):
+					continue
+				var dx_b: float = (o.global_position.x - ball_pos.x) * defend_dir_x
+				var d_b: float = Vector2(o.global_position.x - ball_pos.x, o.global_position.z - ball_pos.z).length()
+				if dx_b > 1.5 and d_b >= 4.0 and d_b <= 22.0:
+					var l_sc: float = dx_b - d_b * 0.35
+					if l_sc > best_lane_score:
+						best_lane_score = l_sc
+						best_lane_opp = o
+			if best_lane_opp != null:
+				var to_lane := Vector3(best_lane_opp.global_position.x - ball_pos.x, 0.0, best_lane_opp.global_position.z - ball_pos.z)
+				if to_lane.length_squared() > 0.01:
+					var right_g: Vector3 = to_goal_dir.cross(Vector3.UP).normalized()
+					var lane_lat: float = clampf(to_lane.normalized().dot(right_g), -1.0, 1.0)
+					press_target = _clamp_point_to_pitch(press_target + right_g * (lane_lat * 0.35))
 		if (global_position.x - ball_pos.x) * defend_dir_x < 0.25 and not force_press:
 			press_target = jockey_pt
 		var to_press := Vector3(press_target.x - global_position.x, 0.0, press_target.z - global_position.z)
@@ -1148,6 +1183,9 @@ func _fire_pass(target_pos: Vector3, target_actor: CharacterBody3D, pass_speed: 
 			_ball.call("request_kick", pass_dir, clampf(pass_speed, 9.5, 19.0), 0.25, false, 0.26, Vector3.ZERO, &"pass", self)
 		if is_instance_valid(_match_context) and is_instance_valid(target_actor):
 			_match_context.set_pass_in_flight(target_actor, team_side)
+		if is_instance_valid(_team_coordinator) and is_instance_valid(target_actor):
+			_team_coordinator.notify_team_pass(self, target_actor)
+	_carry_time = 0.0
 	_pass_cooldown_timer = 0.45
 
 
@@ -1411,26 +1449,29 @@ func apply_difficulty(level: int) -> void:
 	difficulty_level = clampi(level, 0, 2)
 	match difficulty_level:
 		0: # AMATEUR
-			jog_speed = 4.6
-			sprint_speed = 7.1
-			decision_interval = 0.18
-			tackle_reaction_delay = 0.34
+			jog_speed = 4.4
+			sprint_speed = 6.7
+			decision_interval = 0.20
+			tackle_reaction_delay = 0.50
 			shot_aim_variance_z = 1.35
-			shot_max_speed = 18.8
-			jockey_standoff_dist = 2.6
+			shot_max_speed = 18.5
+			jockey_standoff_dist = 2.8
+			jockey_danger_standoff = 1.75
 		2: # WORLD_CLASS
-			jog_speed = 5.45
-			sprint_speed = 8.35
-			decision_interval = 0.06
-			tackle_reaction_delay = 0.11
-			shot_aim_variance_z = 0.32
-			shot_max_speed = 23.0
-			jockey_standoff_dist = 1.6
+			jog_speed = 5.35
+			sprint_speed = 8.15
+			decision_interval = 0.07
+			tackle_reaction_delay = 0.18
+			shot_aim_variance_z = 0.35
+			shot_max_speed = 22.8
+			jockey_standoff_dist = 1.75
+			jockey_danger_standoff = 1.25
 		_: # PRO (baseline)
-			jog_speed = 5.2
-			sprint_speed = 8.0
-			decision_interval = 0.10
-			tackle_reaction_delay = 0.20
-			shot_aim_variance_z = 0.70
-			shot_max_speed = 21.5
-			jockey_standoff_dist = 2.0
+			jog_speed = 4.9
+			sprint_speed = 7.45
+			decision_interval = 0.12
+			tackle_reaction_delay = 0.36
+			shot_aim_variance_z = 0.75
+			shot_max_speed = 21.0
+			jockey_standoff_dist = 2.35
+			jockey_danger_standoff = 1.45

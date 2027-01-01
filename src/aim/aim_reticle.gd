@@ -16,7 +16,8 @@ const MIN_LINE_LENGTH: float = 0.01
 @export var active_reticle_scale: float = 0.65
 @export var diegetic_mode_enabled: bool = false
 @export var directional_only_mode: bool = false
-@export var mouse_aim_timeout_sec: float = 2.4
+@export var mouse_aim_timeout_sec: float = 1.4
+@export var mouse_move_threshold_px: float = 20.0
 @export var diegetic_line_max_length: float = 2.4
 
 var aim_world_position: Vector3 = Vector3.ZERO
@@ -57,17 +58,29 @@ func _process(delta: float) -> void:
 		_update_hybrid_directional_aim()
 		return
 	var mp: Vector2 = get_viewport().get_mouse_position()
+	var move_input: Vector2 = Vector2.ZERO
+	if is_instance_valid(player) and player.has_method("get_combined_move_input"):
+		move_input = player.call("get_combined_move_input") as Vector2
+	else:
+		move_input = Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	var move_thresh_sq: float = mouse_move_threshold_px * mouse_move_threshold_px
 	if _last_mouse_pos.x < -1000.0:
 		_last_mouse_pos = mp
 		_mouse_aim_timer = 0.0
-	elif mp.distance_squared_to(_last_mouse_pos) > 4.0:
+	elif mp.distance_squared_to(_last_mouse_pos) > move_thresh_sq:
 		_last_mouse_pos = mp
 		_mouse_aim_timer = mouse_aim_timeout_sec
-	elif Input.is_action_pressed("kick_shot") or Input.is_action_pressed("kick_pass"):
-		_mouse_aim_timer = maxf(_mouse_aim_timer, 0.35)
 	else:
 		_mouse_aim_timer = maxf(0.0, _mouse_aim_timer - delta)
-	if diegetic_mode_enabled and _mouse_aim_timer <= 0.0 and is_instance_valid(player):
+	var prefer_directional: bool = (
+		diegetic_mode_enabled
+		and is_instance_valid(player)
+		and (
+			_mouse_aim_timer <= 0.0
+			or (move_input.length_squared() > 0.04 and _mouse_aim_timer < mouse_aim_timeout_sec - 0.6)
+		)
+	)
+	if prefer_directional:
 		_update_hybrid_directional_aim()
 		return
 	update_aim(mp)

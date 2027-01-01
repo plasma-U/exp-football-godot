@@ -12,19 +12,19 @@ signal give_and_go_requested(passer: Node3D, receiver: Node3D)
 @export var jog_speed: float = 5.2
 @export var jog_accel: float = 28.0
 @export var jog_decel: float = 24.0
-@export var jog_turn_rate_high: float = 10.2
+@export var jog_turn_rate_high: float = 12.2
 
 @export var sprint_speed: float = 8.0
 @export var sprint_accel: float = 23.0
 @export var sprint_decel: float = 18.0
-@export var sprint_turn_rate_high: float = 6.8
+@export var sprint_turn_rate_high: float = 9.4
 
 @export var close_control_speed: float = 3.3
 @export var close_control_accel: float = 30.0
 @export var close_control_decel: float = 32.0
 @export var close_control_turn_rate_high: float = 16.5
 
-@export var turn_brake_factor: float = 0.72
+@export var turn_brake_factor: float = 0.78
 @export var turn_rate_low_speed: float = 20.0
 @export var facing_turn_speed: float = 18.0
 @export var max_facing_turn_rate_rad: float = 14.0
@@ -1445,5 +1445,5 @@ func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0, 
 	_ball.call("request_kick", dir, horiz_speed, vertical_vel, is_lob, post_kick_cooldown, initial_ang_vel, kick_type)
 	if is_instance_valid(targeted_receiver):
 		pass_targeted.emit(self, targeted_receiver, kick_type)
-		if kick_type == &"pass" and (Input.is_action_pressed("trigger_run") or Input.is_action_pressed("spin_right")):
+		if kick_type == &"pass" and (Input.is_action_pressed("trigger_run") or Input.is_action_pressed("spin_right") or is_driven_flag or Input.is_action_pressed("sprint")):
 			give_and_go_requested.emit(self, targeted_receiver)

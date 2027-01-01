@@ -135,9 +135,18 @@ func evaluate_off_ball(
 	var target_pos: Vector3 = base_anchor
 	var intent_label: StringName = &"MID_OPEN_TRIANGLE"
 	var press_aggression: float = 0.85
+	var role: TeamCoordinator.TacticalRole = coord.get_role(actor) if is_instance_valid(coord) else TeamCoordinator.TacticalRole.ZONE_MARK
+	var force_sprint: bool = false
 
 	if team_has_ball:
-		if is_wide:
+		if is_instance_valid(coord) and (coord.is_box_pattern_actor(actor) or coord.triggered_runner == actor or coord.third_man_runner == actor):
+			target_pos = base_anchor
+			intent_label = &"MID_THIRD_MAN_RUN"
+			force_sprint = true
+		elif is_instance_valid(coord) and (coord.is_support_outlet(actor) or role == TeamCoordinator.TacticalRole.SUPPORT_SHORT):
+			target_pos = _pick_open_triangle_point(base_anchor, carrier_pos, opps, ctx)
+			intent_label = &"MID_OPEN_TRIANGLE"
+		elif is_wide:
 			var half_z: float = ctx.pitch_half_extents.y
 			var z_sign: float = -1.0 if (slot_name == &"LM" or slot_name == &"LAM" or slot_name == &"LWB") else 1.0
 			var world_z_sign: float = z_sign * attack_dir_x
@@ -152,6 +161,10 @@ func evaluate_off_ball(
 			target_pos = _pick_open_triangle_point(base_anchor, carrier_pos, opps, ctx)
 			intent_label = &"MID_OPEN_TRIANGLE"
 		press_aggression = 0.85
+	elif role == TeamCoordinator.TacticalRole.COVER and is_instance_valid(coord):
+		target_pos = base_anchor
+		intent_label = &"MID_COVER"
+		press_aggression = 1.0
 	else:
 		# Defense: shadow passing lane between opposing carrier and nearest forward opponent.
 		var shadow_opp: CharacterBody3D = null
@@ -176,7 +189,7 @@ func evaluate_off_ball(
 	var dist: float = flat_dist(actor.global_position, target_pos)
 	return {
 		"target_pos": target_pos,
-		"desired_band": band_for_dist(dist, 7.0, 2.0),
+		"desired_band": &"sprint" if (force_sprint and dist > 1.5) else band_for_dist(dist, 7.0, 2.0),
 		"face_target": ctx.ball_pos,
 		"press_aggression": press_aggression,
 		"intent_label": intent_label,

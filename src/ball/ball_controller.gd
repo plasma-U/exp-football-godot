@@ -42,16 +42,19 @@ signal ball_post_hit(impact_speed: float)
 @export var carrier_turn_reach: float = 1.05
 @export var carrier_pocket_close_dist: float = 0.52
 @export var carrier_pocket_jog_dist: float = 0.60
-@export var carrier_pocket_sprint_dist: float = 0.84
+@export var carrier_pocket_sprint_dist: float = 0.74
 @export var pocket_guide_strength: float = 0.62
 @export var foot_pocket_dribble_enabled: bool = true
 @export var foot_pocket_spring_close: float = 16.0
 @export var foot_pocket_spring_jog: float = 10.5
-@export var foot_pocket_spring_sprint: float = 5.5
+@export var foot_pocket_spring_sprint: float = 9.0
 @export var stop_trap_reach: float = 0.95
 @export var stop_trap_max_ball_speed: float = 5.8
 @export var stop_trap_min_ball_speed: float = 0.35
 @export var carrier_soft_bounce_age: float = 0.65
+@export var carrier_protect_age: float = 0.70
+@export var carrier_protect_dist: float = 1.25
+@export var first_touch_shield_duration: float = 0.35
 @export var touch_max_height: float = 0.85
 @export var receive_max_height: float = 1.55
 @export var touch_min_player_speed: float = 0.25
@@ -60,10 +63,10 @@ signal ball_post_hit(impact_speed: float)
 @export var sprint_touch_ref_speed: float = 8.0
 @export var close_touch_interval: float = 0.17
 @export var jog_touch_interval: float = 0.27
-@export var sprint_touch_interval: float = 0.38
+@export var sprint_touch_interval: float = 0.30
 @export var close_touch_push_bonus: float = 0.75
 @export var jog_touch_push_bonus: float = 1.55
-@export var sprint_touch_push_bonus: float = 3.15
+@export var sprint_touch_push_bonus: float = 1.85
 @export var cut_redirect_min: float = 0.35
 @export var cut_align_threshold: float = 0.707
 
@@ -123,6 +126,7 @@ var _registered_actors: Array[CharacterBody3D] = []
 var _actor_lockout_timers: Dictionary = {}
 var _actor_touch_cooldowns: Dictionary = {}
 var _last_touch_actor: Node3D = null
+var _carrier_shield_timer: float = 0.0
 var _last_touch_age: float = 999.0
 var _pending_serve: bool = false
 var _pending_serve_pos: Vector3 = Vector3.ZERO
@@ -889,12 +893,14 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 
 	_touch_cooldown_timer = maxf(0.0, _touch_cooldown_timer - dt)
 	_kick_grace_timer = maxf(0.0, _kick_grace_timer - dt)
+	_carrier_shield_timer = maxf(0.0, _carrier_shield_timer - dt)
 	_last_touch_age += dt
 	_tick_timer_dict(_actor_lockout_timers, dt)
 	_tick_timer_dict(_actor_touch_cooldowns, dt)
 
 	if _pending_kick:
 		_pending_kick = false
+		_carrier_shield_timer = 0.0
 		vel = _pending_kick_vel
 		ang_vel = _pending_kick_ang_vel
 		_lob_soft_bounce_armed = _pending_kick_is_lob
@@ -920,6 +926,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 
 	if _pending_tackle:
 		_pending_tackle = false
+		_carrier_shield_timer = 0.0
 		vel = _pending_tackle_vel
 		ang_vel = _pending_tackle_ang_vel
 		_lob_soft_bounce_armed = false
@@ -1066,6 +1073,22 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 							var ldz: float = pos.z - _last_touch_actor.global_position.z
 							if ldx * ldx + ldz * ldz <= 1.65 * 1.65:
 								continue
+					# Active carrier protection: opponents cannot passively strip a controlled ball without tackling.
+					if is_instance_valid(_last_touch_actor) and _last_touch_actor != actor_body and not is_actor_touch_locked(_last_touch_actor):
+						var opp_last_side: int = int(_match_context.call("get_team_side", _last_touch_actor))
+						if opp_last_side != 0 and opp_last_side != actor_side:
+							var odx_p: float = pos.x - _last_touch_actor.global_position.x
+							var odz_p: float = pos.z - _last_touch_actor.global_position.z
+							var o_dist_p: float = sqrt(odx_p * odx_p + odz_p * odz_p)
+							var b_spd_p: float = sqrt(vel.x * vel.x + vel.z * vel.z)
+							var carrier_has_control: bool = (
+								(_last_touch_age <= carrier_protect_age and o_dist_p <= carrier_protect_dist)
+								or (_carrier_shield_timer > 0.0 and o_dist_p <= carrier_protect_dist + 0.25)
+							)
+							var pass_in_fl: bool = pass_fl_t > 0.0
+							var ball_is_pass_or_shot: bool = (b_spd_p >= 6.0 and _last_touch_age >= 0.08) or pass_in_fl
+							if carrier_has_control and not ball_is_pass_or_shot:
+								continue
 			var player_pos: Vector3 = actor_body.global_position
 			var rel_y: float = pos.y - player_pos.y
 			if rel_y < 0.0 or rel_y > receive_max_height:
@@ -1089,8 +1112,6 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 				var move_dir_recv: Vector3 = player_horiz_vel / player_speed if player_speed >= touch_min_player_speed else Vector3.ZERO
 				var is_own_carry_chase: bool = (
 					is_active_carrier
-					and move_dir_recv.length_squared() > 0.0001
-					and ball_dir.dot(move_dir_recv) > 0.45
 					and ball_speed < player_speed + 4.5
 				)
 				if approach_dot > receive_approach_dot_min and not is_own_carry_chase:
@@ -1130,6 +1151,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					received_ball = true
 					_last_touch_actor = actor_body
 					_last_touch_age = 0.0
+					_carrier_shield_timer = first_touch_shield_duration
 					var recv_contact_pos: Vector3 = pos - (to_ball_horiz / horiz_dist) * ball_radius
 					actor_ball_received.emit(actor_body, recv_contact_pos, out_dir, out_speed)
 					if actor_body == player:
@@ -1157,6 +1179,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					_set_actor_touch_cooldown(actor_body, 0.22)
 					_last_touch_actor = actor_body
 					_last_touch_age = 0.0
+					_carrier_shield_timer = first_touch_shield_duration
 					var trap_contact_pos: Vector3 = pos - (to_ball_horiz / horiz_dist) * ball_radius if horiz_dist > 0.0001 else pos
 					var trapped_horiz := Vector3(vel.x, 0.0, vel.z)
 					var trap_speed: float = trapped_horiz.length()
@@ -1225,6 +1248,9 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 
 					var vel_align: float = (ball_horiz / ball_speed).dot(move_dir) if ball_speed >= 0.5 else 1.0
 					var is_sharp_turn: bool = is_active_carrier and (ball_dir_dot <= 0.1 or (ball_speed >= 0.5 and vel_align <= 0.1))
+					if is_sharp_turn and is_sprint_knock:
+						effective_push_bonus = minf(effective_push_bonus, 1.1)
+						target_speed = player_speed + effective_push_bonus
 					var along_speed: float = ball_horiz.dot(move_dir)
 					if along_speed < target_speed or is_sharp_turn:
 						var desired_vel: Vector3 = push_dir * target_speed
@@ -1262,7 +1288,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			var fp_dist: float = fp_flat.length()
 			var fp_vel := Vector3(fp_actor.velocity.x, 0.0, fp_actor.velocity.z)
 			var fp_spd: float = fp_vel.length()
-			if fp_dist <= 1.28 and fp_spd > 0.35 and vel.length() < fp_spd + 5.2:
+			if fp_dist <= 1.45 and fp_spd > 0.35 and vel.length() < fp_spd + 5.2:
 				var fp_dir: Vector3 = fp_vel / fp_spd
 				var fp_close: bool = _actor_is_close_control(fp_actor)
 				var fp_sprint: bool = (not fp_close) and _actor_is_sprint(fp_actor) and fp_spd > jog_touch_ref_speed
@@ -1275,9 +1301,16 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 						pocket_pt_c += (sh_v as Vector3).normalized() * 0.24
 				var err_c := Vector3(pocket_pt_c.x - pos.x, 0.0, pocket_pt_c.z - pos.z)
 				var desired_v_c: Vector3 = fp_vel + err_c * spring_gain
-				var blend_w: float = clampf((12.0 if fp_close else (5.0 if fp_sprint else 8.2)) * dt, 0.0, 0.45)
+				var blend_w: float = clampf((12.0 if fp_close else (8.0 if fp_sprint else 8.2)) * dt, 0.0, 0.45)
 				vel.x = lerpf(vel.x, desired_v_c.x, blend_w)
 				vel.z = lerpf(vel.z, desired_v_c.z, blend_w)
+				var max_post_spd: float = fp_spd + (1.4 if fp_close else (2.0 if fp_sprint else 2.2))
+				var post_h := Vector2(vel.x, vel.z)
+				var post_spd: float = post_h.length()
+				if post_spd > max_post_spd:
+					var scale_c: float = max_post_spd / post_spd
+					vel.x *= scale_c
+					vel.z *= scale_c
 				var safe_r_c: float = maxf(0.05, ball_radius)
 				ang_vel.x = vel.z / safe_r_c
 				ang_vel.z = -vel.x / safe_r_c

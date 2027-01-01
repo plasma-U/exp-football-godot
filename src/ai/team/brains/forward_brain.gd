@@ -107,11 +107,30 @@ func evaluate_off_ball(
 	if team_has_ball:
 		var ball_z_sign: float = 1.0 if ctx.ball_pos.z >= 0.0 else -1.0
 		var waiting_for_pass: bool = ctx.is_pass_in_flight() and ctx.pass_receiver == actor
+		var is_coord_special: bool = is_instance_valid(coord) and (
+			coord.is_box_pattern_actor(actor)
+			or coord.triggered_runner == actor
+			or coord.third_man_runner == actor
+			or coord.triggered_support_actor == actor
+		)
+		var is_counter: bool = is_instance_valid(coord) and coord.get_team_phase() == TeamCoordinator.TeamPhase.COUNTER_ATTACK
 		if ctx.is_actor_offside(actor, side) and not waiting_for_pass:
 			# Pull back onside immediately so AI does not camp offside.
 			target_pos = Vector3(opp_line_x - attack_dir_x * 1.1, 0.0, base_anchor.z)
 			intent_label = &"FWD_LINK_DROP"
 			face_target = ctx.ball_pos
+		elif is_coord_special:
+			target_pos = base_anchor
+			if is_instance_valid(coord) and coord.triggered_support_actor == actor:
+				intent_label = &"FWD_LINK_DROP"
+				face_target = ctx.ball_pos
+			else:
+				intent_label = &"FWD_RUN_BEHIND"
+				face_target = Vector3(att_goal_x, 0.0, 0.0)
+		elif is_counter and slot_name != &"LST":
+			target_pos = Vector3(opp_line_x + attack_dir_x * RUN_BEHIND_OFFSET, 0.0, base_anchor.z - ball_z_sign * 2.0)
+			intent_label = &"FWD_STRETCH_LINE"
+			face_target = Vector3(att_goal_x, 0.0, 0.0)
 		elif slot_name == &"LST":
 			# Stagger partner 1: check short toward ball to link play.
 			var drop_x: float = opp_line_x - attack_dir_x * LINK_DROP_OFFSET
@@ -140,7 +159,7 @@ func evaluate_off_ball(
 
 		target_pos = clamp_pitch(target_pos, ctx, 1.5)
 		var dist: float = flat_dist(actor.global_position, target_pos)
-		desired_band = &"sprint" if (intent_label != &"FWD_LINK_DROP" and dist > 1.8) else band_for_dist(dist, 6.5, 2.0)
+		desired_band = &"sprint" if ((intent_label != &"FWD_LINK_DROP" or is_counter) and dist > 1.8) else band_for_dist(dist, 6.5, 2.0)
 	else:
 		# Defending: high press trap in attacking half; otherwise hold counter-attack outlet near midfield.
 		var ball_in_att_half: bool = (ctx.ball_pos.x * attack_dir_x) >= 0.0

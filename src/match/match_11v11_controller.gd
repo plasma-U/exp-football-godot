@@ -154,7 +154,8 @@ var _human_slot_index: int = PLAYER_START_SLOT
 var _auto_switch_on_pass: bool = true
 var _human_passed_timer: float = 0.0
 var _pending_receiver_switch_slot: int = -1
-var _pending_receiver_switch_timer: float = 0.0
+var _pending_receiver_switch_elapsed: float = 0.0
+var _pending_receiver_pass_origin: Vector3 = Vector3.ZERO
 var _pending_give_and_go_slot: int = -1
 var _right_stick_switch_cd: float = 0.0
 var _auto_defend_switch_cd: float = 0.0
@@ -346,10 +347,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not key_event.pressed or key_event.echo:
 		return
 	var handled: bool = false
-	if code == KEY_TAB:
-		switch_to_nearest_teammate()
-		handled = true
-	elif code == KEY_F:
+	if code == KEY_F:
 		switch_directional()
 		handled = true
 	elif code == KEY_V or code == KEY_F4:
@@ -538,13 +536,46 @@ func _physics_process(delta: float) -> void:
 			_auto_defend_switch_cd = 1.2
 			_activate_human_on_slot(best_def_slot)
 
-	# Instant receiver auto-switch shortly after human releases a targeted pass.
+	# Flight-validated receiver auto-switch after human releases a targeted pass.
 	if _pending_receiver_switch_slot >= 0:
-		_pending_receiver_switch_timer -= delta
-		if _pending_receiver_switch_timer <= 0.0:
+		_pending_receiver_switch_elapsed += delta
+		var cancel_switch: bool = false
+		var commit_switch: bool = false
+		if _state != MatchState.PLAYING or is_spectator_mode() or _pending_receiver_switch_elapsed >= 1.4 or _match_context == null or not is_instance_valid(_ball):
+			cancel_switch = true
+		elif _pending_receiver_switch_slot >= _home_ai_pool.size() or not is_instance_valid(_home_ai_pool[_pending_receiver_switch_slot]):
+			cancel_switch = true
+		else:
+			var target_recv: OpponentController = _home_ai_pool[_pending_receiver_switch_slot]
+			var last_t: Node3D = _ball.call("get_last_touch_actor") as Node3D if _ball.has_method("get_last_touch_actor") else null
+			var last_side: int = _match_context.get_team_side(last_t) if is_instance_valid(last_t) else 0
+			if _match_context.possession == MatchContext.TeamPossession.AWAY or last_side == MatchContext.TeamSide.AWAY:
+				cancel_switch = true
+			elif _match_context.carrier == target_recv or last_t == target_recv:
+				commit_switch = true
+			else:
+				var b_pos: Vector3 = _ball.global_position
+				var b_vel: Vector3 = _ball.linear_velocity
+				var b_vel_xz := Vector2(b_vel.x, b_vel.z)
+				var b_spd: float = b_vel_xz.length()
+				var dist_from_origin: float = Vector2(b_pos.x - _pending_receiver_pass_origin.x, b_pos.z - _pending_receiver_pass_origin.z).length()
+				var to_recv := Vector2(target_recv.global_position.x - b_pos.x, target_recv.global_position.z - b_pos.z)
+				var dist_to_recv: float = to_recv.length()
+				if b_spd < 2.0 and dist_to_recv > 5.0 and _pending_receiver_switch_elapsed > 0.25:
+					cancel_switch = true
+				elif dist_from_origin >= 0.95 and b_spd >= 2.0 and dist_to_recv > 0.01:
+					var travel_dot: float = (b_vel_xz / b_spd).dot(to_recv / dist_to_recv)
+					var eta_recv: float = dist_to_recv / maxf(1.0, b_spd)
+					if travel_dot > 0.35 and (dist_to_recv <= 14.0 or eta_recv <= 0.55):
+						commit_switch = true
+		if cancel_switch:
+			_pending_receiver_switch_slot = -1
+			_pending_receiver_switch_elapsed = 0.0
+		elif commit_switch:
 			var sw_slot: int = _pending_receiver_switch_slot
 			_pending_receiver_switch_slot = -1
-			if _state == MatchState.PLAYING and not is_spectator_mode() and sw_slot != _human_slot_index:
+			_pending_receiver_switch_elapsed = 0.0
+			if sw_slot != _human_slot_index:
 				_activate_human_on_slot(sw_slot)
 
 	# Always-control-carrier rule when attacking (never watch AI teammate dribble past you).
@@ -559,11 +590,15 @@ func _physics_process(delta: float) -> void:
 		and is_instance_valid(_match_context.carrier)
 		and _match_context.carrier != _player
 		and _match_context.carrier is OpponentController
+		and is_instance_valid(_ball)
 	):
-		var c_slot: int = _home_ai_pool.find(_match_context.carrier as OpponentController)
-		if c_slot >= 0 and c_slot != _human_slot_index:
-			_carrier_switch_cooldown = 0.35
-			_activate_human_on_slot(c_slot)
+		var c_pos: Vector3 = _match_context.carrier.global_position
+		var c_ball_dist: float = Vector2(c_pos.x - _ball.global_position.x, c_pos.z - _ball.global_position.z).length()
+		if c_ball_dist <= 1.2:
+			var c_slot: int = _home_ai_pool.find(_match_context.carrier as OpponentController)
+			if c_slot >= 0 and c_slot != _human_slot_index:
+				_carrier_switch_cooldown = 0.55
+				_activate_human_on_slot(c_slot)
 
 	# Second-man press (Q / RB held off-ball while defending) & manual trigger run (E / L3) / Come Short (Ctrl+E).
 	if _home_coordinator != null:
@@ -1758,11 +1793,14 @@ func _on_human_pass_targeted(_passer: Node3D, receiver: Node3D, _kick_type: Stri
 	var rec_body := receiver as CharacterBody3D
 	if _match_context != null:
 		_match_context.set_pass_in_flight(rec_body, MatchContext.TeamSide.HOME)
+	if _home_coordinator != null:
+		_home_coordinator.notify_team_pass(_player, rec_body)
 	if _auto_switch_on_pass and not is_spectator_mode() and receiver is OpponentController:
 		var slot_idx: int = _home_ai_pool.find(receiver as OpponentController)
 		if slot_idx >= 0 and slot_idx != _human_slot_index:
 			_pending_receiver_switch_slot = slot_idx
-			_pending_receiver_switch_timer = 0.09
+			_pending_receiver_switch_elapsed = 0.0
+			_pending_receiver_pass_origin = _ball.global_position if is_instance_valid(_ball) else _passer.global_position
 			_human_passed_timer = 0.0
 
 
@@ -2482,8 +2520,11 @@ func _activate_human_on_slot(slot_idx: int) -> bool:
 	if _player.has_method("apply_handoff_state"):
 		_player.call("apply_handoff_state", {"stamina": target_stamina, "velocity": target_vel, "yaw": target_yaw}, 0.24)
 	_human_slot_index = slot_idx
+	if _match_context == null or not _match_context.is_pass_in_flight():
+		_pending_receiver_switch_slot = -1
+		_pending_receiver_switch_elapsed = 0.0
 	_auto_defend_switch_cd = maxf(_auto_defend_switch_cd, 1.2)
-	_carrier_switch_cooldown = maxf(_carrier_switch_cooldown, 0.35)
+	_carrier_switch_cooldown = maxf(_carrier_switch_cooldown, 0.55)
 	if restored_for_give_and_go != null and _home_coordinator != null:
 		_home_coordinator.trigger_run(restored_for_give_and_go, 2.8)
 		_pending_give_and_go_slot = -1
