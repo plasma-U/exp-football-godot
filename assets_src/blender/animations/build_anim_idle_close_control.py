@@ -84,46 +84,46 @@ def build_idle() -> None:
 
         _reset_root(arm_obj)
 
-        # Natural athletic weight shift and breathing sway (avoids stiff standing-at-attention).
-        hips_x = 0.015 * s1
-        hips_y = 0.005 * s2
-        hips_z = -0.028 + 0.009 * s1
-        hips_rx = 4.2 + 0.9 * s1
-        hips_yaw = -3.4 * c1
-        hips_roll = -2.2 * s1
-        spine_rx = 2.8 + 1.3 * s1
-        chest_rx = 2.4 + 1.8 * s1
+        # Livelier athletic weight shift and breathing sway (avoids stiff standing-at-attention).
+        hips_x = 0.024 * s1
+        hips_y = 0.007 * s2
+        hips_z = -0.040 + 0.012 * s1
+        hips_rx = 4.5 + 1.0 * s1
+        hips_yaw = -4.5 * c1
+        hips_roll = -2.8 * s1
+        spine_rx = 3.0 + 1.4 * s1
+        chest_rx = 2.6 + 2.0 * s1
         torso_lean_rx = hips_rx + spine_rx + chest_rx
 
         rot("Hips", rx=hips_rx, ry=hips_roll, rz=hips_yaw)
-        rot("Spine", rx=spine_rx, ry=1.3 * s1, rz=2.0 * c1)
-        rot("Chest", rx=chest_rx, ry=0.9 * s1, rz=2.2 * c1)
-        rot("Neck", rx=-2.8 - 1.0 * s1, ry=-0.6 * s1, rz=1.6 * s1 - 0.5 * c1)
-        rot("Head", rx=-3.2 - 0.8 * s1, ry=-0.4 * s1, rz=2.6 * s1 - 0.6 * c1)
+        rot("Spine", rx=spine_rx, ry=1.6 * s1, rz=2.6 * c1)
+        rot("Chest", rx=chest_rx, ry=1.2 * s1, rz=3.0 * c1)
+        rot("Neck", rx=-3.0 - 1.1 * s1, ry=-0.8 * s1, rz=2.0 * s1 - 0.6 * c1)
+        rot("Head", rx=-3.4 - 0.9 * s1, ry=-0.5 * s1, rz=3.2 * s1 - 0.7 * c1)
 
-        # Relaxed athletic arm hang compensated for torso lean with delayed symmetric breathing follow-through.
+        # Relaxed athletic arm hang compensated for torso lean with delayed breathing follow-through.
         arm_comp = -0.85 * torso_lean_rx
-        rot("Shoulder.L", rx=0.8 * s1, ry=1.8 + 0.8 * s1, rz=0.5 * c1)
-        rot("UpperArm.L", rx=arm_comp + 1.8 * s_arm, ry=22.0 + 1.2 * s_arm, rz=3.0)
-        rot("LowerArm.L", rx=-24.0 - 3.2 * s_arm, ry=4.0, rz=-4.0)
-        rot("Hand.L", rx=-3.0 + 2.5 * s_hand, ry=0.0, rz=-2.0 + 1.2 * s_hand)
+        rot("Shoulder.L", rx=1.0 * s1, ry=2.0 + 1.0 * s1, rz=0.7 * c1)
+        rot("UpperArm.L", rx=arm_comp + 2.4 * s_arm, ry=21.0 + 1.5 * s_arm, rz=3.5)
+        rot("LowerArm.L", rx=-34.0 - 4.0 * s_arm, ry=4.5, rz=-5.0)
+        rot("Hand.L", rx=-4.0 + 3.2 * s_hand, ry=0.0, rz=-2.2 + 1.5 * s_hand)
 
-        rot("Shoulder.R", rx=0.8 * s1, ry=-1.8 - 0.8 * s1, rz=0.5 * c1)
-        rot("UpperArm.R", rx=arm_comp + 1.8 * s_arm, ry=-22.0 - 1.2 * s_arm, rz=-3.0)
-        rot("LowerArm.R", rx=-26.0 - 3.2 * s_arm, ry=-4.0, rz=4.0)
-        rot("Hand.R", rx=-3.0 + 2.5 * s_hand, ry=0.0, rz=2.0 - 1.2 * s_hand)
+        rot("Shoulder.R", rx=1.0 * s1, ry=-2.0 - 1.0 * s1, rz=0.7 * c1)
+        rot("UpperArm.R", rx=arm_comp + 2.4 * s_arm, ry=-21.0 - 1.5 * s_arm, rz=-3.5)
+        rot("LowerArm.R", rx=-36.0 - 4.0 * s_arm, ry=-4.5, rz=5.0)
+        rot("Hand.R", rx=-4.0 + 3.2 * s_hand, ry=0.0, rz=2.2 - 1.5 * s_hand)
 
-        # Slight balanced ready knee softness (negative UpperLeg X = forward, positive LowerLeg X = backward bend).
-        knee_flex_l = 12.0 + 1.4 * s1
-        knee_flex_r = 12.5 - 1.4 * s1
-        rot("UpperLeg.L", rx=-6.5 - 0.7 * s1, ry=1.5, rz=2.0)
+        # Deeper athletic ready knee flex (negative UpperLeg X = forward, positive LowerLeg X = backward bend).
+        knee_flex_l = 17.0 + 1.8 * s1
+        knee_flex_r = 18.5 - 1.8 * s1
+        rot("UpperLeg.L", rx=-9.0 - 0.9 * s1, ry=1.5, rz=2.2)
         rot("LowerLeg.L", rx=knee_flex_l, ry=0.0, rz=0.0)
-        rot("Foot.L", rx=-(hips_rx + (-6.5 - 0.7 * s1) + knee_flex_l), ry=0.0, rz=-2.0)
+        rot("Foot.L", rx=-(hips_rx + (-9.0 - 0.9 * s1) + knee_flex_l), ry=0.0, rz=-2.2)
         rot("Toe.L", rx=0.0, ry=0.0, rz=0.0)
 
-        rot("UpperLeg.R", rx=-6.8 + 0.7 * s1, ry=-1.5, rz=-2.0)
+        rot("UpperLeg.R", rx=-9.8 + 0.9 * s1, ry=-1.5, rz=-2.2)
         rot("LowerLeg.R", rx=knee_flex_r, ry=0.0, rz=0.0)
-        rot("Foot.R", rx=-(hips_rx + (-6.8 + 0.7 * s1) + knee_flex_r), ry=0.0, rz=2.0)
+        rot("Foot.R", rx=-(hips_rx + (-9.8 + 0.9 * s1) + knee_flex_r), ry=0.0, rz=2.2)
         rot("Toe.R", rx=0.0, ry=0.0, rz=0.0)
 
         align_stance_feet_to_floor(arm_obj, Vector((hips_x, hips_y, hips_z)), floor_target_z=0.002)
@@ -180,32 +180,32 @@ def build_close_control() -> None:
         hips_y = 0.0
         hips_z = -0.056 + 0.015 * bounce
         # +Z moves Left (+X) backward and Right (-X) forward, so stride > 0 (L leg forward) requires hips_yaw < 0.
-        hips_rx = 6.0 + 1.0 * bounce
-        hips_yaw = -5.0 * stride
-        hips_roll = -2.2 * math.sin(ang)
+        hips_rx = 6.0 + 1.2 * bounce
+        hips_yaw = -9.0 * stride
+        hips_roll = -3.4 * math.sin(ang)
         spine_rx = 4.5
         chest_rx = 3.5
         torso_lean_rx = hips_rx + spine_rx + chest_rx
 
-        # Compact low center of mass with slight forward athletic lean (~14 deg combined).
+        # Compact low center of mass with slight forward athletic lean (~14 deg combined) and lively counter-rotation.
         rot("Hips", rx=hips_rx, ry=hips_roll, rz=hips_yaw)
-        rot("Spine", rx=spine_rx, ry=0.8 * math.sin(ang), rz=3.5 * stride)
-        rot("Chest", rx=chest_rx, ry=0.6 * math.sin(ang), rz=4.5 * stride)
-        rot("Neck", rx=-5.0, ry=-0.5 * math.sin(ang), rz=-1.5 * stride)
-        rot("Head", rx=-6.0, ry=-0.4 * math.sin(ang), rz=-1.5 * stride)
+        rot("Spine", rx=spine_rx, ry=1.2 * math.sin(ang), rz=6.0 * stride)
+        rot("Chest", rx=chest_rx, ry=0.9 * math.sin(ang), rz=8.0 * stride)
+        rot("Neck", rx=-5.0, ry=-0.7 * math.sin(ang), rz=-2.2 * stride)
+        rot("Head", rx=-6.0, ry=-0.5 * math.sin(ang), rz=-2.2 * stride)
 
-        # Compact guard arms with reduced lean bias so elbows sweep past torso inside an athletic corridor.
+        # Nimble guard arms with freer swing inside an athletic corridor.
         # stride > 0 => L leg forward (-Y) => R arm forward (-X), L arm back (+X).
         arm_comp = -0.45 * torso_lean_rx
-        rot("Shoulder.L", rx=1.0 * arm_phase, ry=2.0, rz=1.5 * arm_phase)
-        rot("UpperArm.L", rx=arm_comp + 9.0 * arm_phase, ry=23.0, rz=5.0)
-        rot("LowerArm.L", rx=-40.0 + 12.0 * arm_phase, ry=6.0, rz=-10.0)
-        rot("Hand.L", rx=-5.0 + 5.0 * hand_phase, ry=0.0, rz=-2.5 + 2.2 * hand_phase)
+        rot("Shoulder.L", rx=1.6 * arm_phase, ry=2.0, rz=2.4 * arm_phase)
+        rot("UpperArm.L", rx=arm_comp + 18.0 * arm_phase, ry=17.0, rz=4.5)
+        rot("LowerArm.L", rx=-48.0 + 16.0 * arm_phase, ry=5.5, rz=-11.0)
+        rot("Hand.L", rx=-5.5 + 6.5 * hand_phase, ry=0.0, rz=-2.8 + 2.8 * hand_phase)
 
-        rot("Shoulder.R", rx=-1.0 * arm_phase, ry=-2.0, rz=1.5 * arm_phase)
-        rot("UpperArm.R", rx=arm_comp - 9.0 * arm_phase, ry=-23.0, rz=-5.0)
-        rot("LowerArm.R", rx=-40.0 - 12.0 * arm_phase, ry=-6.0, rz=10.0)
-        rot("Hand.R", rx=-5.0 - 5.0 * hand_phase, ry=0.0, rz=2.5 - 2.2 * hand_phase)
+        rot("Shoulder.R", rx=-1.6 * arm_phase, ry=-2.0, rz=2.4 * arm_phase)
+        rot("UpperArm.R", rx=arm_comp - 18.0 * arm_phase, ry=-17.0, rz=-4.5)
+        rot("LowerArm.R", rx=-48.0 - 16.0 * arm_phase, ry=-5.5, rz=11.0)
+        rot("Hand.R", rx=-5.5 - 6.5 * hand_phase, ry=0.0, rz=2.8 - 2.8 * hand_phase)
 
         # Corrected gait cycle: swing peaks at a = 3*pi/2 (driving forward toward -Y), stance peaks at a = pi/2.
         for side, a in (("L", ang), ("R", ang + math.pi)):
@@ -215,8 +215,8 @@ def build_close_control() -> None:
             stance = max(0.0, math.sin(a))
             trail = max(0.0, -s)
 
-            hip_pitch = -10.0 - 14.0 * s - 4.0 * swing  # negative = forward (-Y)
-            knee_flex = 16.0 + 26.0 * swing + 10.0 * stance  # peak ~42 deg swing, ~26 deg stance, ~16 deg toe-off
+            hip_pitch = -12.0 - 20.0 * s - 6.0 * swing  # negative = forward (-Y)
+            knee_flex = 18.0 + 36.0 * swing + 12.0 * stance  # peak ~54 deg swing, ~30 deg stance
             ankle_pitch = -12.0 * swing + 16.0 * trail
             flat_foot = -(hips_rx + hip_pitch + knee_flex)
             foot_pitch = flat_foot * (1.0 - 0.65 * swing - 0.45 * trail) + ankle_pitch * 0.55

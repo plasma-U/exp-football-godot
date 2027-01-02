@@ -602,14 +602,14 @@ def build_jockey_stance() -> None:
         rot("Neck", rx=-10.0 - 0.8 * bounce, ry=0.0, rz=2.0 * sway)
         rot("Head", rx=-10.0 - 0.8 * bounce, ry=0.0, rz=1.5 * sway)
 
-        # Active low balanced hands out in front-sides (true outward RHR: .L ry < 0, .R ry > 0!).
+        # Active low balanced hands out in front-sides (rest A-pose is already ~30 deg outward).
         rot("Shoulder.L", rx=-2.0, ry=-2.0, rz=2.0 * sway)
-        rot("UpperArm.L", rx=-28.0 + 6.0 * sway_cos, ry=-18.0 - 3.0 * bounce, rz=8.0)
+        rot("UpperArm.L", rx=-28.0 + 6.0 * sway_cos, ry=6.0 - 3.0 * bounce, rz=8.0)
         rot("LowerArm.L", rx=-58.0 + 6.0 * sway, ry=8.0, rz=-12.0)
         rot("Hand.L", rx=-8.0 + 6.0 * sway_cos, ry=0.0, rz=-4.0)
 
         rot("Shoulder.R", rx=-2.0, ry=2.0, rz=2.0 * sway)
-        rot("UpperArm.R", rx=-28.0 - 6.0 * sway_cos, ry=18.0 + 3.0 * bounce, rz=-8.0)
+        rot("UpperArm.R", rx=-28.0 - 6.0 * sway_cos, ry=-6.0 + 3.0 * bounce, rz=-8.0)
         rot("LowerArm.R", rx=-58.0 - 6.0 * sway, ry=-8.0, rz=12.0)
         rot("Hand.R", rx=-8.0 - 6.0 * sway_cos, ry=0.0, rz=4.0)
 

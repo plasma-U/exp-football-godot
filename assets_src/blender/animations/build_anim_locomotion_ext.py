@@ -94,12 +94,12 @@ def _apply_base_stance(rot, lean_extra: float = 0.0) -> tuple[float, float, floa
     rot("Head", rx=-5.5, ry=0.0, rz=0.0)
 
     rot("Shoulder.L", rx=0.0, ry=1.5, rz=0.0)
-    rot("UpperArm.L", rx=4.0, ry=-12.0, rz=2.0)
+    rot("UpperArm.L", rx=4.0, ry=16.0, rz=2.0)
     rot("LowerArm.L", rx=-38.0, ry=2.0, rz=-10.0)
     rot("Hand.L", rx=-4.0, ry=0.0, rz=-2.0)
 
     rot("Shoulder.R", rx=0.0, ry=-1.5, rz=0.0)
-    rot("UpperArm.R", rx=4.0, ry=12.0, rz=-2.0)
+    rot("UpperArm.R", rx=4.0, ry=-16.0, rz=-2.0)
     rot("LowerArm.R", rx=-38.0, ry=-2.0, rz=10.0)
     rot("Hand.R", rx=-4.0, ry=0.0, rz=2.0)
 
@@ -163,12 +163,12 @@ def build_walk() -> Dict[str, float]:
         # Mild relaxed contralateral arm swing.
         arm_comp = -0.35 * torso_lean_rx + 3.5
         rot("Shoulder.L", rx=0.9 * arm_phase, ry=1.2, rz=1.4 * arm_phase)
-        rot("UpperArm.L", rx=arm_comp + 14.5 * arm_phase, ry=-6.0, rz=2.0)
+        rot("UpperArm.L", rx=arm_comp + 18.0 * arm_phase, ry=18.0, rz=2.0)
         rot("LowerArm.L", rx=-24.0 + 11.0 * arm_phase, ry=2.0, rz=-5.0 + 2.0 * arm_phase)
         rot("Hand.L", rx=-3.0 + 4.0 * hand_phase, ry=0.0, rz=-1.5 + 1.5 * hand_phase)
 
         rot("Shoulder.R", rx=-0.9 * arm_phase, ry=-1.2, rz=1.4 * arm_phase)
-        rot("UpperArm.R", rx=arm_comp - 14.5 * arm_phase, ry=6.0, rz=-2.0)
+        rot("UpperArm.R", rx=arm_comp - 18.0 * arm_phase, ry=-18.0, rz=-2.0)
         rot("LowerArm.R", rx=-24.0 - 11.0 * arm_phase, ry=-2.0, rz=5.0 + 2.0 * arm_phase)
         rot("Hand.R", rx=-3.0 - 4.0 * hand_phase, ry=0.0, rz=1.5 - 1.5 * hand_phase)
 
@@ -265,12 +265,12 @@ def _build_strafe(action_name: str, slug: str, dir_sign: float) -> Dict[str, flo
         # Active low defensive arms, slightly wider for lateral stability.
         arm_wave = 8.0 * s
         rot("Shoulder.L", rx=0.0, ry=-2.5, rz=1.5 * dir_sign * s)
-        rot("UpperArm.L", rx=-6.0 - 4.0 * dir_sign * s, ry=-24.0 - 4.5 * lead_lift, rz=4.0)
+        rot("UpperArm.L", rx=-6.0 - 4.0 * dir_sign * s, ry=8.0 - 4.0 * lead_lift, rz=4.0)
         rot("LowerArm.L", rx=-58.0 + arm_wave * 0.5, ry=4.0, rz=-12.0)
         rot("Hand.L", rx=-6.0, ry=0.0, rz=-4.0)
 
         rot("Shoulder.R", rx=0.0, ry=2.5, rz=1.5 * dir_sign * s)
-        rot("UpperArm.R", rx=-6.0 + 4.0 * dir_sign * s, ry=24.0 + 4.5 * trail_lift, rz=-4.0)
+        rot("UpperArm.R", rx=-6.0 + 4.0 * dir_sign * s, ry=-8.0 + 4.0 * trail_lift, rz=-4.0)
         rot("LowerArm.R", rx=-58.0 - arm_wave * 0.5, ry=-4.0, rz=12.0)
         rot("Hand.R", rx=-6.0, ry=0.0, rz=4.0)
 
@@ -379,12 +379,12 @@ def build_backpedal() -> Dict[str, float]:
 
         # Compact rapid balance arm pumping slightly forward of the torso.
         rot("Shoulder.L", rx=-1.0 * arm_phase, ry=1.8, rz=-2.0 * arm_phase)
-        rot("UpperArm.L", rx=-4.0 - 15.0 * arm_phase, ry=-14.0, rz=4.0)
+        rot("UpperArm.L", rx=-4.0 - 15.0 * arm_phase, ry=14.0, rz=4.0)
         rot("LowerArm.L", rx=-58.0 - 14.0 * arm_phase, ry=5.0, rz=-11.0)
         rot("Hand.L", rx=-6.0, ry=0.0, rz=-3.0)
 
         rot("Shoulder.R", rx=1.0 * arm_phase, ry=-1.8, rz=-2.0 * arm_phase)
-        rot("UpperArm.R", rx=-4.0 + 15.0 * arm_phase, ry=14.0, rz=-4.0)
+        rot("UpperArm.R", rx=-4.0 + 15.0 * arm_phase, ry=-14.0, rz=-4.0)
         rot("LowerArm.R", rx=-58.0 + 14.0 * arm_phase, ry=-5.0, rz=11.0)
         rot("Hand.R", rx=-6.0, ry=0.0, rz=3.0)
 
@@ -479,12 +479,12 @@ def build_hard_stop() -> Dict[str, float]:
 
         # Spread balance arms wide and slightly back to arrest momentum.
         rot("Shoulder.L", rx=-2.0 * skid, ry=2.0 - 4.0 * skid, rz=-3.0 * skid)
-        rot("UpperArm.L", rx=4.0 + 14.0 * skid, ry=-12.0 - 34.0 * skid, rz=2.0 + 8.0 * skid)
+        rot("UpperArm.L", rx=4.0 + 14.0 * skid, ry=14.0 - 20.0 * skid, rz=2.0 + 8.0 * skid)
         rot("LowerArm.L", rx=-38.0 + 8.0 * settle, ry=2.0, rz=-10.0 + 4.0 * skid)
         rot("Hand.L", rx=-4.0, ry=0.0, rz=-2.0)
 
         rot("Shoulder.R", rx=-2.0 * skid, ry=-2.0 + 4.0 * skid, rz=3.0 * skid)
-        rot("UpperArm.R", rx=4.0 - 12.0 * skid, ry=12.0 + 36.0 * skid, rz=-2.0 - 8.0 * skid)
+        rot("UpperArm.R", rx=4.0 - 12.0 * skid, ry=-14.0 + 20.0 * skid, rz=-2.0 - 8.0 * skid)
         rot("LowerArm.R", rx=-38.0 - 6.0 * skid, ry=-2.0, rz=10.0 - 4.0 * skid)
         rot("Hand.R", rx=-4.0, ry=0.0, rz=2.0)
 

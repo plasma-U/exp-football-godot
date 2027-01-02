@@ -39,10 +39,10 @@ const DIFF_PITCH_MAX_RAD: float = 0.12217305      # 7 deg
 const DIFF_ELBOW_MAX_RAD: float = 0.08726646      # 5 deg
 const DIFF_HAND_MAX_RAD: float = 0.06981317       # 4 deg
 
-const CUT_OUTSIDE_ABD_MAX_RAD: float = 0.27925268 # 16 deg outside arm flare
+const CUT_OUTSIDE_ABD_MAX_RAD: float = 0.17453293 # 10 deg outside arm flare
 const CUT_INSIDE_TUCK_MAX_RAD: float = 0.10471976 # 6 deg inside arm tuck
 const STRAFE_THRESHOLD: float = 0.35
-const STRAFE_ABD_MAX_RAD: float = 0.24434610      # 14 deg
+const STRAFE_ABD_MAX_RAD: float = 0.12217305      # 7 deg
 const STRAFE_ELBOW_STEADY_RAD: float = 0.10471976 # 6 deg
 
 const TOTAL_PITCH_CLAMP_RAD: float = 0.55850536   # +/-32 deg

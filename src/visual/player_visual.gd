@@ -149,6 +149,10 @@ const UPPER_BODY_BONES: PackedStringArray = [
 	"Shoulder.L", "UpperArm.L", "LowerArm.L", "Hand.L",
 	"Shoulder.R", "UpperArm.R", "LowerArm.R", "Hand.R",
 ]
+const LOWER_BODY_BONES: PackedStringArray = [
+	"UpperLeg.L", "LowerLeg.L", "Foot.L", "Toe.L",
+	"UpperLeg.R", "LowerLeg.R", "Foot.R", "Toe.R",
+]
 const KIT_MATERIAL_BUILDER := preload("res://src/visual/kit_material_builder.gd")
 
 const BAND_CLOSE: StringName = &"close_control"
@@ -163,7 +167,7 @@ const NOMINAL_SPEED_CLOSE: float = 3.3
 const NOMINAL_SPEED_JOG: float = 5.2
 const NOMINAL_SPEED_SPRINT: float = 8.0
 const MIN_MOVE_SPEED: float = 0.15
-const XFADE_TIME: float = 0.085
+const XFADE_TIME: float = 0.15
 const TIME_SCALE_MIN: float = 0.55
 const TIME_SCALE_MAX: float = 1.35
 const TIME_SCALE_SMOOTH_RATE: float = 20.0
@@ -178,9 +182,9 @@ const LEAN_SMOOTH_RATE: float = 14.0
 const LEAN_SPINE_SHARE: float = 0.45
 const LEAN_CHEST_SHARE: float = 0.55
 
-const ACTION_FADE_IN: float = 0.045
+const ACTION_FADE_IN: float = 0.028
 const ACTION_FADE_OUT: float = 0.12
-const KICK_ACTION_SETTLE_SEC: float = 0.36 # Plays full athletic follow-through before easing back into locomotion
+const KICK_ACTION_SETTLE_SEC: float = 0.42 # Plays full athletic follow-through before easing back into locomotion
 const HEADER_JUMP_SETTLE_SEC: float = 0.54 # Lets full aerial jump and cushioned landing play out
 const DRIBBLE_TOUCH_SCALE_MIN: float = 0.55
 const DRIBBLE_TOUCH_SCALE_MAX: float = 1.85
@@ -231,6 +235,10 @@ const ACTION_ONESHOT_ACTIVE_PARAM: StringName = &"parameters/ActionOneShot/activ
 const UPPER_TRANS_REQ_PARAM: StringName = &"parameters/UpperActionTransition/transition_request"
 const UPPER_ONESHOT_REQ_PARAM: StringName = &"parameters/UpperBodyOneShot/request"
 const UPPER_ONESHOT_ACTIVE_PARAM: StringName = &"parameters/UpperBodyOneShot/active"
+const LOWER_TRANS_REQ_PARAM: StringName = &"parameters/LowerActionTransition/transition_request"
+const LOWER_SCALE_PARAM: StringName = &"parameters/LowerActionTimeScale/scale"
+const LOWER_ONESHOT_REQ_PARAM: StringName = &"parameters/LowerBodyOneShot/request"
+const LOWER_ONESHOT_ACTIVE_PARAM: StringName = &"parameters/LowerBodyOneShot/active"
 
 @export var use_custom_kit: bool = false
 @export var kit_jersey_color: Color = Color(0.82, 0.14, 0.16, 1.0)
@@ -612,8 +620,10 @@ func _ensure_animation_setup() -> void:
 	_anim_tree.set(ACTION_TRANS_REQ_PARAM, String(ACTION_DRIBBLE_TOUCH))
 	_anim_tree.set(ACTION_SCALE_PARAM, 1.0)
 	_anim_tree.set(UPPER_TRANS_REQ_PARAM, String(ACTION_SHOULDER_BARGE))
+	_anim_tree.set(LOWER_TRANS_REQ_PARAM, String(ACTION_DRIBBLE_TOUCH))
+	_anim_tree.set(LOWER_SCALE_PARAM, 1.0)
 	_anim_tree.set(LOCO_2D_POS_PARAM, Vector2.ZERO)
-	_anim_tree.set(LOCO_2D_BLEND_PARAM, 1.0)
+	_anim_tree.set(LOCO_2D_BLEND_PARAM, 0.0)
 	_anim_tree.advance(0.0)
 	_current_state = STATE_IDLE
 	_last_time_scale = 1.0
@@ -960,6 +970,29 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 	action_oneshot.mix_mode = AnimationNodeOneShot.MIX_MODE_BLEND
 	action_oneshot.autorestart = false
 
+	var lower_inputs: Array[StringName] = [
+		ACTION_DRIBBLE_TOUCH,
+		StringName(String(ACTION_DRIBBLE_TOUCH) + "_L"),
+	]
+	var lower_trans := AnimationNodeTransition.new()
+	lower_trans.input_count = lower_inputs.size()
+	lower_trans.xfade_time = 0.0
+	for li: int in range(lower_inputs.size()):
+		lower_trans.set_input_name(li, String(lower_inputs[li]))
+	var lower_scale := AnimationNodeTimeScale.new()
+	var lower_oneshot := AnimationNodeOneShot.new()
+	lower_oneshot.fadein_time = 0.045
+	lower_oneshot.fadeout_time = 0.11
+	lower_oneshot.mix_mode = AnimationNodeOneShot.MIX_MODE_BLEND
+	lower_oneshot.autorestart = false
+	lower_oneshot.filter_enabled = true
+	if _skeleton != null:
+		var skel_prefix_l: String = String(get_path_to(_skeleton)) + ":"
+		for bn_l: String in LOWER_BODY_BONES:
+			var resolved_l: String = _resolve_skeleton_bone_name(bn_l)
+			if resolved_l != "":
+				lower_oneshot.set_filter_path(NodePath(skel_prefix_l + resolved_l), true)
+
 	var upper_inputs: Array[StringName] = [
 		ACTION_SHOULDER_BARGE,
 		StringName(String(ACTION_SHOULDER_BARGE) + "_L"),
@@ -979,7 +1012,9 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 	if _skeleton != null:
 		var skel_prefix: String = String(get_path_to(_skeleton)) + ":"
 		for bn: String in UPPER_BODY_BONES:
-			upper_oneshot.set_filter_path(NodePath(skel_prefix + bn), true)
+			var resolved_u: String = _resolve_skeleton_bone_name(bn)
+			if resolved_u != "":
+				upper_oneshot.set_filter_path(NodePath(skel_prefix + resolved_u), true)
 
 	var bt := AnimationNodeBlendTree.new()
 	bt.add_node(&"StateMachine", sm, Vector2(-840, -140))
@@ -998,6 +1033,13 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 		var node_name := StringName(String(action_name) + "Anim")
 		bt.add_node(node_name, anim_node, Vector2(-640, 320 + i * 90))
 
+	for li: int in range(lower_inputs.size()):
+		var l_name: StringName = lower_inputs[li]
+		var l_anim := AnimationNodeAnimation.new()
+		l_anim.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + String(l_name))
+		var l_node_name := StringName("Lower_" + String(l_name) + "Anim")
+		bt.add_node(l_node_name, l_anim, Vector2(-120, 220 + li * 80))
+
 	for ui: int in range(upper_inputs.size()):
 		var u_name: StringName = upper_inputs[ui]
 		var u_anim := AnimationNodeAnimation.new()
@@ -1005,9 +1047,12 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 		var u_node_name := StringName("Upper_" + String(u_name) + "Anim")
 		bt.add_node(u_node_name, u_anim, Vector2(180, 340 + ui * 90))
 
+	bt.add_node(&"LowerActionTransition", lower_trans, Vector2(0, 220))
+	bt.add_node(&"LowerActionTimeScale", lower_scale, Vector2(120, 220))
+	bt.add_node(&"LowerBodyOneShot", lower_oneshot, Vector2(120, 40))
 	bt.add_node(&"ActionTransition", action_trans, Vector2(-340, 440))
 	bt.add_node(&"ActionTimeScale", action_scale, Vector2(-120, 440))
-	bt.add_node(&"ActionOneShot", action_oneshot, Vector2(200, 120))
+	bt.add_node(&"ActionOneShot", action_oneshot, Vector2(260, 120))
 	bt.add_node(&"UpperActionTransition", upper_trans, Vector2(400, 360))
 	bt.add_node(&"UpperBodyOneShot", upper_oneshot, Vector2(460, 120))
 
@@ -1018,11 +1063,17 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 	bt.connect_node(&"KickChargeHold", 0, &"KickChargeSeek")
 	bt.connect_node(&"KickChargeBlend", 0, &"TimeScale")
 	bt.connect_node(&"KickChargeBlend", 1, &"KickChargeHold")
+	for li: int in range(lower_inputs.size()):
+		var l_node_name := StringName("Lower_" + String(lower_inputs[li]) + "Anim")
+		bt.connect_node(&"LowerActionTransition", li, l_node_name)
+	bt.connect_node(&"LowerActionTimeScale", 0, &"LowerActionTransition")
+	bt.connect_node(&"LowerBodyOneShot", 0, &"KickChargeBlend")
+	bt.connect_node(&"LowerBodyOneShot", 1, &"LowerActionTimeScale")
 	for i in oneshot_inputs.size():
 		var node_name := StringName(String(oneshot_inputs[i]) + "Anim")
 		bt.connect_node(&"ActionTransition", i, node_name)
 	bt.connect_node(&"ActionTimeScale", 0, &"ActionTransition")
-	bt.connect_node(&"ActionOneShot", 0, &"KickChargeBlend")
+	bt.connect_node(&"ActionOneShot", 0, &"LowerBodyOneShot")
 	bt.connect_node(&"ActionOneShot", 1, &"ActionTimeScale")
 	for ui: int in range(upper_inputs.size()):
 		var u_node_name := StringName("Upper_" + String(upper_inputs[ui]) + "Anim")
@@ -1259,7 +1310,7 @@ func _apply_locomotion_foot_plant(dt: float) -> void:
 	if _skeleton == null or _foot_l_idx < 0 or _foot_r_idx < 0:
 		return
 	var speed: float = _last_speed_ratio * NOMINAL_SPEED_SPRINT
-	if is_action_active() or _celebrating or speed < 0.12 or speed > 6.2:
+	if is_action_active() or _celebrating or speed < 0.12 or speed > 1.8:
 		_plant_locked_l = false
 		_plant_locked_r = false
 		_plant_weight_l = maxf(0.0, _plant_weight_l - dt * 10.0)
@@ -1276,11 +1327,11 @@ func _apply_locomotion_foot_plant(dt: float) -> void:
 			_plant_locked_l = true
 			_plant_anchor_l = Vector3(fl_w.x, maxf(0.0, fl_sole_y), fl_w.z)
 		var drift_l: float = Vector2(fl_w.x - _plant_anchor_l.x, fl_w.z - _plant_anchor_l.z).length()
-		if drift_l > 0.18:
+		if drift_l > 0.09:
 			_plant_locked_l = false
 			_plant_weight_l = maxf(0.0, _plant_weight_l - dt * 12.0)
 		else:
-			_plant_weight_l = minf(0.68, _plant_weight_l + dt * 12.0)
+			_plant_weight_l = minf(0.42, _plant_weight_l + dt * 12.0)
 	else:
 		_plant_locked_l = false
 		_plant_weight_l = maxf(0.0, _plant_weight_l - dt * 12.0)
@@ -1290,11 +1341,11 @@ func _apply_locomotion_foot_plant(dt: float) -> void:
 			_plant_locked_r = true
 			_plant_anchor_r = Vector3(fr_w.x, maxf(0.0, fr_sole_y), fr_w.z)
 		var drift_r: float = Vector2(fr_w.x - _plant_anchor_r.x, fr_w.z - _plant_anchor_r.z).length()
-		if drift_r > 0.18:
+		if drift_r > 0.09:
 			_plant_locked_r = false
 			_plant_weight_r = maxf(0.0, _plant_weight_r - dt * 12.0)
 		else:
-			_plant_weight_r = minf(0.68, _plant_weight_r + dt * 12.0)
+			_plant_weight_r = minf(0.42, _plant_weight_r + dt * 12.0)
 	else:
 		_plant_locked_r = false
 		_plant_weight_r = maxf(0.0, _plant_weight_r - dt * 12.0)
@@ -1356,15 +1407,30 @@ func update_locomotion(
 	# Player local +X is forward, +Z is right, -Z is left.
 	var right := Vector3(-fwd.z, 0.0, fwd.x)
 
+	var speed: float = vel.length()
+	var yaw_rate: float = 0.0
 	if delta > 0.0:
+		if _has_prev_facing_fwd:
+			var yaw_delta: float = _prev_facing_fwd.signed_angle_to(fwd, Vector3.UP)
+			yaw_rate = yaw_delta / maxf(0.008, delta)
+			var target_lead: float = clampf(yaw_rate * 0.085, -0.36, 0.36)
+			_turn_lead_yaw = lerpf(_turn_lead_yaw, target_lead, 1.0 - exp(-10.0 * delta))
+		else:
+			_turn_lead_yaw = lerpf(_turn_lead_yaw, 0.0, 1.0 - exp(-12.0 * delta))
+		_prev_facing_fwd = fwd
+		_has_prev_facing_fwd = true
+
 		_last_frame_delta = delta
 		if _has_prev_velocity:
 			var raw_accel: Vector3 = (vel - _prev_velocity) / delta
 			var a_fwd: float = clampf(raw_accel.dot(fwd), -LEAN_ACCEL_CLAMP, LEAN_ACCEL_CLAMP)
 			var a_right: float = clampf(raw_accel.dot(right), -LEAN_ACCEL_CLAMP, LEAN_ACCEL_CLAMP)
+			# Subtle steady-state forward athletic pitch + centripetal banking roll into curves.
+			var cruise_pitch: float = clampf((speed - 2.0) * 0.012, 0.0, 0.085)
+			var bank_roll: float = clampf(-yaw_rate * minf(speed, 7.5) * 0.016, -0.22, 0.22)
 			_target_lean_rad = Vector2(
-				clampf(a_fwd * LEAN_PITCH_GAIN, LEAN_PITCH_MIN_RAD, LEAN_PITCH_MAX_RAD),
-				clampf(a_right * LEAN_ROLL_GAIN, -LEAN_ROLL_MAX_RAD, LEAN_ROLL_MAX_RAD),
+				clampf(a_fwd * LEAN_PITCH_GAIN + cruise_pitch, LEAN_PITCH_MIN_RAD, LEAN_PITCH_MAX_RAD),
+				clampf(a_right * LEAN_ROLL_GAIN + bank_roll, -LEAN_ROLL_MAX_RAD, LEAN_ROLL_MAX_RAD),
 			)
 		else:
 			_has_prev_velocity = true
@@ -1375,16 +1441,6 @@ func update_locomotion(
 
 	_pivot_turn_cooldown = maxf(0.0, _pivot_turn_cooldown - maxf(0.0, delta))
 	_hard_stop_cooldown = maxf(0.0, _hard_stop_cooldown - maxf(0.0, delta))
-	var speed: float = vel.length()
-	if delta > 0.0:
-		if _has_prev_facing_fwd and speed < 0.35:
-			var yaw_delta: float = _prev_facing_fwd.signed_angle_to(fwd, Vector3.UP)
-			var target_lead: float = clampf((yaw_delta / maxf(0.008, delta)) * 0.075, -0.34, 0.34)
-			_turn_lead_yaw = lerpf(_turn_lead_yaw, target_lead, 1.0 - exp(-10.0 * delta))
-		else:
-			_turn_lead_yaw = lerpf(_turn_lead_yaw, 0.0, 1.0 - exp(-12.0 * delta))
-		_prev_facing_fwd = fwd
-		_has_prev_facing_fwd = true
 	if _prev_loco_speed >= HARD_STOP_PREV_MIN_SPEED and speed <= HARD_STOP_MAX_SPEED and _hard_stop_cooldown <= 0.0:
 		var stop_foot: StringName = FootIKSolver.SIDE_RIGHT
 		if _has_prev_travel_dir and speed > 0.01:
@@ -1591,35 +1647,19 @@ func _abort_kick_charge() -> void:
 		_anim_tree.set(KICK_CHARGE_BLEND_PARAM, 0.0)
 
 
-func update_kick_charge(is_charging: bool, charge: float, delta: float) -> void:
+func update_kick_charge(is_charging: bool, charge: float, _delta: float) -> void:
 	_ensure_animation_setup()
 	if not _anim_initialized or _anim_tree == null:
 		return
+	# Keep running/dribbling locomotion fluid while charging power; kick animation fires only on release.
 	if is_charging:
-		var c: float = clampf(charge, 0.0, 1.0)
 		_kick_charge_active = true
-		_kick_charge_progress = c
-		var target_blend: float = lerpf(KICK_CHARGE_BLEND_MIN, KICK_CHARGE_BLEND_MAX, c)
-		if delta > 0.0:
-			var w: float = 1.0 - exp(-KICK_CHARGE_BLEND_IN_RATE * delta)
-			_kick_charge_blend = lerpf(_kick_charge_blend, target_blend, w)
-		else:
-			_kick_charge_blend = target_blend
-		_anim_tree.set(KICK_CHARGE_HOLD_SCALE_PARAM, 0.0)
-		_anim_tree.set(KICK_CHARGE_SEEK_PARAM, c * _kick_charge_base_length)
-		_anim_tree.set(KICK_CHARGE_BLEND_PARAM, _kick_charge_blend)
+		_kick_charge_progress = clampf(charge, 0.0, 1.0)
 	else:
 		_kick_charge_active = false
 		_kick_charge_progress = 0.0
-		if _kick_charge_blend > 0.0:
-			if delta > 0.0:
-				var w_out: float = 1.0 - exp(-KICK_CHARGE_BLEND_OUT_RATE * delta)
-				_kick_charge_blend = lerpf(_kick_charge_blend, 0.0, w_out)
-				if _kick_charge_blend < 0.001:
-					_kick_charge_blend = 0.0
-			else:
-				_kick_charge_blend = 0.0
-			_anim_tree.set(KICK_CHARGE_BLEND_PARAM, _kick_charge_blend)
+	_kick_charge_blend = 0.0
+	_anim_tree.set(KICK_CHARGE_BLEND_PARAM, 0.0)
 
 
 func _get_player_pose_refs() -> Array:
@@ -1665,11 +1705,21 @@ func trigger_dribble_touch(touch_interval: float, foot_side: StringName = &"R") 
 	var target_duration: float = safe_interval * DRIBBLE_TOUCH_INTERVAL_FACTOR
 	var scale: float = clampf(_dribble_touch_base_length / maxf(0.05, target_duration), DRIBBLE_TOUCH_SCALE_MIN, DRIBBLE_TOUCH_SCALE_MAX)
 	_last_dribble_touch_scale = scale
-	_fire_action(ACTION_DRIBBLE_TOUCH, PRIORITY_DRIBBLE, scale, foot_side)
+	# Skip lower-body one-shot during high-speed sprints to keep stride completely fluid.
+	if _last_speed_ratio * NOMINAL_SPEED_SPRINT > 6.0:
+		return
+	# Route DribbleTouch to lower-body masked one-shot so upper-body lean and arm swing never stutter.
+	var resolved_foot: StringName = FootIKSolver.SIDE_LEFT if foot_side == FootIKSolver.SIDE_LEFT else FootIKSolver.SIDE_RIGHT
+	var clip_request: String = String(ACTION_DRIBBLE_TOUCH) + ("_L" if resolved_foot == FootIKSolver.SIDE_LEFT else "")
+	_anim_tree.set(LOWER_TRANS_REQ_PARAM, clip_request)
+	_anim_tree.set(LOWER_SCALE_PARAM, clampf(scale, 0.25, 3.0))
+	_anim_tree.set(LOWER_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
 
 
 func is_dribble_touch_active() -> bool:
 	_sync_action_state()
+	if _anim_initialized and _anim_tree != null and bool(_anim_tree.get(LOWER_ONESHOT_ACTIVE_PARAM)):
+		return true
 	return _active_action_name == ACTION_DRIBBLE_TOUCH and is_action_active()
 
 
@@ -1698,8 +1748,9 @@ func on_dribble_touched(contact_world_pos: Vector3, push_dir: Vector3, touch_int
 
 	var safe_interval: float = clampf(touch_interval, 0.14, 0.80)
 	var total_dur: float = safe_interval * DRIBBLE_TOUCH_INTERVAL_FACTOR
+	var is_fast_sprint: bool = (_last_speed_ratio * NOMINAL_SPEED_SPRINT) > 6.0
 	_ik_mode = IK_MODE_DRIBBLE
-	_ik_peak_weight = IK_PEAK_WEIGHT
+	_ik_peak_weight = 0.45 if is_fast_sprint else 0.58
 	_ik_attack_dur = maxf(0.02, total_dur * IK_ATTACK_SHARE)
 	_ik_hold_dur = maxf(0.015, total_dur * IK_HOLD_SHARE)
 	_ik_release_dur = maxf(0.03, total_dur * IK_RELEASE_SHARE)
