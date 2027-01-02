@@ -49,7 +49,7 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 @export var team_side: int = 1
 @export var formation_slot_index: int = 0
 @export var decision_interval: float = 0.12
-@export var teammate_separation_dist: float = 4.2
+@export var teammate_separation_dist: float = 5.5
 
 @export var stamina_enabled: bool = true
 @export var sprint_drain_rate: float = 0.08
@@ -882,16 +882,7 @@ func _process_coordinated_ai(
 			_last_offball_decision = offball
 			_last_intent_label = offball.get("intent_label", &"") as StringName
 			var target_pos: Vector3 = offball.get("target_pos", _team_coordinator.get_anchor(self)) as Vector3
-			if (
-				role != TeamCoordinator.TacticalRole.SUPPORT_SHORT
-				and is_instance_valid(_match_context.carrier)
-				and _match_context.carrier != self
-				and _match_context.get_team_side(_match_context.carrier) == team_side
-			):
-				var from_car := Vector3(target_pos.x - _match_context.carrier.global_position.x, 0.0, target_pos.z - _match_context.carrier.global_position.z)
-				if from_car.length() < 7.5:
-					var car_push: Vector3 = from_car.normalized() if from_car.length_squared() > 0.001 else Vector3(-float(team_side), 0.0, 1.0 if global_position.z >= _match_context.carrier.global_position.z else -1.0).normalized()
-					target_pos = _clamp_point_to_pitch(_match_context.carrier.global_position + car_push * 8.0)
+			target_pos = _apply_anti_clump_target(target_pos, role, ball_pos)
 			var to_anchor := Vector3(target_pos.x - global_position.x, 0.0, target_pos.z - global_position.z)
 			var a_dist: float = to_anchor.length()
 			var raw_dir: Vector3 = to_anchor / a_dist if a_dist > 0.45 else Vector3.ZERO
@@ -1395,7 +1386,7 @@ func _apply_locomotion(desired_dir: Vector3, band: StringName, speed_scale: floa
 
 	velocity = Vector3(horiz_vel.x, 0.0, horiz_vel.z)
 	move_and_slide()
-	_soft_separate_teammates(delta)
+	_soft_separate_actors(delta)
 	if stamina_enabled:
 		var post_speed: float = Vector2(velocity.x, velocity.z).length()
 		if band == &"sprint" and post_speed > 5.5:
@@ -1439,18 +1430,74 @@ func _clamp_point_to_pitch(pt: Vector3) -> Vector3:
 	return Vector3(clampf(pt.x, -max_x, max_x), 0.0, clampf(pt.z, -max_z, max_z))
 
 
-func _soft_separate_teammates(delta: float) -> void:
+func _apply_anti_clump_target(target_pos: Vector3, role: TeamCoordinator.TacticalRole, ball_pos: Vector3) -> Vector3:
+	if not is_instance_valid(_match_context):
+		return target_pos
+	var out := Vector3(target_pos.x, 0.0, target_pos.z)
+	# Rule A: Hard ball-space bubble for non-pressing, non-contesting actors.
+	if (
+		role != TeamCoordinator.TacticalRole.PRESSER
+		and role != TeamCoordinator.TacticalRole.CONTEST_LOOSE
+		and role != TeamCoordinator.TacticalRole.BALL_CARRIER
+	):
+		var min_ball_r: float = 7.5 if role == TeamCoordinator.TacticalRole.COVER else (10.0 if role == TeamCoordinator.TacticalRole.SUPPORT_SHORT else 10.5)
+		var from_b := Vector3(out.x - ball_pos.x, 0.0, out.z - ball_pos.z)
+		var b_dist: float = from_b.length()
+		if b_dist < min_ball_r:
+			var b_dir: Vector3 = from_b / b_dist if b_dist > 0.001 else Vector3(-_get_attack_dir_x(), 0.0, 1.0 if global_position.z >= ball_pos.z else -1.0).normalized()
+			out = ball_pos + b_dir * min_ball_r
+	# Rule B: Teammate target repulsion (>= 7.5m spacing so teammates never share the same spot).
+	var mate_rep := Vector3.ZERO
+	for mate: CharacterBody3D in _match_context.get_teammates(self, false):
+		if not is_instance_valid(mate):
+			continue
+		var diff := Vector3(out.x - mate.global_position.x, 0.0, out.z - mate.global_position.z)
+		var d: float = diff.length()
+		if d > 0.001 and d < 7.5:
+			mate_rep += (diff / d) * (7.5 - d)
+	if mate_rep.length_squared() > 0.001:
+		out += mate_rep.limit_length(4.5)
+	# Rule C: Off-ball attackers drift into open grass (>= 4.8m from nearest defender).
+	if int(_match_context.possession) == team_side and role != TeamCoordinator.TacticalRole.BALL_CARRIER:
+		var near_opp: CharacterBody3D = null
+		var best_opp_d: float = 4.8
+		for opp: CharacterBody3D in _match_context.get_opponents(self, false):
+			if not is_instance_valid(opp):
+				continue
+			var od: float = Vector2(out.x - opp.global_position.x, out.z - opp.global_position.z).length()
+			if od < best_opp_d:
+				best_opp_d = od
+				near_opp = opp
+		if near_opp != null:
+			var away_o := Vector3(out.x - near_opp.global_position.x, 0.0, out.z - near_opp.global_position.z)
+			var o_dir: Vector3 = away_o.normalized() if away_o.length_squared() > 0.001 else Vector3(_get_attack_dir_x(), 0.0, 1.0 if global_position.z >= 0.0 else -1.0).normalized()
+			out = near_opp.global_position + o_dir * 5.0
+	return _clamp_point_to_pitch(out)
+
+
+func _soft_separate_actors(delta: float) -> void:
 	if not is_instance_valid(_match_context):
 		return
-	var min_sep: float = 0.65
 	var push := Vector3.ZERO
 	for mate: CharacterBody3D in _match_context.get_teammates(self, false):
 		if not is_instance_valid(mate):
 			continue
 		var diff := Vector3(position.x - mate.global_position.x, 0.0, position.z - mate.global_position.z)
 		var d: float = diff.length()
-		if d > 0.001 and d < min_sep:
-			push += (diff / d) * ((min_sep - d) * 3.2)
+		if d > 0.001 and d < 1.1:
+			push += (diff / d) * ((1.1 - d) * 3.0)
+	var is_active_duel: bool = is_tackling()
+	if not is_active_duel and is_instance_valid(_team_coordinator):
+		var r: TeamCoordinator.TacticalRole = _team_coordinator.get_role(self)
+		is_active_duel = (r == TeamCoordinator.TacticalRole.PRESSER or r == TeamCoordinator.TacticalRole.CONTEST_LOOSE or r == TeamCoordinator.TacticalRole.BALL_CARRIER)
+	if not is_active_duel:
+		for opp: CharacterBody3D in _match_context.get_opponents(self, false):
+			if not is_instance_valid(opp):
+				continue
+			var odiff := Vector3(position.x - opp.global_position.x, 0.0, position.z - opp.global_position.z)
+			var od: float = odiff.length()
+			if od > 0.001 and od < 1.2:
+				push += (odiff / od) * ((1.2 - od) * 2.4)
 	if push.length_squared() > 0.0001:
 		position += push * delta
 

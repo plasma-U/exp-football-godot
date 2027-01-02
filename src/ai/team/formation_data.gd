@@ -159,19 +159,19 @@ static func get_dynamic_anchor(
 	var shift_x: float = float(slot["attack_shift_x"]) if team_has_ball else float(slot["defend_shift_x"])
 	var ment_x: float = clampf(mentality_shift, -1.0, 1.0) * 0.08
 	var block_center_norm: float = clampf(
-		0.5 + (ball_norm_x - 0.5) * 0.42 * compact_shift_scale + (0.06 if team_has_ball else -0.06) + ment_x,
+		0.5 + (ball_norm_x - 0.5) * 0.36 * compact_shift_scale + (0.05 if team_has_ball else -0.05) + ment_x,
 		0.22,
 		0.80
 	)
-	var depth_scale: float = 0.88 if team_has_ball else 0.78
+	var depth_scale: float = 0.96 if team_has_ball else 0.88
 	var rel_x: float = (float(slot["base_x"]) - 0.48) * depth_scale
 	var norm_x: float = clampf(block_center_norm + rel_x + shift_x * 0.45, 0.08, 0.92)
 	var world_x: float = lerpf(own_goal_x, opp_goal_x, norm_x)
 
 	var z_sign: float = -float(side)
-	var width_scale: float = 1.08 if team_has_ball else 0.84
+	var width_scale: float = 1.10 if team_has_ball else 0.92
 	var base_world_z: float = float(slot["base_z"]) * z_sign * pitch_half_extents.y * width_scale
-	var world_z: float = base_world_z + ball_pos.z * 0.34
+	var world_z: float = base_world_z + ball_pos.z * 0.26
 
 	var margin: float = 1.6
 	var safe_max_x: float = maxf(0.5, pitch_half_extents.x - margin)

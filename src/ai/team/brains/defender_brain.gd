@@ -156,7 +156,7 @@ func evaluate_off_ball(
 				line_x = own_goal.x + attack_dir_x * goal_side_opp_dist
 
 		var mark_target: CharacterBody3D = coord.get_mark_target(actor) if is_instance_valid(coord) else null
-		if is_instance_valid(mark_target):
+		if is_instance_valid(mark_target) and flat_dist(mark_target.global_position, base_anchor) <= 7.5:
 			var to_own_goal := Vector3(own_goal.x - mark_target.global_position.x, 0.0, own_goal.z - mark_target.global_position.z)
 			var gs_dir: Vector3 = to_own_goal.normalized() if to_own_goal.length_squared() > 0.001 else Vector3(defend_dir_x, 0.0, 0.0)
 			var gs_pt: Vector3 = mark_target.global_position + gs_dir * GOAL_SIDE_OFFSET
@@ -166,7 +166,9 @@ func evaluate_off_ball(
 				var gs_dist: float = absf(gs_pt.x - own_goal.x)
 				var clamped_dist: float = absf(clamped_x - own_goal.x)
 				gs_pt.x = clamped_x if clamped_dist <= gs_dist else gs_pt.x
-			target_pos = gs_pt
+				target_pos = gs_pt
+			else:
+				target_pos = base_anchor.lerp(gs_pt, 0.55)
 		else:
 			var hold_x: float = line_x if is_cb else (line_x + attack_dir_x * 1.0)
 			target_pos = Vector3(hold_x, 0.0, base_anchor.z)

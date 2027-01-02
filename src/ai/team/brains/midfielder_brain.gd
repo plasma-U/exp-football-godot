@@ -166,24 +166,42 @@ func evaluate_off_ball(
 		intent_label = &"MID_COVER"
 		press_aggression = 1.0
 	else:
-		# Defense: shadow passing lane between opposing carrier and nearest forward opponent.
-		var shadow_opp: CharacterBody3D = null
-		var best_d: float = INF
-		var carrier_ref: Node3D = ctx.carrier
-		for opp: CharacterBody3D in opps:
-			if not is_instance_valid(opp) or opp == carrier_ref:
-				continue
-			var d: float = flat_dist(base_anchor, opp.global_position)
-			if d < best_d:
-				best_d = d
-				shadow_opp = opp
-		if is_instance_valid(shadow_opp):
-			var lane_pt: Vector3 = carrier_pos.lerp(shadow_opp.global_position, 0.65 if is_dm else 0.55)
-			target_pos = base_anchor.lerp(lane_pt, 0.72 if is_dm else 0.65)
+		# Defense: wide mids keep touchline corridor; central mids gently screen passing lanes from distance.
+		if is_wide:
+			var half_z_d: float = ctx.pitch_half_extents.y
+			var side_sign_w: float = -1.0 if (slot_name == &"LM" or slot_name == &"LAM" or slot_name == &"LWB") else 1.0
+			var world_w_sign: float = side_sign_w * attack_dir_x
+			var tucked_z: float = base_anchor.z
+			var ball_opposite: bool = (ctx.ball_pos.z * world_w_sign) < -8.0
+			if not ball_opposite:
+				tucked_z = world_w_sign * maxf(absf(base_anchor.z), minf(16.0, half_z_d * 0.48))
+			else:
+				tucked_z = world_w_sign * maxf(absf(base_anchor.z) * 0.78, minf(10.0, half_z_d * 0.30))
+			target_pos = Vector3(base_anchor.x, 0.0, tucked_z)
+			intent_label = &"MID_WIDTH_HOLD_DEF"
+			press_aggression = 0.85
 		else:
-			target_pos = base_anchor
-		intent_label = &"MID_SHADOW_LANE"
-		press_aggression = 1.05 if is_dm else 1.0
+			var shadow_opp: CharacterBody3D = null
+			var best_d: float = 12.0
+			var carrier_ref: Node3D = ctx.carrier
+			for opp: CharacterBody3D in opps:
+				if not is_instance_valid(opp) or opp == carrier_ref:
+					continue
+				var d: float = flat_dist(base_anchor, opp.global_position)
+				if d < best_d:
+					best_d = d
+					shadow_opp = opp
+			if is_instance_valid(shadow_opp):
+				var lane_pt: Vector3 = carrier_pos.lerp(shadow_opp.global_position, 0.55)
+				target_pos = base_anchor.lerp(lane_pt, 0.28)
+			else:
+				target_pos = base_anchor
+			var to_b_mid := Vector3(target_pos.x - ctx.ball_pos.x, 0.0, target_pos.z - ctx.ball_pos.z)
+			if to_b_mid.length() < 9.5:
+				var m_dir: Vector3 = to_b_mid.normalized() if to_b_mid.length_squared() > 0.001 else Vector3(-attack_dir_x, 0.0, 1.0 if base_anchor.z >= ctx.ball_pos.z else -1.0).normalized()
+				target_pos = ctx.ball_pos + m_dir * 9.8
+			intent_label = &"MID_SHADOW_LANE"
+			press_aggression = 0.90 if is_dm else 0.85
 
 	target_pos = clamp_pitch(target_pos, ctx, 1.2)
 	var dist: float = flat_dist(actor.global_position, target_pos)

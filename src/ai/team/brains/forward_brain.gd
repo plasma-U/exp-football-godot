@@ -132,16 +132,16 @@ func evaluate_off_ball(
 			intent_label = &"FWD_STRETCH_LINE"
 			face_target = Vector3(att_goal_x, 0.0, 0.0)
 		elif slot_name == &"LST":
-			# Stagger partner 1: check short toward ball to link play.
+			# Stagger partner 1: check short on left lane to link play without crowding RST.
 			var drop_x: float = opp_line_x - attack_dir_x * LINK_DROP_OFFSET
-			var link_z: float = lerpf(base_anchor.z, ctx.ball_pos.z, 0.25)
+			var link_z: float = minf(lerpf(base_anchor.z, ctx.ball_pos.z, 0.15), -7.0) if attack_dir_x > 0.0 else maxf(lerpf(base_anchor.z, ctx.ball_pos.z, 0.15), 7.0)
 			target_pos = Vector3(drop_x, 0.0, link_z)
 			intent_label = &"FWD_LINK_DROP"
 			face_target = ctx.ball_pos
 		elif slot_name == &"RST":
-			# Stagger partner 2: stretch deepest opposing defender in behind.
+			# Stagger partner 2: stretch opposing defensive line wide on right lane.
 			var stretch_x: float = opp_line_x + attack_dir_x * RUN_BEHIND_OFFSET
-			var stretch_z: float = base_anchor.z - ball_z_sign * 2.0
+			var stretch_z: float = maxf(base_anchor.z - ball_z_sign * 1.5, 7.0) if attack_dir_x > 0.0 else minf(base_anchor.z - ball_z_sign * 1.5, -7.0)
 			target_pos = Vector3(stretch_x, 0.0, stretch_z)
 			intent_label = &"FWD_STRETCH_LINE"
 			face_target = Vector3(att_goal_x, 0.0, 0.0)
@@ -161,28 +161,38 @@ func evaluate_off_ball(
 		var dist: float = flat_dist(actor.global_position, target_pos)
 		desired_band = &"sprint" if ((intent_label != &"FWD_LINK_DROP" or is_counter) and dist > 1.8) else band_for_dist(dist, 6.5, 2.0)
 	else:
-		# Defending: high press trap in attacking half; otherwise hold counter-attack outlet near midfield.
+		# Defending: only the single assigned PRESSER chases the ball high; other forwards hold wide outlets.
+		var is_presser: bool = is_instance_valid(coord) and coord.get_role(actor) == TeamCoordinator.TacticalRole.PRESSER
 		var ball_in_att_half: bool = (ctx.ball_pos.x * attack_dir_x) >= 0.0
-		if ball_in_att_half:
+		if is_presser and ball_in_att_half:
 			var press_offset := Vector3(attack_dir_x * 1.2, 0.0, -signf(ctx.ball_pos.z) * 1.5)
 			target_pos = ctx.ball_pos + press_offset
 			press_aggression = 1.25
 			intent_label = &"FWD_HIGH_PRESS"
 		else:
-			# Hold high counter outlet near midfield instead of retreating into own box.
+			# Hold spaced counter-attack outlet in natural flank lane >= 12m from the ball.
 			var outlet_min_x: float = -half_x * 0.25 if attack_dir_x > 0.0 else -half_x * 0.85
 			var outlet_max_x: float = half_x * 0.85 if attack_dir_x > 0.0 else half_x * 0.25
 			var outlet_x: float = clampf(base_anchor.x, outlet_min_x, outlet_max_x)
 			if absf(outlet_x - ctx.get_defend_goal_x(side)) < half_x * 0.72:
 				outlet_x = ctx.get_defend_goal_x(side) + attack_dir_x * (half_x * 0.72)
-			var outlet_z: float = clampf(base_anchor.z, -14.0, 14.0)
+			var lane_z: float = base_anchor.z
+			if slot_name == &"LST":
+				lane_z = minf(lane_z, -8.5) if attack_dir_x > 0.0 else maxf(lane_z, 8.5)
+			elif slot_name == &"RST":
+				lane_z = maxf(lane_z, 8.5) if attack_dir_x > 0.0 else minf(lane_z, -8.5)
+			var outlet_z: float = clampf(lane_z, -20.0, 20.0)
 			target_pos = Vector3(outlet_x, 0.0, outlet_z)
-			press_aggression = 1.0
+			var from_b := Vector3(target_pos.x - ctx.ball_pos.x, 0.0, target_pos.z - ctx.ball_pos.z)
+			if from_b.length() < 12.0:
+				var fb_dir: Vector3 = from_b.normalized() if from_b.length_squared() > 0.001 else Vector3(attack_dir_x, 0.0, 1.0 if lane_z >= 0.0 else -1.0).normalized()
+				target_pos = ctx.ball_pos + fb_dir * 12.5
+			press_aggression = 0.85
 			intent_label = &"FWD_STRETCH_LINE"
 
 		target_pos = clamp_pitch(target_pos, ctx, 1.5)
 		var dist_def: float = flat_dist(actor.global_position, target_pos)
-		desired_band = &"sprint" if (ball_in_att_half and dist_def > 2.2) else band_for_dist(dist_def, 7.0, 2.0)
+		desired_band = &"sprint" if (is_presser and ball_in_att_half and dist_def > 2.2) else band_for_dist(dist_def, 7.0, 2.0)
 		face_target = ctx.ball_pos
 
 	return {
