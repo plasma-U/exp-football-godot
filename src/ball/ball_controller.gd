@@ -52,8 +52,8 @@ signal ball_post_hit(impact_speed: float)
 @export var stop_trap_max_ball_speed: float = 5.8
 @export var stop_trap_min_ball_speed: float = 0.35
 @export var carrier_soft_bounce_age: float = 0.65
-@export var carrier_protect_age: float = 0.70
-@export var carrier_protect_dist: float = 1.25
+@export var carrier_protect_age: float = 0.85
+@export var carrier_protect_dist: float = 1.55
 @export var first_touch_shield_duration: float = 0.35
 @export var touch_max_height: float = 0.85
 @export var receive_max_height: float = 1.55
@@ -128,6 +128,7 @@ var _actor_touch_cooldowns: Dictionary = {}
 var _last_touch_actor: Node3D = null
 var _carrier_shield_timer: float = 0.0
 var _last_touch_age: float = 999.0
+var _last_touch_was_kick: bool = false
 var _pending_serve: bool = false
 var _pending_serve_pos: Vector3 = Vector3.ZERO
 var _pending_serve_vel: Vector3 = Vector3.ZERO
@@ -308,6 +309,7 @@ func request_reset() -> void:
 	_actor_touch_cooldowns.clear()
 	_last_touch_actor = null
 	_last_touch_age = 999.0
+	_last_touch_was_kick = false
 	_pending_serve = false
 	_clear_gk_state()
 	_lob_soft_bounce_armed = false
@@ -934,6 +936,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_pending_kick_actor = null
 		_last_touch_actor = effective_kicker
 		_last_touch_age = 0.0
+		_last_touch_was_kick = true
 		if is_instance_valid(effective_kicker):
 			set_actor_touch_lockout(effective_kicker, 0.24)
 		actor_kick_executed.emit(effective_kicker, kick_contact_pos, kick_dir_flat, executed_kick_type, ang_vel)
@@ -955,6 +958,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		var effective_tackler: Node3D = _pending_tackle_actor if is_instance_valid(_pending_tackle_actor) else player
 		_last_touch_actor = effective_tackler
 		_last_touch_age = 0.0
+		_last_touch_was_kick = true
 		var tackle_dir_flat := Vector3(vel.x, 0.0, vel.z)
 		if tackle_dir_flat.length_squared() > 0.0001:
 			tackle_dir_flat = tackle_dir_flat.normalized()
@@ -985,6 +989,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			set_actor_touch_lockout(parry_keeper, 0.22)
 		_last_touch_actor = parry_keeper
 		_last_touch_age = 0.0
+		_last_touch_was_kick = true
 		var deflect_dir := Vector3(vel.x, 0.0, vel.z)
 		if deflect_dir.length_squared() > 0.0001:
 			deflect_dir = deflect_dir.normalized()
@@ -1029,6 +1034,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 				_set_actor_touch_cooldown(cb_actor, 0.14)
 				_last_touch_actor = cb_actor
 				_last_touch_age = 0.0
+				_last_touch_was_kick = false
 				var cb_contact: Vector3 = pos - (cb_flat / cb_dist) * ball_radius if cb_dist > 0.0001 else pos
 				actor_dribble_touched.emit(cb_actor, cb_contact, push_dir, 0.14)
 				if cb_actor == player:
@@ -1052,6 +1058,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 				_set_actor_touch_cooldown(sk_actor, 0.14)
 				_last_touch_actor = sk_actor
 				_last_touch_age = 0.0
+				_last_touch_was_kick = false
 				var sk_contact: Vector3 = pos - (sk_flat / sk_dist) * ball_radius if sk_dist > 0.0001 else pos
 				actor_dribble_touched.emit(sk_actor, sk_contact, sk_dir, 0.14)
 				if sk_actor == player:
@@ -1096,13 +1103,12 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 							var odx_p: float = pos.x - _last_touch_actor.global_position.x
 							var odz_p: float = pos.z - _last_touch_actor.global_position.z
 							var o_dist_p: float = sqrt(odx_p * odx_p + odz_p * odz_p)
-							var b_spd_p: float = sqrt(vel.x * vel.x + vel.z * vel.z)
 							var carrier_has_control: bool = (
 								(_last_touch_age <= carrier_protect_age and o_dist_p <= carrier_protect_dist)
 								or (_carrier_shield_timer > 0.0 and o_dist_p <= carrier_protect_dist + 0.25)
 							)
 							var pass_in_fl: bool = pass_fl_t > 0.0
-							var ball_is_pass_or_shot: bool = (b_spd_p >= 6.0 and _last_touch_age >= 0.08) or pass_in_fl
+							var ball_is_pass_or_shot: bool = _last_touch_was_kick or pass_in_fl
 							if carrier_has_control and not ball_is_pass_or_shot:
 								continue
 			var player_pos: Vector3 = actor_body.global_position
@@ -1167,6 +1173,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					received_ball = true
 					_last_touch_actor = actor_body
 					_last_touch_age = 0.0
+					_last_touch_was_kick = false
 					_carrier_shield_timer = first_touch_shield_duration
 					var recv_contact_pos: Vector3 = pos - (to_ball_horiz / horiz_dist) * ball_radius
 					actor_ball_received.emit(actor_body, recv_contact_pos, out_dir, out_speed)
@@ -1195,6 +1202,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 					_set_actor_touch_cooldown(actor_body, 0.22)
 					_last_touch_actor = actor_body
 					_last_touch_age = 0.0
+					_last_touch_was_kick = false
 					_carrier_shield_timer = first_touch_shield_duration
 					var trap_contact_pos: Vector3 = pos - (to_ball_horiz / horiz_dist) * ball_radius if horiz_dist > 0.0001 else pos
 					var trapped_horiz := Vector3(vel.x, 0.0, vel.z)
@@ -1279,6 +1287,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 						_set_actor_touch_cooldown(actor_body, touch_interval)
 						_last_touch_actor = actor_body
 						_last_touch_age = 0.0
+						_last_touch_was_kick = false
 						var touch_contact_pos: Vector3 = pos - (to_ball_horiz / horiz_dist) * ball_radius if horiz_dist > 0.0001 else pos
 						actor_dribble_touched.emit(actor_body, touch_contact_pos, push_dir, touch_interval)
 						if actor_body == player:

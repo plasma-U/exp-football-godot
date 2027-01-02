@@ -62,20 +62,20 @@ signal give_and_go_requested(passer: Node3D, receiver: Node3D)
 @export var shoulder_barge_cooldown: float = 0.75
 
 @export var stamina_enabled: bool = true
-@export var sprint_drain_rate: float = 0.095
-@export var jog_regen_rate: float = 0.07
+@export var sprint_drain_rate: float = 0.052
+@export var jog_regen_rate: float = 0.11
 @export var idle_regen_rate: float = 0.16
 @export var low_stamina_threshold: float = 0.25
 
 @export var kick_charge_duration: float = 0.58
-@export var kick_reach: float = 1.15
+@export var kick_reach: float = 1.55
 @export var kick_max_height: float = 0.95
 @export var header_max_height: float = 2.25
 @export var post_kick_cooldown: float = 0.14
 @export var kick_buffer_duration: float = 0.62
 @export var kick_min_aim_dist: float = 0.05
 @export var kick_face_align_duration: float = 0.22
-@export var pass_lock_cone_deg: float = 32.0
+@export var pass_lock_cone_deg: float = 40.0
 @export var finesse_curl_spin: float = 24.0
 @export var use_diegetic_ground_charge: bool = false
 @export var tap_pass_threshold_sec: float = 0.12
@@ -91,12 +91,12 @@ signal give_and_go_requested(passer: Node3D, receiver: Node3D)
 @export var pass_assist_cone_deg: float = 14.0
 @export var pass_assist_blend: float = 0.5
 
-@export var shot_min_speed: float = 12.0
-@export var shot_max_speed: float = 25.0
+@export var shot_min_speed: float = 15.0
+@export var shot_max_speed: float = 28.5
 @export var shot_min_vy: float = 0.6
 @export var shot_max_vy: float = 7.4
-@export var shot_assist_cone_deg: float = 14.0
-@export var shot_assist_blend: float = 0.5
+@export var shot_assist_cone_deg: float = 22.0
+@export var shot_assist_blend: float = 0.62
 @export var goal_mouth_x: float = 20.0
 @export var goal_assist_half_z: float = 2.9
 
@@ -153,6 +153,8 @@ var _buffered_kick_type: StringName = &""
 var _buffered_kick_charge: float = 0.0
 var _buffered_kick_spin: float = 0.0
 var _buffered_kick_timer: float = 0.0
+var _buffered_kick_dir: Vector3 = Vector3.ZERO
+var _charge_aim_dir: Vector3 = Vector3.ZERO
 var _buffered_kick_finesse: bool = false
 var _buffered_kick_driven: bool = false
 var _charge_finesse: bool = false
@@ -702,6 +704,11 @@ func should_tackle_instead_of_kick() -> bool:
 	var o_dist: float = sqrt(o_dx * o_dx + o_dz * o_dz)
 	var last_actor: Node3D = _ball.call("get_last_touch_actor") as Node3D if _ball.has_method("get_last_touch_actor") else null
 	var poss_actor: Node3D = _ball.call("get_possession_actor") as Node3D if _ball.has_method("get_possession_actor") else null
+	if (poss_actor == self or last_actor == self) and p_dist <= kick_reach + 0.35:
+		return false
+	if _match_context != null and _match_context.has_method("get_team_side"):
+		if int(_match_context.get("possession")) == int(_match_context.call("get_team_side", self)) and p_dist <= kick_reach + 0.5:
+			return false
 	if poss_actor == _opponent and o_dist <= tackle_possess_opponent_dist:
 		return true
 	if last_actor == _opponent and o_dist <= tackle_possess_opponent_dist and p_dist > 0.65:
@@ -1041,6 +1048,7 @@ func _update_kick_input(delta: float) -> void:
 		if _active_kick_action != &"" or _kick_charge > 0.0:
 			_active_kick_action = &""
 			_kick_charge = 0.0
+			_charge_aim_dir = Vector3.ZERO
 		_update_charge_bar()
 		return
 	if _tackle_suppress_kick_hold:
@@ -1049,17 +1057,22 @@ func _update_kick_input(delta: float) -> void:
 		else:
 			_active_kick_action = &""
 			_kick_charge = 0.0
+			_charge_aim_dir = Vector3.ZERO
 			_update_charge_bar()
 			return
 	if _active_kick_action != &"":
 		if _has_lost_ball_for_charge():
 			_active_kick_action = &""
 			_kick_charge = 0.0
+			_charge_aim_dir = Vector3.ZERO
 			_update_charge_bar()
 			return
 		elif _is_kick_action_pressed(_active_kick_action):
 			_kick_hold_elapsed += delta
 			_kick_charge = clampf(_kick_charge + delta / maxf(0.01, kick_charge_duration), 0.0, 1.0)
+			var mouse_active_hold: bool = _aim_reticle != null and _aim_reticle.has_method("is_mouse_aim_active") and bool(_aim_reticle.call("is_mouse_aim_active"))
+			if get_combined_move_input().length_squared() > 0.04 or mouse_active_hold:
+				_charge_aim_dir = _get_manual_kick_dir(_get_aim_origin())
 			if Input.is_action_pressed("close_control"):
 				_charge_finesse = true
 			if Input.is_action_pressed("sprint"):
@@ -1073,25 +1086,30 @@ func _update_kick_input(delta: float) -> void:
 			var released_spin: float = _get_spin_dir()
 			var rel_finesse: bool = _charge_finesse or Input.is_action_pressed("close_control")
 			var rel_driven: bool = _charge_driven or Input.is_action_pressed("sprint")
+			var release_dir: Vector3 = _get_manual_kick_dir(_get_aim_origin()) if (get_combined_move_input().length_squared() > 0.04 or _charge_aim_dir.length_squared() < 0.01) else _charge_aim_dir
 			_active_kick_action = &""
 			_kick_charge = 0.0
 			_kick_hold_elapsed = 0.0
 			_charge_finesse = false
 			_charge_driven = false
+			_charge_aim_dir = Vector3.ZERO
 			_update_charge_bar()
 			if is_ball_in_kick_reach():
 				_clear_kick_buffer()
-				_execute_kick(released_type, released_charge, released_spin, rel_finesse, rel_driven)
+				_execute_kick(released_type, released_charge, released_spin, rel_finesse, rel_driven, release_dir)
 			else:
 				_buffered_kick_type = released_type
 				_buffered_kick_charge = released_charge
 				_buffered_kick_spin = released_spin
 				_buffered_kick_finesse = rel_finesse
 				_buffered_kick_driven = rel_driven
+				_buffered_kick_dir = release_dir
 				_buffered_kick_timer = kick_buffer_duration
 
 	if _active_kick_action == &"":
-		if (_is_kick_action_just_pressed(&"kick_shot") or _is_kick_action_just_pressed(&"kick_pass")) and should_tackle_instead_of_kick():
+		var want_tackle_pass: bool = _is_kick_action_just_pressed(&"kick_pass") and should_tackle_instead_of_kick()
+		var want_tackle_shot: bool = _is_kick_action_just_pressed(&"kick_shot") and (not is_ball_in_kick_reach()) and should_tackle_instead_of_kick()
+		if want_tackle_pass or want_tackle_shot:
 			try_standing_tackle()
 			return
 		var next_action: StringName = _pick_pressed_kick_action()
@@ -1099,6 +1117,7 @@ func _update_kick_input(delta: float) -> void:
 			_active_kick_action = next_action
 			_kick_charge = 0.0
 			_kick_hold_elapsed = 0.0
+			_charge_aim_dir = _get_manual_kick_dir(_get_aim_origin())
 			_charge_finesse = Input.is_action_pressed("close_control")
 			_charge_driven = Input.is_action_pressed("sprint")
 			_update_charge_bar()
@@ -1110,8 +1129,9 @@ func _update_kick_input(delta: float) -> void:
 			var buffered_spin: float = _buffered_kick_spin
 			var buffered_fin: bool = _buffered_kick_finesse
 			var buffered_drv: bool = _buffered_kick_driven
+			var buffered_dir: Vector3 = _buffered_kick_dir
 			_clear_kick_buffer()
-			_execute_kick(buffered_type, buffered_charge, buffered_spin, buffered_fin, buffered_drv)
+			_execute_kick(buffered_type, buffered_charge, buffered_spin, buffered_fin, buffered_drv, buffered_dir)
 		else:
 			_buffered_kick_timer -= delta
 			if _buffered_kick_timer <= 0.0:
@@ -1143,6 +1163,7 @@ func _clear_kick_buffer() -> void:
 	_buffered_kick_charge = 0.0
 	_buffered_kick_spin = 0.0
 	_buffered_kick_timer = 0.0
+	_buffered_kick_dir = Vector3.ZERO
 	_buffered_kick_finesse = false
 	_buffered_kick_driven = false
 
@@ -1156,11 +1177,14 @@ func _has_lost_ball_for_charge() -> bool:
 		return true
 	var poss_actor: Node3D = _ball.call("get_possession_actor") as Node3D if _ball.has_method("get_possession_actor") else null
 	if is_instance_valid(poss_actor) and poss_actor != self:
-		return true
-	if poss_actor != self:
-		var to_ball := Vector3(_ball.global_position.x - global_position.x, 0.0, _ball.global_position.z - global_position.z)
-		if to_ball.length_squared() > 1.25 * 1.25 and to_ball.normalized().dot(get_facing_direction()) < -0.35:
+		if _match_context != null and _match_context.has_method("get_team_side"):
+			if int(_match_context.call("get_team_side", poss_actor)) != int(_match_context.call("get_team_side", self)):
+				return true
+		else:
 			return true
+	var to_ball := Vector3(_ball.global_position.x - global_position.x, 0.0, _ball.global_position.z - global_position.z)
+	if to_ball.length_squared() > 3.2 * 3.2:
+		return true
 	return false
 
 func _can_show_charge_bar() -> bool:
@@ -1197,6 +1221,15 @@ func _get_manual_kick_dir(origin: Vector3) -> Vector3:
 	var fallback_fwd: Vector3 = global_transform.basis.x
 	fallback_fwd.y = 0.0
 	fallback_fwd = fallback_fwd.normalized() if fallback_fwd.length_squared() > 0.0001 else Vector3.RIGHT
+	var move_in: Vector2 = get_combined_move_input()
+	var mouse_active: bool = _aim_reticle != null and _aim_reticle.has_method("is_mouse_aim_active") and bool(_aim_reticle.call("is_mouse_aim_active"))
+	if move_in.length_squared() > 0.04 and not mouse_active:
+		return Vector3(move_in.x, 0.0, move_in.y).normalized()
+	if _aim_reticle != null and not mouse_active and _aim_reticle.has_method("get_directional_aim"):
+		var dir_aim: Vector3 = _aim_reticle.call("get_directional_aim") as Vector3
+		var flat_aim := Vector3(dir_aim.x, 0.0, dir_aim.z)
+		if flat_aim.length_squared() > 0.01:
+			return flat_aim.normalized()
 	if _aim_reticle == null:
 		return fallback_fwd
 	var reticle_world_var: Variant = _aim_reticle.get("aim_world_position")
@@ -1315,28 +1348,44 @@ func _apply_pass_assist(manual_dir: Vector3, origin: Vector3) -> Vector3:
 	return manual_dir.rotated(Vector3.UP, turn_sign * best_angle * pass_assist_blend).normalized()
 
 func _apply_shot_assist(manual_dir: Vector3, origin: Vector3) -> Vector3:
-	if manual_dir.x <= 0.05 or origin.x >= goal_mouth_x - 0.1:
+	var target_goal_x: float = goal_mouth_x
+	if _match_context != null and _match_context.has_method("get_attack_goal_x") and _match_context.has_method("get_team_side"):
+		target_goal_x = float(_match_context.call("get_attack_goal_x", int(_match_context.call("get_team_side", self))))
+	var attack_sign: float = signf(target_goal_x - origin.x)
+	if absf(target_goal_x - origin.x) <= 0.1 or manual_dir.x * attack_sign <= 0.05:
 		return manual_dir
-	var t_goal: float = (goal_mouth_x - origin.x) / manual_dir.x
+	var t_goal: float = (target_goal_x - origin.x) / manual_dir.x
 	var aim_z: float = origin.z + manual_dir.z * t_goal
+	var mouse_active: bool = _aim_reticle != null and _aim_reticle.has_method("is_mouse_aim_active") and bool(_aim_reticle.call("is_mouse_aim_active"))
 	var target_z: float = clampf(aim_z, -goal_assist_half_z, goal_assist_half_z)
-	var to_goal := Vector3(goal_mouth_x - origin.x, 0.0, target_z - origin.z)
+	var cone_rad: float = deg_to_rad(shot_assist_cone_deg)
+	var blend: float = shot_assist_blend
+	if not mouse_active and absf(target_goal_x - origin.x) <= 36.0 and absf(origin.z) <= 22.0 and manual_dir.x * attack_sign > 0.15:
+		if manual_dir.z < -0.22:
+			target_z = -2.65
+		elif manual_dir.z > 0.22:
+			target_z = 2.65
+		else:
+			target_z = clampf(aim_z, -2.4, 2.4)
+		cone_rad = deg_to_rad(48.0)
+		blend = 0.98
+	var to_goal := Vector3(target_goal_x - origin.x, 0.0, target_z - origin.z)
 	if to_goal.length() < kick_min_aim_dist:
 		return manual_dir
 	var goal_dir: Vector3 = to_goal.normalized()
 	var angle: float = manual_dir.angle_to(goal_dir)
-	var cone_rad: float = deg_to_rad(shot_assist_cone_deg)
 	if angle > cone_rad or angle < 0.0001:
 		return manual_dir
 	var turn_sign: float = 1.0 if manual_dir.cross(goal_dir).y >= 0.0 else -1.0
-	return manual_dir.rotated(Vector3.UP, turn_sign * angle * shot_assist_blend).normalized()
+	return manual_dir.rotated(Vector3.UP, turn_sign * angle * blend).normalized()
 
-func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0, is_finesse_flag: bool = false, is_driven_flag: bool = false) -> void:
+func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0, is_finesse_flag: bool = false, is_driven_flag: bool = false, override_dir: Vector3 = Vector3.ZERO) -> void:
 	if _ball == null or not _ball.has_method("request_kick"):
 		return
 	var c: float = clampf(charge, 0.0, 1.0)
 	var origin: Vector3 = _get_aim_origin()
-	var dir: Vector3 = _get_manual_kick_dir(origin)
+	var flat_override := Vector3(override_dir.x, 0.0, override_dir.z)
+	var dir: Vector3 = flat_override.normalized() if flat_override.length_squared() > 0.01 else _get_manual_kick_dir(origin)
 	var horiz_speed: float = 0.0
 	var vertical_vel: float = 0.0
 	var is_lob: bool = false
@@ -1413,7 +1462,7 @@ func _execute_kick(kick_type: StringName, charge: float, spin_dir: float = 0.0, 
 				initial_ang_vel += Vector3.UP * (auto_curl_sign * finesse_curl_spin)
 			elif is_driven:
 				var dt: float = clampf(c / 0.65, 0.0, 1.0)
-				horiz_speed = lerpf(19.0, 24.5, dt)
+				horiz_speed = lerpf(21.0, 26.5, dt)
 				vertical_vel = lerpf(0.5, 1.35, dt)
 				initial_ang_vel += -right_axis * lerpf(10.0, 18.0, dt)
 				if spin_dir != 0.0:

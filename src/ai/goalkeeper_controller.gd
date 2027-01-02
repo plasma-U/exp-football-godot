@@ -53,7 +53,7 @@ const BALL_RADIUS: float = 0.20
 @export var max_yaw_rate: float = 7.0
 @export var facing_turn_speed: float = 12.0
 
-@export var gk_reaction_delay: float = 0.15
+@export var gk_reaction_delay: float = 0.18
 @export var shot_min_threat_speed: float = 5.8
 @export var shot_min_aerial_threat_speed: float = 4.2
 @export var dive_max_time_to_cross: float = 0.90
@@ -69,8 +69,8 @@ const BALL_RADIUS: float = 0.20
 @export var dive_high_max_y: float = 2.35
 @export var dive_high_speed: float = 7.8
 @export var dive_high_duration: float = 0.62
-@export var glove_reach_radius: float = 0.88
-@export var parry_min_speed: float = 17.5
+@export var glove_reach_radius: float = 0.78
+@export var parry_min_speed: float = 16.5
 @export var parry_stretch_z: float = 1.65
 @export var parry_high_y: float = 1.78
 @export var getup_recovery_duration: float = 0.40
@@ -920,7 +920,16 @@ func _face_direction(face_dir: Vector3, delta: float) -> void:
 
 
 func _clamp_point_to_pitch(pt: Vector3) -> Vector3:
-	return Vector3(clampf(pt.x, -19.65, 19.65), 0.0, clampf(pt.z, -12.15, 12.15))
+	var hx: float = maxf(goal_line_x - 0.5, 19.65)
+	var hz: float = 33.5 if goal_line_x > 30.0 else 12.15
+	if is_instance_valid(_match_context):
+		var px: Variant = _match_context.get("pitch_half_x")
+		var pz: Variant = _match_context.get("pitch_half_z")
+		if (px is float or px is int) and float(px) > 5.0:
+			hx = float(px) - 0.5
+		if (pz is float or pz is int) and float(pz) > 5.0:
+			hz = float(pz) - 0.5
+	return Vector3(clampf(pt.x, -hx, hx), 0.0, clampf(pt.z, -hz, hz))
 
 
 func _clamp_to_penalty_box() -> void:
@@ -950,19 +959,19 @@ func apply_difficulty(level: int) -> void:
 			dive_low_speed = 6.3
 			dive_high_speed = 6.8
 			shuffle_speed = 4.0
-			glove_reach_radius = 0.78
+			glove_reach_radius = 0.70
 		2: # WORLD_CLASS
 			gk_reaction_delay = 0.08
 			dive_low_speed = 8.0
 			dive_high_speed = 8.5
 			shuffle_speed = 5.2
-			glove_reach_radius = 0.96
+			glove_reach_radius = 0.88
 		_: # PRO (baseline)
-			gk_reaction_delay = 0.15
+			gk_reaction_delay = 0.18
 			dive_low_speed = 7.2
 			dive_high_speed = 7.8
 			shuffle_speed = 4.6
-			glove_reach_radius = 0.88
+			glove_reach_radius = 0.78
 
 
 ## Triggers a human-controlled goalkeeper dive during penalty shootouts.

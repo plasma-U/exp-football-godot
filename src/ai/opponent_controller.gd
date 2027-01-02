@@ -52,8 +52,8 @@ const SHOT_VARIANCE_PATTERN: Array[float] = [0.35, -0.55, 0.85, -0.25, -0.90, 0.
 @export var teammate_separation_dist: float = 5.5
 
 @export var stamina_enabled: bool = true
-@export var sprint_drain_rate: float = 0.08
-@export var jog_regen_rate: float = 0.07
+@export var sprint_drain_rate: float = 0.042
+@export var jog_regen_rate: float = 0.12
 @export var idle_regen_rate: float = 0.15
 @export var low_stamina_threshold: float = 0.25
 

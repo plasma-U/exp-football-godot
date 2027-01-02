@@ -16,8 +16,8 @@ const MIN_LINE_LENGTH: float = 0.01
 @export var active_reticle_scale: float = 0.65
 @export var diegetic_mode_enabled: bool = false
 @export var directional_only_mode: bool = false
-@export var mouse_aim_timeout_sec: float = 1.4
-@export var mouse_move_threshold_px: float = 20.0
+@export var mouse_aim_timeout_sec: float = 0.85
+@export var mouse_move_threshold_px: float = 48.0
 @export var diegetic_line_max_length: float = 2.4
 
 var aim_world_position: Vector3 = Vector3.ZERO
@@ -72,18 +72,29 @@ func _process(delta: float) -> void:
 		_mouse_aim_timer = mouse_aim_timeout_sec
 	else:
 		_mouse_aim_timer = maxf(0.0, _mouse_aim_timer - delta)
+	if diegetic_mode_enabled and move_input.length_squared() > 0.04:
+		_mouse_aim_timer = 0.0
 	var prefer_directional: bool = (
 		diegetic_mode_enabled
 		and is_instance_valid(player)
-		and (
-			_mouse_aim_timer <= 0.0
-			or (move_input.length_squared() > 0.04 and _mouse_aim_timer < mouse_aim_timeout_sec - 0.6)
-		)
+		and _mouse_aim_timer <= 0.0
 	)
 	if prefer_directional:
 		_update_hybrid_directional_aim()
 		return
 	update_aim(mp)
+
+func is_mouse_aim_active() -> bool:
+	if directional_only_mode:
+		return false
+	if _aim_override_active:
+		return true
+	if diegetic_mode_enabled:
+		return _mouse_aim_timer > 0.0
+	return true
+
+func get_directional_aim() -> Vector3:
+	return _hybrid_dir
 
 func _update_hybrid_directional_aim() -> void:
 	var input_vec: Vector2 = Vector2.ZERO

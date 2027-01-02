@@ -57,6 +57,7 @@ var _penalty_goal_x: float = 52.5
 
 
 func _ready() -> void:
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_fixed_basis = global_transform.basis
 	_free_roam_pos = Vector3(global_position.x, clampf(global_position.y, 5.0, 75.0), global_position.z)
 	_shake_rng.randomize()
