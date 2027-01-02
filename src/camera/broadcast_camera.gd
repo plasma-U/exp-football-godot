@@ -25,16 +25,16 @@ enum CameraMode {
 @export var zoom_start_dist: float = 6.0
 @export var zoom_max_dist: float = 20.0
 @export var max_zoom_scale: float = 1.65
-@export var zoom_smooth_speed: float = 5.0
+@export var zoom_smooth_speed: float = 3.2
 @export var free_roam_speed: float = 28.0
 @export var free_roam_zoom_speed: float = 22.0
 @export var look_ahead_enabled: bool = false
 @export var dynamic_broadcast_enabled: bool = false
 @export var base_fov: float = 38.0
 @export var box_fov: float = 33.0
-@export var velocity_lead_scale: float = 0.48
-@export var max_lead_x: float = 6.5
-@export var max_lead_z: float = 3.2
+@export var velocity_lead_scale: float = 0.26
+@export var max_lead_x: float = 4.0
+@export var max_lead_z: float = 1.8
 @export var midfield_zoom_scale: float = 1.12
 @export var box_zoom_scale: float = 0.94
 
@@ -158,12 +158,16 @@ func _process(delta: float) -> void:
 	_update_camera(real_dt)
 
 
+func _get_interp_pos(node: Node3D) -> Vector3:
+	return node.get_global_transform_interpolated().origin
+
+
 func _update_camera(delta: float) -> void:
 	var pos_weight: float = 1.0 - exp(-smooth_speed * delta)
 	var basis_weight: float = 1.0 - exp(-maxf(smooth_speed, 6.0) * delta)
 
 	if dynamic_broadcast_enabled and _celebration_active and is_instance_valid(_celebration_scorer):
-		var sc_pos: Vector3 = _celebration_scorer.global_position
+		var sc_pos: Vector3 = _get_interp_pos(_celebration_scorer)
 		var celeb_offset := Vector3(0.0, 3.6, 8.2)
 		var desired_celeb := Vector3(clampf(sc_pos.x, -46.0, 46.0), 0.0, clampf(sc_pos.z, -28.0, 28.0)) + celeb_offset
 		global_position = global_position.lerp(desired_celeb, 1.0 - exp(-4.0 * delta))
@@ -175,7 +179,7 @@ func _update_camera(delta: float) -> void:
 		return
 
 	if dynamic_broadcast_enabled and _penalty_cam_active and is_instance_valid(_penalty_taker):
-		var t_pos: Vector3 = _penalty_taker.global_position
+		var t_pos: Vector3 = _get_interp_pos(_penalty_taker)
 		var g_dir_x: float = 1.0 if _penalty_goal_x >= 0.0 else -1.0
 		var pen_cam_pos := Vector3(t_pos.x - g_dir_x * 6.5, 2.35, t_pos.z + 0.55)
 		global_position = global_position.lerp(pen_cam_pos, 1.0 - exp(-6.5 * delta))
@@ -191,15 +195,16 @@ func _update_camera(delta: float) -> void:
 			var tv_focus: Node3D = ball_target if is_instance_valid(ball_target) else target
 			if tv_focus == null or not is_instance_valid(tv_focus):
 				return
-			var cx: float = clampf(tv_focus.global_position.x, -max_focus_x, max_focus_x)
-			var cz: float = clampf(tv_focus.global_position.z, -max_focus_z, max_focus_z)
+			var tv_pos: Vector3 = _get_interp_pos(tv_focus)
+			var cx: float = clampf(tv_pos.x, -max_focus_x, max_focus_x)
+			var cz: float = clampf(tv_pos.z, -max_focus_z, max_focus_z)
 			var desired_tv := Vector3(cx, 0.0, cz) + tv_follow_offset
 			global_position = global_position.lerp(desired_tv, pos_weight)
 			if dynamic_broadcast_enabled:
-				var tv_look := Vector3(clampf(tv_focus.global_position.x, -48.0, 48.0), 0.3, clampf(tv_focus.global_position.z, -30.0, 30.0))
+				var tv_look := Vector3(clampf(tv_pos.x, -48.0, 48.0), 0.3, clampf(tv_pos.z, -30.0, 30.0))
 				var tv_basis: Basis = Transform3D(Basis.IDENTITY, global_position).looking_at(tv_look, Vector3.UP).basis
-				_blend_basis(_fixed_basis.slerp(tv_basis, 0.42).orthonormalized(), basis_weight)
-				var abs_tx: float = absf(tv_focus.global_position.x)
+				_blend_basis(_fixed_basis.slerp(tv_basis, 0.22).orthonormalized(), basis_weight)
+				var abs_tx: float = absf(tv_pos.x)
 				var target_fov_tv: float = lerpf(base_fov, box_fov, clampf((abs_tx - 30.0) / 16.0, 0.0, 1.0))
 				fov = lerpf(fov, target_fov_tv, 1.0 - exp(-3.5 * delta))
 			else:
@@ -214,8 +219,9 @@ func _update_camera(delta: float) -> void:
 			var c_focus: Node3D = _carrier_target if is_instance_valid(_carrier_target) else (ball_target if is_instance_valid(ball_target) else target)
 			if c_focus == null or not is_instance_valid(c_focus):
 				return
-			var cx: float = clampf(c_focus.global_position.x, -max_focus_x, max_focus_x)
-			var cz: float = clampf(c_focus.global_position.z, -max_focus_z, max_focus_z)
+			var c_pos: Vector3 = _get_interp_pos(c_focus)
+			var cx: float = clampf(c_pos.x, -max_focus_x, max_focus_x)
+			var cz: float = clampf(c_pos.z, -max_focus_z, max_focus_z)
 			var desired_c := Vector3(cx, 0.0, cz) + carrier_follow_offset
 			global_position = global_position.lerp(desired_c, pos_weight)
 			_blend_basis(_fixed_basis, basis_weight)
@@ -239,17 +245,20 @@ func _update_camera(delta: float) -> void:
 			# CameraMode.PLAYER_BALL (exact legacy-compatible framing).
 			if target == null or not is_instance_valid(target):
 				return
-			var focus_pos: Vector3 = target.global_position
+			var tgt_pos: Vector3 = _get_interp_pos(target)
+			var focus_pos: Vector3 = tgt_pos
 			var target_zoom: float = 1.0
 			if secondary_target != null and is_instance_valid(secondary_target):
-				focus_pos = target.global_position.lerp(secondary_target.global_position, clampf(secondary_weight, 0.0, 1.0))
+				var sec_pos: Vector3 = _get_interp_pos(secondary_target)
+				focus_pos = tgt_pos.lerp(sec_pos, clampf(secondary_weight, 0.0, 1.0))
 				if dynamic_zoom_enabled:
-					var dx: float = target.global_position.x - secondary_target.global_position.x
-					var dz: float = target.global_position.z - secondary_target.global_position.z
+					var dx: float = tgt_pos.x - sec_pos.x
+					var dz: float = tgt_pos.z - sec_pos.z
 					var d: float = sqrt(dx * dx + dz * dz)
 					var zoom_t: float = clampf((d - zoom_start_dist) / maxf(0.1, zoom_max_dist - zoom_start_dist), 0.0, 1.0)
 					target_zoom = lerpf(1.0, maxf(1.0, max_zoom_scale), zoom_t)
 
+			var b_interp_pos: Vector3 = _get_interp_pos(ball_target) if is_instance_valid(ball_target) else focus_pos
 			if _set_piece_focus_active and look_ahead_enabled:
 				focus_pos = focus_pos.lerp(_set_piece_focus_pos, 0.45)
 			elif look_ahead_enabled and is_instance_valid(ball_target):
@@ -263,7 +272,7 @@ func _update_camera(delta: float) -> void:
 				)
 				_smoothed_lead = _smoothed_lead.lerp(lead_target, 1.0 - exp(-3.5 * delta))
 				focus_pos += _smoothed_lead
-				var abs_bx: float = absf(ball_target.global_position.x)
+				var abs_bx: float = absf(b_interp_pos.x)
 				var zone_zoom: float = midfield_zoom_scale if abs_bx < 26.0 else lerpf(midfield_zoom_scale, box_zoom_scale, clampf((abs_bx - 26.0) / 14.0, 0.0, 1.0))
 				target_zoom *= zone_zoom
 
@@ -277,8 +286,8 @@ func _update_camera(delta: float) -> void:
 			if dynamic_broadcast_enabled:
 				var pan_look := Vector3(clampf(focus_pos.x, -48.0, 48.0), 0.35, clampf(focus_pos.z, -30.0, 30.0))
 				var dyn_basis: Basis = Transform3D(Basis.IDENTITY, global_position).looking_at(pan_look, Vector3.UP).basis
-				_blend_basis(_fixed_basis.slerp(dyn_basis, 0.38).orthonormalized(), basis_weight)
-				var abs_fx: float = absf(ball_target.global_position.x) if is_instance_valid(ball_target) else absf(focus_pos.x)
+				_blend_basis(_fixed_basis.slerp(dyn_basis, 0.18).orthonormalized(), basis_weight)
+				var abs_fx: float = absf(b_interp_pos.x) if is_instance_valid(ball_target) else absf(focus_pos.x)
 				var target_fov: float = lerpf(base_fov, box_fov, clampf((abs_fx - 30.0) / 16.0, 0.0, 1.0))
 				fov = lerpf(fov, target_fov, 1.0 - exp(-3.5 * delta))
 			elif allow_pause_movement:

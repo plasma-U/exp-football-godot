@@ -222,20 +222,12 @@ const IK_MODE_RECEIVE: StringName = &"receive"
 const IK_MODE_KICK: StringName = &"kick"
 
 const SM_PLAYBACK_PARAM: StringName = &"parameters/StateMachine/playback"
-const LOCO_2D_POS_PARAM: StringName = &"parameters/Locomotion2D/blend_position"
-const LOCO_2D_BLEND_PARAM: StringName = &"parameters/Locomotion2DBlend/blend_amount"
 const TIME_SCALE_PARAM: StringName = &"parameters/TimeScale/scale"
-const KICK_CHARGE_SEEK_PARAM: StringName = &"parameters/KickChargeSeek/seek_request"
-const KICK_CHARGE_HOLD_SCALE_PARAM: StringName = &"parameters/KickChargeHold/scale"
-const KICK_CHARGE_BLEND_PARAM: StringName = &"parameters/KickChargeBlend/blend_amount"
-const ACTION_TRANS_REQ_PARAM: StringName = &"parameters/ActionTransition/transition_request"
 const ACTION_SCALE_PARAM: StringName = &"parameters/ActionTimeScale/scale"
 const ACTION_ONESHOT_REQ_PARAM: StringName = &"parameters/ActionOneShot/request"
 const ACTION_ONESHOT_ACTIVE_PARAM: StringName = &"parameters/ActionOneShot/active"
-const UPPER_TRANS_REQ_PARAM: StringName = &"parameters/UpperActionTransition/transition_request"
 const UPPER_ONESHOT_REQ_PARAM: StringName = &"parameters/UpperBodyOneShot/request"
 const UPPER_ONESHOT_ACTIVE_PARAM: StringName = &"parameters/UpperBodyOneShot/active"
-const LOWER_TRANS_REQ_PARAM: StringName = &"parameters/LowerActionTransition/transition_request"
 const LOWER_SCALE_PARAM: StringName = &"parameters/LowerActionTimeScale/scale"
 const LOWER_ONESHOT_REQ_PARAM: StringName = &"parameters/LowerBodyOneShot/request"
 const LOWER_ONESHOT_ACTIVE_PARAM: StringName = &"parameters/LowerBodyOneShot/active"
@@ -252,6 +244,17 @@ var _skeleton: Skeleton3D = null
 var _anim_player: AnimationPlayer = null
 var _anim_tree: AnimationTree = null
 var _sm_playback: AnimationNodeStateMachinePlayback = null
+var _action_anim_node: AnimationNodeAnimation = null
+var _lower_anim_node: AnimationNodeAnimation = null
+var _upper_anim_node: AnimationNodeAnimation = null
+var _last_sent_time_scale: float = -999.0
+var _offscreen_anim_accum: float = 0.0
+var _parent_body: CharacterBody3D = null
+var _parent_is_human: bool = false
+var _parent_has_loco_vel: bool = false
+var _parent_has_speed_band: bool = false
+var _parent_has_facing: bool = false
+var _parent_has_charge: bool = false
 var _parts: Dictionary = {}
 var _cached: bool = false
 var _anim_initialized: bool = false
@@ -344,6 +347,7 @@ func _ready() -> void:
 	# Desynchronize idle breathing & subtle stance shifts across players.
 	_phase_seed = float(abs(get_instance_id()) % 1000) * 0.037
 	_idle_breath_time = _phase_seed
+	_offscreen_anim_accum = float(abs(get_instance_id()) % 7) * 0.0024
 	if use_custom_kit:
 		apply_kit_colors(kit_jersey_color, kit_shorts_color, kit_socks_color, kit_boots_color)
 	var body_part := get_part_mesh("Mesh_Body")
@@ -369,6 +373,12 @@ func _bind_parent_actor() -> void:
 		return
 	_disconnect_parent_actor()
 	_bound_actor = parent_node
+	_parent_body = _bound_actor as CharacterBody3D
+	_parent_is_human = (_bound_actor != null and _bound_actor.name == "Player")
+	_parent_has_loco_vel = _bound_actor != null and _bound_actor.has_method("get_locomotion_velocity")
+	_parent_has_speed_band = _bound_actor != null and _bound_actor.has_method("get_speed_band")
+	_parent_has_facing = _bound_actor != null and _bound_actor.has_method("get_facing_direction")
+	_parent_has_charge = _bound_actor != null and _bound_actor.has_method("is_charging_kick") and _bound_actor.has_method("get_kick_charge")
 	if _bound_actor == null:
 		return
 	if _bound_actor.has_signal(&"standing_tackle_started") and not _bound_actor.is_connected(&"standing_tackle_started", on_standing_tackle_started):
@@ -396,49 +406,91 @@ func _disconnect_parent_actor() -> void:
 		if _bound_actor.has_signal(&"shoulder_barge_started") and _bound_actor.is_connected(&"shoulder_barge_started", on_shoulder_barge_started):
 			_bound_actor.disconnect(&"shoulder_barge_started", on_shoulder_barge_started)
 	_bound_actor = null
+	_parent_body = null
+	_parent_is_human = false
+	_parent_has_loco_vel = false
+	_parent_has_speed_band = false
+	_parent_has_facing = false
+	_parent_has_charge = false
 
 
 func _process(delta: float) -> void:
 	if not _anim_initialized:
 		return
-	_last_frame_delta = maxf(0.0, delta)
-	if _active_action_name != &"" and not _action_fire_pending:
-		_active_action_elapsed += maxf(0.0, delta)
-	_sync_action_state()
-	_advance_ik_envelope(delta)
-	var parent_body := get_parent() as CharacterBody3D
-	if parent_body == null:
+	if get_parent() != _bound_actor:
+		_bind_parent_actor()
+	var ball_dist_sq: float = INF
+	if _bound_ball != null and is_instance_valid(_bound_ball) and _bound_ball is Node3D:
+		var bp: Vector3 = (_bound_ball as Node3D).global_position
+		var dx: float = bp.x - global_position.x
+		var dz: float = bp.z - global_position.z
+		ball_dist_sq = dx * dx + dz * dz
+	var is_tier0: bool = _parent_is_human or _ik_active or _active_action_name != &"" or _action_fire_pending or _celebrating or ball_dist_sq <= 5.5 * 5.5
+	var tier_interval: float = 0.0
+	if not is_tier0:
+		var vp := get_viewport()
+		var cam := vp.get_camera_3d() if vp != null else null
+		if cam == null or cam.is_position_in_frustum(global_position + Vector3(0.0, 0.9, 0.0)) or ball_dist_sq <= 20.0 * 20.0:
+			tier_interval = 0.0165
+		else:
+			tier_interval = 0.10
+	var step_dt: float
+	if tier_interval > 0.0:
+		_offscreen_anim_accum += delta
+		if _offscreen_anim_accum < tier_interval:
+			return
+		step_dt = _offscreen_anim_accum
+		_offscreen_anim_accum = 0.0
+	else:
+		step_dt = delta + _offscreen_anim_accum
+		_offscreen_anim_accum = 0.0
+		if _active_action_name != &"" and not _action_fire_pending:
+			_active_action_elapsed += maxf(0.0, step_dt)
+		_sync_action_state()
+		_advance_ik_envelope(step_dt)
+	_last_frame_delta = maxf(0.0, step_dt)
+	if _parent_body == null:
+		if _anim_tree != null:
+			_anim_tree.advance(step_dt)
 		return
 	var horiz_vel: Vector3
-	if parent_body.has_method("get_locomotion_velocity"):
-		var raw_vel: Variant = parent_body.call("get_locomotion_velocity")
-		horiz_vel = raw_vel as Vector3 if raw_vel is Vector3 else Vector3(parent_body.velocity.x, 0.0, parent_body.velocity.z)
+	if _parent_has_loco_vel:
+		var raw_vel: Variant = _parent_body.call("get_locomotion_velocity")
+		horiz_vel = raw_vel as Vector3 if raw_vel is Vector3 else Vector3(_parent_body.velocity.x, 0.0, _parent_body.velocity.z)
 	else:
-		horiz_vel = Vector3(parent_body.velocity.x, 0.0, parent_body.velocity.z)
+		horiz_vel = Vector3(_parent_body.velocity.x, 0.0, _parent_body.velocity.z)
 	var band: StringName = &""
-	if parent_body.has_method("get_speed_band"):
-		var raw_band: Variant = parent_body.call("get_speed_band")
+	if _parent_has_speed_band:
+		var raw_band: Variant = _parent_body.call("get_speed_band")
 		if raw_band is StringName:
 			band = raw_band as StringName
 		elif raw_band is String:
 			band = StringName(raw_band as String)
 	var facing_fwd: Vector3
-	if parent_body.has_method("get_facing_direction"):
-		var raw_fwd: Variant = parent_body.call("get_facing_direction")
-		facing_fwd = raw_fwd as Vector3 if raw_fwd is Vector3 else parent_body.global_transform.basis.x
+	if _parent_has_facing:
+		var raw_fwd: Variant = _parent_body.call("get_facing_direction")
+		facing_fwd = raw_fwd as Vector3 if raw_fwd is Vector3 else _parent_body.global_transform.basis.x
 	else:
-		facing_fwd = parent_body.global_transform.basis.x
-	update_locomotion(horiz_vel, band, facing_fwd, delta)
+		facing_fwd = _parent_body.global_transform.basis.x
+	update_locomotion(horiz_vel, band, facing_fwd, step_dt)
 
-	var is_charging: bool = false
-	var charge_val: float = 0.0
-	if parent_body.has_method("is_charging_kick"):
-		is_charging = bool(parent_body.call("is_charging_kick"))
-	if parent_body.has_method("get_kick_charge"):
-		var raw_charge: Variant = parent_body.call("get_kick_charge")
-		if raw_charge is float or raw_charge is int:
-			charge_val = float(raw_charge)
-	update_kick_charge(is_charging, charge_val, delta)
+	if is_tier0:
+		var is_charging: bool = false
+		var charge_val: float = 0.0
+		if _parent_has_charge:
+			is_charging = bool(_parent_body.call("is_charging_kick"))
+			var raw_charge: Variant = _parent_body.call("get_kick_charge")
+			if raw_charge is float or raw_charge is int:
+				charge_val = float(raw_charge)
+		update_kick_charge(is_charging, charge_val, step_dt)
+	elif tier_interval < 0.05 and _parent_has_charge:
+		var is_charging_ai: bool = bool(_parent_body.call("is_charging_kick"))
+		if is_charging_ai:
+			var raw_charge_ai: Variant = _parent_body.call("get_kick_charge")
+			var charge_ai: float = float(raw_charge_ai) if (raw_charge_ai is float or raw_charge_ai is int) else 0.0
+			update_kick_charge(true, charge_ai, step_dt)
+	if _anim_tree != null:
+		_anim_tree.advance(step_dt)
 
 
 func _disconnect_ball_signals(ball_node: Node) -> void:
@@ -604,7 +656,7 @@ func _ensure_animation_setup() -> void:
 	_anim_player.add_animation_library(ACTIONS_LIB_NAME, actions_lib)
 
 	_anim_tree.tree_root = _build_blend_tree()
-	_anim_tree.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
+	_anim_tree.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	# Force AnimationTree to re-bind after runtime AnimationLibrary registration.
 	_anim_tree.anim_player = NodePath("")
 	_anim_tree.anim_player = _anim_tree.get_path_to(_anim_player)
@@ -615,18 +667,13 @@ func _ensure_animation_setup() -> void:
 	if _sm_playback != null:
 		_sm_playback.start(STATE_IDLE)
 	_anim_tree.set(TIME_SCALE_PARAM, 1.0)
-	_anim_tree.set(KICK_CHARGE_HOLD_SCALE_PARAM, 0.0)
-	_anim_tree.set(KICK_CHARGE_BLEND_PARAM, 0.0)
-	_anim_tree.set(ACTION_TRANS_REQ_PARAM, String(ACTION_DRIBBLE_TOUCH))
 	_anim_tree.set(ACTION_SCALE_PARAM, 1.0)
-	_anim_tree.set(UPPER_TRANS_REQ_PARAM, String(ACTION_SHOULDER_BARGE))
-	_anim_tree.set(LOWER_TRANS_REQ_PARAM, String(ACTION_DRIBBLE_TOUCH))
 	_anim_tree.set(LOWER_SCALE_PARAM, 1.0)
-	_anim_tree.set(LOCO_2D_POS_PARAM, Vector2.ZERO)
-	_anim_tree.set(LOCO_2D_BLEND_PARAM, 0.0)
 	_anim_tree.advance(0.0)
 	_current_state = STATE_IDLE
 	_last_time_scale = 1.0
+	_last_sent_time_scale = 1.0
+	_offscreen_anim_accum = float(abs(get_instance_id()) % 7) * 0.0024
 	_last_dribble_touch_scale = 1.0
 	_active_action_name = &""
 	_active_action_foot = &""
@@ -694,7 +741,7 @@ func _apply_cubic_interpolation(anim: Animation) -> void:
 	for ti in anim.get_track_count():
 		var ttype: Animation.TrackType = anim.track_get_type(ti)
 		if ttype == Animation.TYPE_ROTATION_3D or ttype == Animation.TYPE_POSITION_3D:
-			anim.track_set_interpolation_type(ti, Animation.INTERPOLATION_CUBIC)
+			anim.track_set_interpolation_type(ti, Animation.INTERPOLATION_LINEAR)
 
 
 func _mirror_bone_name(bone_name: String) -> String:
@@ -923,46 +970,10 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 			trans.switch_mode = AnimationNodeStateMachineTransition.SWITCH_MODE_IMMEDIATE
 			sm.add_transition(from_state, to_state, trans)
 
-	var bs2d := AnimationNodeBlendSpace2D.new()
-	bs2d.blend_mode = AnimationNodeBlendSpace2D.BLEND_MODE_INTERPOLATED
-	bs2d.sync = true
-	bs2d.min_space = Vector2(-1.05, -1.05)
-	bs2d.max_space = Vector2(1.05, 1.05)
-	var bs_points: Array = [
-		[STATE_IDLE, Vector2(0.0, 0.0)],
-		[STATE_WALK, Vector2(0.0, 0.22)],
-		[STATE_CLOSE, Vector2(0.0, 0.44)],
-		[STATE_JOG, Vector2(0.0, 0.68)],
-		[STATE_SPRINT, Vector2(0.0, 1.00)],
-		[STATE_STRAFE_LEFT, Vector2(-0.68, 0.0)],
-		[STATE_STRAFE_RIGHT, Vector2(0.68, 0.0)],
-		[STATE_BACKPEDAL, Vector2(0.0, -0.58)],
-		[STATE_JOCKEY_STANCE, Vector2(0.0, -0.18)],
-	]
-	for pt: Variant in bs_points:
-		var arr := pt as Array
-		var a_node := AnimationNodeAnimation.new()
-		a_node.animation = StringName(String(LIB_NAME) + "/" + String(arr[0]))
-		bs2d.add_blend_point(a_node, arr[1] as Vector2, -1, StringName(arr[0]))
-
-	var loco_blend := AnimationNodeBlend2.new()
-	loco_blend.sync = true
-
 	var time_scale := AnimationNodeTimeScale.new()
 
-	var charge_anim := AnimationNodeAnimation.new()
-	charge_anim.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + String(ACTION_KICK_CHARGE))
-	var charge_seek := AnimationNodeTimeSeek.new()
-	var charge_hold := AnimationNodeTimeScale.new()
-	var charge_blend := AnimationNodeBlend2.new()
-	charge_blend.sync = false
-
-	var oneshot_inputs: Array[StringName] = _get_oneshot_input_names()
-	var action_trans := AnimationNodeTransition.new()
-	action_trans.input_count = oneshot_inputs.size()
-	action_trans.xfade_time = 0.0
-	for i in oneshot_inputs.size():
-		action_trans.set_input_name(i, String(oneshot_inputs[i]))
+	_action_anim_node = AnimationNodeAnimation.new()
+	_action_anim_node.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + String(ACTION_DRIBBLE_TOUCH))
 	var action_scale := AnimationNodeTimeScale.new()
 	var action_oneshot := AnimationNodeOneShot.new()
 	action_oneshot.fadein_time = ACTION_FADE_IN
@@ -970,15 +981,8 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 	action_oneshot.mix_mode = AnimationNodeOneShot.MIX_MODE_BLEND
 	action_oneshot.autorestart = false
 
-	var lower_inputs: Array[StringName] = [
-		ACTION_DRIBBLE_TOUCH,
-		StringName(String(ACTION_DRIBBLE_TOUCH) + "_L"),
-	]
-	var lower_trans := AnimationNodeTransition.new()
-	lower_trans.input_count = lower_inputs.size()
-	lower_trans.xfade_time = 0.0
-	for li: int in range(lower_inputs.size()):
-		lower_trans.set_input_name(li, String(lower_inputs[li]))
+	_lower_anim_node = AnimationNodeAnimation.new()
+	_lower_anim_node.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + String(ACTION_DRIBBLE_TOUCH))
 	var lower_scale := AnimationNodeTimeScale.new()
 	var lower_oneshot := AnimationNodeOneShot.new()
 	lower_oneshot.fadein_time = 0.045
@@ -993,16 +997,8 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 			if resolved_l != "":
 				lower_oneshot.set_filter_path(NodePath(skel_prefix_l + resolved_l), true)
 
-	var upper_inputs: Array[StringName] = [
-		ACTION_SHOULDER_BARGE,
-		StringName(String(ACTION_SHOULDER_BARGE) + "_L"),
-		ACTION_THROW_IN,
-	]
-	var upper_trans := AnimationNodeTransition.new()
-	upper_trans.input_count = upper_inputs.size()
-	upper_trans.xfade_time = 0.0
-	for ui: int in range(upper_inputs.size()):
-		upper_trans.set_input_name(ui, String(upper_inputs[ui]))
+	_upper_anim_node = AnimationNodeAnimation.new()
+	_upper_anim_node.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + String(ACTION_SHOULDER_BARGE))
 	var upper_oneshot := AnimationNodeOneShot.new()
 	upper_oneshot.fadein_time = 0.06
 	upper_oneshot.fadeout_time = 0.12
@@ -1017,69 +1013,26 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 				upper_oneshot.set_filter_path(NodePath(skel_prefix + resolved_u), true)
 
 	var bt := AnimationNodeBlendTree.new()
-	bt.add_node(&"StateMachine", sm, Vector2(-840, -140))
-	bt.add_node(&"Locomotion2D", bs2d, Vector2(-840, 20))
-	bt.add_node(&"Locomotion2DBlend", loco_blend, Vector2(-620, -60))
-	bt.add_node(&"TimeScale", time_scale, Vector2(-420, -60))
-	bt.add_node(&"KickChargeAnim", charge_anim, Vector2(-640, 140))
-	bt.add_node(&"KickChargeSeek", charge_seek, Vector2(-420, 140))
-	bt.add_node(&"KickChargeHold", charge_hold, Vector2(-220, 140))
-	bt.add_node(&"KickChargeBlend", charge_blend, Vector2(-20, 0))
-
-	for i in oneshot_inputs.size():
-		var action_name: StringName = oneshot_inputs[i]
-		var anim_node := AnimationNodeAnimation.new()
-		anim_node.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + String(action_name))
-		var node_name := StringName(String(action_name) + "Anim")
-		bt.add_node(node_name, anim_node, Vector2(-640, 320 + i * 90))
-
-	for li: int in range(lower_inputs.size()):
-		var l_name: StringName = lower_inputs[li]
-		var l_anim := AnimationNodeAnimation.new()
-		l_anim.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + String(l_name))
-		var l_node_name := StringName("Lower_" + String(l_name) + "Anim")
-		bt.add_node(l_node_name, l_anim, Vector2(-120, 220 + li * 80))
-
-	for ui: int in range(upper_inputs.size()):
-		var u_name: StringName = upper_inputs[ui]
-		var u_anim := AnimationNodeAnimation.new()
-		u_anim.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + String(u_name))
-		var u_node_name := StringName("Upper_" + String(u_name) + "Anim")
-		bt.add_node(u_node_name, u_anim, Vector2(180, 340 + ui * 90))
-
-	bt.add_node(&"LowerActionTransition", lower_trans, Vector2(0, 220))
-	bt.add_node(&"LowerActionTimeScale", lower_scale, Vector2(120, 220))
+	bt.add_node(&"StateMachine", sm, Vector2(-640, -60))
+	bt.add_node(&"TimeScale", time_scale, Vector2(-340, -60))
+	bt.add_node(&"LowerAnim", _lower_anim_node, Vector2(-240, 220))
+	bt.add_node(&"LowerActionTimeScale", lower_scale, Vector2(0, 220))
 	bt.add_node(&"LowerBodyOneShot", lower_oneshot, Vector2(120, 40))
-	bt.add_node(&"ActionTransition", action_trans, Vector2(-340, 440))
+	bt.add_node(&"ActionAnim", _action_anim_node, Vector2(-340, 440))
 	bt.add_node(&"ActionTimeScale", action_scale, Vector2(-120, 440))
 	bt.add_node(&"ActionOneShot", action_oneshot, Vector2(260, 120))
-	bt.add_node(&"UpperActionTransition", upper_trans, Vector2(400, 360))
+	bt.add_node(&"UpperAnim", _upper_anim_node, Vector2(240, 360))
 	bt.add_node(&"UpperBodyOneShot", upper_oneshot, Vector2(460, 120))
 
-	bt.connect_node(&"Locomotion2DBlend", 0, &"StateMachine")
-	bt.connect_node(&"Locomotion2DBlend", 1, &"Locomotion2D")
-	bt.connect_node(&"TimeScale", 0, &"Locomotion2DBlend")
-	bt.connect_node(&"KickChargeSeek", 0, &"KickChargeAnim")
-	bt.connect_node(&"KickChargeHold", 0, &"KickChargeSeek")
-	bt.connect_node(&"KickChargeBlend", 0, &"TimeScale")
-	bt.connect_node(&"KickChargeBlend", 1, &"KickChargeHold")
-	for li: int in range(lower_inputs.size()):
-		var l_node_name := StringName("Lower_" + String(lower_inputs[li]) + "Anim")
-		bt.connect_node(&"LowerActionTransition", li, l_node_name)
-	bt.connect_node(&"LowerActionTimeScale", 0, &"LowerActionTransition")
-	bt.connect_node(&"LowerBodyOneShot", 0, &"KickChargeBlend")
+	bt.connect_node(&"TimeScale", 0, &"StateMachine")
+	bt.connect_node(&"LowerActionTimeScale", 0, &"LowerAnim")
+	bt.connect_node(&"LowerBodyOneShot", 0, &"TimeScale")
 	bt.connect_node(&"LowerBodyOneShot", 1, &"LowerActionTimeScale")
-	for i in oneshot_inputs.size():
-		var node_name := StringName(String(oneshot_inputs[i]) + "Anim")
-		bt.connect_node(&"ActionTransition", i, node_name)
-	bt.connect_node(&"ActionTimeScale", 0, &"ActionTransition")
+	bt.connect_node(&"ActionTimeScale", 0, &"ActionAnim")
 	bt.connect_node(&"ActionOneShot", 0, &"LowerBodyOneShot")
 	bt.connect_node(&"ActionOneShot", 1, &"ActionTimeScale")
-	for ui: int in range(upper_inputs.size()):
-		var u_node_name := StringName("Upper_" + String(upper_inputs[ui]) + "Anim")
-		bt.connect_node(&"UpperActionTransition", ui, u_node_name)
 	bt.connect_node(&"UpperBodyOneShot", 0, &"ActionOneShot")
-	bt.connect_node(&"UpperBodyOneShot", 1, &"UpperActionTransition")
+	bt.connect_node(&"UpperBodyOneShot", 1, &"UpperAnim")
 	bt.connect_node(&"output", 0, &"UpperBodyOneShot")
 	return bt
 
@@ -1124,12 +1077,25 @@ func _band_to_state(band: StringName) -> StringName:
 
 func _on_mixer_applied() -> void:
 	var smooth_dt: float = _last_frame_delta if _last_frame_delta > 0.0 else get_process_delta_time()
+	var is_human: bool = _parent_is_human
+	var near_ball: bool = true
+	if not is_human and _bound_ball != null and is_instance_valid(_bound_ball) and _bound_ball is Node3D:
+		var b_p: Vector3 = (_bound_ball as Node3D).global_position
+		var my_p: Vector3 = global_position
+		var dx: float = b_p.x - my_p.x
+		var dz: float = b_p.z - my_p.z
+		near_ball = (dx * dx + dz * dz) <= 7.5 * 7.5
+	var full_detail: bool = is_human or near_ball or _ik_active or is_action_active() or _celebrating
+	if not full_detail:
+		_apply_procedural_lean()
+		return
 	if _skeleton != null:
 		var is_impact: bool = (_ik_active and _ik_mode == IK_MODE_KICK) or _is_impact_action(_active_action_name)
 		_pose_smoother.smooth_skeleton(_skeleton, smooth_dt, is_impact, _hips_bone_idx)
 	_apply_procedural_lean()
 	_apply_dynamic_pelvis_and_breathing(smooth_dt)
-	_apply_head_look_at_ball()
+	if is_human or near_ball:
+		_apply_head_look_at_ball()
 	if _celebrating:
 		_apply_celebration_arms()
 	var pre_ik_foot_l: Vector3 = Vector3.ZERO
@@ -1233,11 +1199,21 @@ func _advance_ik_envelope(delta: float) -> void:
 func _apply_procedural_lean() -> void:
 	if _skeleton == null:
 		return
-	if _lean_rad.length_squared() >= 1e-8:
+	var has_lean: bool = _lean_rad.length_squared() >= 1e-8
+	var has_yaw: bool = absf(_turn_lead_yaw) > 0.004
+	if has_lean:
 		_apply_additive_lean_to_bone(_spine_bone_idx, _lean_rad.x * LEAN_SPINE_SHARE, _lean_rad.y * LEAN_SPINE_SHARE)
-		_apply_additive_lean_to_bone(_chest_bone_idx, _lean_rad.x * LEAN_CHEST_SHARE, _lean_rad.y * LEAN_CHEST_SHARE)
-	if absf(_turn_lead_yaw) > 0.004:
+		if has_yaw and _chest_bone_idx >= 0:
+			var q_chest := (Quaternion(Vector3.UP, _turn_lead_yaw * 0.45) * Quaternion(Vector3.BACK, _lean_rad.y * LEAN_CHEST_SHARE) * Quaternion(Vector3.RIGHT, _lean_rad.x * LEAN_CHEST_SHARE)).normalized()
+			var p_idx: int = _skeleton.get_bone_parent(_chest_bone_idx)
+			var p_q: Quaternion = _skeleton.get_bone_global_pose(p_idx).basis.get_rotation_quaternion() if p_idx >= 0 else Quaternion.IDENTITY
+			var cur_q: Quaternion = _skeleton.get_bone_global_pose(_chest_bone_idx).basis.get_rotation_quaternion()
+			_skeleton.set_bone_pose_rotation(_chest_bone_idx, (p_q.inverse() * q_chest * cur_q).normalized())
+		else:
+			_apply_additive_lean_to_bone(_chest_bone_idx, _lean_rad.x * LEAN_CHEST_SHARE, _lean_rad.y * LEAN_CHEST_SHARE)
+	elif has_yaw:
 		_apply_additive_yaw_to_bone(_chest_bone_idx, _turn_lead_yaw * 0.45)
+	if has_yaw:
 		_apply_additive_yaw_to_bone(_head_bone_idx, _turn_lead_yaw * 0.75)
 
 
@@ -1367,7 +1343,8 @@ func on_throw_in_started() -> void:
 	_ensure_animation_setup()
 	_abort_kick_charge()
 	if _anim_initialized and _anim_tree != null:
-		_anim_tree.set(UPPER_TRANS_REQ_PARAM, String(ACTION_THROW_IN))
+		if _upper_anim_node != null:
+			_upper_anim_node.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + String(ACTION_THROW_IN))
 		_anim_tree.set(UPPER_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
 
 
@@ -1465,13 +1442,9 @@ func update_locomotion(
 		if _current_state != STATE_IDLE:
 			_current_state = STATE_IDLE
 			_sm_playback.travel(STATE_IDLE)
-		_target_blend_pos_2d = Vector2.ZERO
-		if delta > 0.0:
-			_blend_pos_2d = _blend_pos_2d.lerp(_target_blend_pos_2d, 1.0 - exp(-14.0 * delta))
-		else:
-			_blend_pos_2d = _target_blend_pos_2d
-		_anim_tree.set(LOCO_2D_POS_PARAM, _blend_pos_2d)
-		_anim_tree.set(TIME_SCALE_PARAM, _last_time_scale)
+		if absf(_last_time_scale - _last_sent_time_scale) > 0.005:
+			_anim_tree.set(TIME_SCALE_PARAM, _last_time_scale)
+			_last_sent_time_scale = _last_time_scale
 		return
 
 	var dipped_low_speed: bool = _low_speed_elapsed > 0.0
@@ -1547,14 +1520,9 @@ func update_locomotion(
 	if _current_state != target_state:
 		_current_state = target_state
 		_sm_playback.travel(target_state)
-	var norm_spd: float = clampf(speed / NOMINAL_SPEED_SPRINT, 0.0, 1.0)
-	_target_blend_pos_2d = Vector2(clampf(dot_right * norm_spd * 1.15, -1.0, 1.0), clampf(dot_fwd * norm_spd * 1.15, -1.0, 1.0))
-	if delta > 0.0:
-		_blend_pos_2d = _blend_pos_2d.lerp(_target_blend_pos_2d, 1.0 - exp(-14.0 * delta))
-	else:
-		_blend_pos_2d = _target_blend_pos_2d
-	_anim_tree.set(LOCO_2D_POS_PARAM, _blend_pos_2d)
-	_anim_tree.set(TIME_SCALE_PARAM, _last_time_scale)
+	if absf(_last_time_scale - _last_sent_time_scale) > 0.005:
+		_anim_tree.set(TIME_SCALE_PARAM, _last_time_scale)
+		_last_sent_time_scale = _last_time_scale
 
 
 func _is_impact_action(action_name: StringName) -> bool:
@@ -1589,6 +1557,8 @@ func _is_kick_action(action_name: StringName) -> bool:
 
 func _sync_action_state() -> void:
 	if not _anim_initialized or _anim_tree == null:
+		return
+	if _active_action_name == &"" and not _action_fire_pending:
 		return
 	var active_val: Variant = _anim_tree.get(ACTION_ONESHOT_ACTIVE_PARAM)
 	if bool(active_val):
@@ -1633,7 +1603,8 @@ func _fire_action(action_name: StringName, priority: int, time_scale: float = 1.
 	_active_action_elapsed = 0.0
 	_active_action_time_scale = clamped_scale
 	_action_fire_pending = true
-	_anim_tree.set(ACTION_TRANS_REQ_PARAM, clip_request)
+	if _action_anim_node != null:
+		_action_anim_node.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + clip_request)
 	_anim_tree.set(ACTION_SCALE_PARAM, clamped_scale)
 	_anim_tree.set(ACTION_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
 	return true
@@ -1643,13 +1614,11 @@ func _abort_kick_charge() -> void:
 	_kick_charge_active = false
 	_kick_charge_progress = 0.0
 	_kick_charge_blend = 0.0
-	if _anim_initialized and _anim_tree != null:
-		_anim_tree.set(KICK_CHARGE_BLEND_PARAM, 0.0)
 
 
 func update_kick_charge(is_charging: bool, charge: float, _delta: float) -> void:
 	_ensure_animation_setup()
-	if not _anim_initialized or _anim_tree == null:
+	if not _anim_initialized:
 		return
 	# Keep running/dribbling locomotion fluid while charging power; kick animation fires only on release.
 	if is_charging:
@@ -1659,7 +1628,6 @@ func update_kick_charge(is_charging: bool, charge: float, _delta: float) -> void
 		_kick_charge_active = false
 		_kick_charge_progress = 0.0
 	_kick_charge_blend = 0.0
-	_anim_tree.set(KICK_CHARGE_BLEND_PARAM, 0.0)
 
 
 func _get_player_pose_refs() -> Array:
@@ -1711,7 +1679,8 @@ func trigger_dribble_touch(touch_interval: float, foot_side: StringName = &"R") 
 	# Route DribbleTouch to lower-body masked one-shot so upper-body lean and arm swing never stutter.
 	var resolved_foot: StringName = FootIKSolver.SIDE_LEFT if foot_side == FootIKSolver.SIDE_LEFT else FootIKSolver.SIDE_RIGHT
 	var clip_request: String = String(ACTION_DRIBBLE_TOUCH) + ("_L" if resolved_foot == FootIKSolver.SIDE_LEFT else "")
-	_anim_tree.set(LOWER_TRANS_REQ_PARAM, clip_request)
+	if _lower_anim_node != null:
+		_lower_anim_node.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + clip_request)
 	_anim_tree.set(LOWER_SCALE_PARAM, clampf(scale, 0.25, 3.0))
 	_anim_tree.set(LOWER_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
 
@@ -1863,7 +1832,8 @@ func on_shoulder_barge_started(side: StringName = &"R") -> void:
 	# Also fire upper-body masked barge so running legs stay uninterrupted.
 	if _anim_initialized and _anim_tree != null:
 		var u_req: String = String(ACTION_SHOULDER_BARGE) + ("_L" if norm_side == FootIKSolver.SIDE_LEFT else "")
-		_anim_tree.set(UPPER_TRANS_REQ_PARAM, u_req)
+		if _upper_anim_node != null:
+			_upper_anim_node.animation = StringName(String(ACTIONS_LIB_NAME) + "/" + u_req)
 		_anim_tree.set(UPPER_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
 	_fire_action(ACTION_SHOULDER_BARGE, PRIORITY_RECEIVE, 1.0, norm_side)
 
@@ -2235,6 +2205,8 @@ func reset_visual() -> void:
 	_facing_travel_angle = 0.0
 	_lateral_ratio = 0.0
 	_last_time_scale = 1.0
+	_last_sent_time_scale = 1.0
+	_offscreen_anim_accum = float(abs(get_instance_id()) % 7) * 0.0024
 	_last_dribble_touch_scale = 1.0
 	_active_action_name = &""
 	_active_action_foot = &""
@@ -2280,8 +2252,6 @@ func reset_visual() -> void:
 	_pose_smoother.reset()
 	_last_frame_delta = 0.0
 	if _anim_initialized and _anim_tree != null and _sm_playback != null:
-		_anim_tree.set(KICK_CHARGE_BLEND_PARAM, 0.0)
-		_anim_tree.set(KICK_CHARGE_SEEK_PARAM, 0.0)
 		_anim_tree.set(ACTION_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_ABORT)
 		_anim_tree.set(ACTION_SCALE_PARAM, 1.0)
 		_anim_tree.set(TIME_SCALE_PARAM, 1.0)

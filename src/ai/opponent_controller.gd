@@ -131,6 +131,11 @@ var _position_brain: PositionBrain = null
 var _cached_brain_line: StringName = &""
 var _last_intent_label: StringName = &""
 var _last_offball_decision: Dictionary = {}
+var _offball_eval_timer: float = 0.0
+var _cached_offball_role: int = -1
+var _cached_offball_target: Vector3 = Vector3.ZERO
+var _cached_offball_band: StringName = &"jog"
+var _cached_offball_face: Vector3 = Vector3.ZERO
 
 var _tackle_active_timer: float = 0.0
 var _tackle_recovery_timer: float = 0.0
@@ -210,6 +215,8 @@ func _ready() -> void:
 
 	if _ball != null and _ball.has_method("register_actor"):
 		_ball.call("register_actor", self)
+	_offball_eval_timer = float(formation_slot_index % 10) * 0.010
+	_cached_offball_role = -1
 
 
 func set_player(node: CharacterBody3D) -> void:
@@ -476,6 +483,8 @@ func reset_to_start() -> void:
 	_cached_brain_line = &""
 	_last_intent_label = &""
 	_last_offball_decision = {}
+	_offball_eval_timer = float(formation_slot_index % 10) * 0.010
+	_cached_offball_role = -1
 	_cancel_shot_charge()
 	var player_visual: Node = get_node_or_null("PlayerVisual")
 	if player_visual != null and player_visual.has_method("reset_visual"):
@@ -499,6 +508,7 @@ func _physics_process(delta: float) -> void:
 	_shot_cooldown_timer = maxf(0.0, _shot_cooldown_timer - delta)
 	_pass_cooldown_timer = maxf(0.0, _pass_cooldown_timer - delta)
 	_decision_timer = maxf(0.0, _decision_timer - delta)
+	_offball_eval_timer = maxf(0.0, _offball_eval_timer - delta)
 	_evade_commit_timer = maxf(0.0, _evade_commit_timer - delta)
 	_wrap_commit_timer = maxf(0.0, _wrap_commit_timer - delta)
 	_yaw_flip_hold_timer = maxf(0.0, _yaw_flip_hold_timer - delta)
@@ -620,22 +630,15 @@ func _physics_process(delta: float) -> void:
 		_face_direction(to_ball_dir, delta)
 		return
 
-	var nearest_opp: CharacterBody3D = _get_nearest_opponent(ball_pos)
-	var player_valid: bool = is_instance_valid(nearest_opp)
-	var player_ball_dist: float = INF
-	var player_speed: float = 0.0
-	if player_valid:
-		var p_to_ball := Vector2(ball_pos.x - nearest_opp.global_position.x, ball_pos.z - nearest_opp.global_position.z)
-		player_ball_dist = p_to_ball.length()
-		player_speed = Vector2(nearest_opp.velocity.x, nearest_opp.velocity.z).length()
-
 	var poss_actor: Node3D = _ball.call("get_possession_actor") as Node3D if _ball.has_method("get_possession_actor") else null
 	var ai_locked: bool = bool(_ball.call("is_actor_touch_locked", self)) if _ball.has_method("is_actor_touch_locked") else false
 
 	if _shot_charging:
+		var charge_opp: CharacterBody3D = _get_nearest_opponent(ball_pos)
+		var charge_opp_dist: float = Vector2(ball_pos.x - charge_opp.global_position.x, ball_pos.z - charge_opp.global_position.z).length() if is_instance_valid(charge_opp) else INF
 		_ai_state = AIState.ATTACK_SHOOT
 		_current_band = &"close_control"
-		var opp_stole: bool = player_valid and poss_actor == nearest_opp and player_ball_dist < 1.15
+		var opp_stole: bool = is_instance_valid(charge_opp) and poss_actor == charge_opp and charge_opp_dist < 1.15
 		if ai_ball_dist > 1.65 or opp_stole:
 			_cancel_shot_charge()
 		else:
@@ -652,8 +655,17 @@ func _physics_process(delta: float) -> void:
 			return
 
 	if is_instance_valid(_match_context) and is_instance_valid(_team_coordinator):
-		_process_coordinated_ai(delta, ball_pos, to_ball_dir, ai_ball_dist, nearest_opp, player_ball_dist, ai_locked)
+		_process_coordinated_ai(delta, ball_pos, to_ball_dir, ai_ball_dist, null, INF, ai_locked)
 		return
+
+	var nearest_opp: CharacterBody3D = _get_nearest_opponent(ball_pos)
+	var player_valid: bool = is_instance_valid(nearest_opp)
+	var player_ball_dist: float = INF
+	var player_speed: float = 0.0
+	if player_valid:
+		var p_to_ball := Vector2(ball_pos.x - nearest_opp.global_position.x, ball_pos.z - nearest_opp.global_position.z)
+		player_ball_dist = p_to_ball.length()
+		player_speed = Vector2(nearest_opp.velocity.x, nearest_opp.velocity.z).length()
 
 	var ai_has_ball: bool = not ai_locked and (
 		(poss_actor == self and ai_ball_dist <= 2.35)
@@ -834,6 +846,8 @@ func _process_coordinated_ai(
 					_last_brain_action = &"DRIBBLE"
 					var d_dir: Vector3 = _cached_decision.get("dribble_dir", Vector3(-float(team_side), 0.0, 0.0)) as Vector3
 					desired_dir = _compute_ball_carry_dir(ball_pos, to_ball_dir, ai_ball_dist, d_dir)
+					if not is_instance_valid(nearest_opp):
+						nearest_opp = _get_nearest_opponent(ball_pos)
 					var nearest_opp_dist: float = INF
 					if is_instance_valid(nearest_opp):
 						nearest_opp_dist = Vector2(nearest_opp.global_position.x - global_position.x, nearest_opp.global_position.z - global_position.z).length()
@@ -852,6 +866,8 @@ func _process_coordinated_ai(
 			var press_offball: Dictionary = brain.evaluate_off_ball(self, _match_context, _team_coordinator, slot_info)
 			var press_aggression: float = float(press_offball.get("press_aggression", 1.0))
 			_last_intent_label = press_offball.get("intent_label", &"") as StringName
+			if not is_instance_valid(nearest_opp):
+				nearest_opp = _get_nearest_opponent(ball_pos)
 			var opp_speed: float = Vector2(nearest_opp.velocity.x, nearest_opp.velocity.z).length() if is_instance_valid(nearest_opp) else 0.0
 			var force_high_press: bool = press_aggression >= 1.2 and ai_ball_dist <= 9.0
 			var press_res: Dictionary = _compute_press_or_jockey(ball_pos, to_ball_dir, ai_ball_dist, opp_speed, delta, force_high_press)
@@ -878,20 +894,22 @@ func _process_coordinated_ai(
 			# SUPPORT_SHORT, RUN_IN_BEHIND, WIDTH_HOLD, REST_DEFENSE, COVER, ZONE_MARK
 			_ai_state = AIState.OFFBALL_POSITION
 			_tackle_reaction_timer = 0.0
-			var offball: Dictionary = brain.evaluate_off_ball(self, _match_context, _team_coordinator, slot_info)
-			_last_offball_decision = offball
-			_last_intent_label = offball.get("intent_label", &"") as StringName
-			var target_pos: Vector3 = offball.get("target_pos", _team_coordinator.get_anchor(self)) as Vector3
-			target_pos = _apply_anti_clump_target(target_pos, role, ball_pos)
-			var to_anchor := Vector3(target_pos.x - global_position.x, 0.0, target_pos.z - global_position.z)
+			if _offball_eval_timer <= 0.0 or _cached_offball_role != int(role) or _last_offball_decision.is_empty():
+				_offball_eval_timer = 0.10
+				_cached_offball_role = int(role)
+				var offball: Dictionary = brain.evaluate_off_ball(self, _match_context, _team_coordinator, slot_info)
+				_last_offball_decision = offball
+				_last_intent_label = offball.get("intent_label", &"") as StringName
+				var raw_target: Vector3 = offball.get("target_pos", _team_coordinator.get_anchor(self)) as Vector3
+				_cached_offball_target = _apply_anti_clump_target(raw_target, role, ball_pos)
+				_cached_offball_band = offball.get("desired_band", &"jog") as StringName
+				_cached_offball_face = offball.get("face_target", ball_pos) as Vector3
+			var to_anchor := Vector3(_cached_offball_target.x - global_position.x, 0.0, _cached_offball_target.z - global_position.z)
 			var a_dist: float = to_anchor.length()
 			var raw_dir: Vector3 = to_anchor / a_dist if a_dist > 0.45 else Vector3.ZERO
 			desired_dir = _blend_with_separation(raw_dir)
-			desired_band = offball.get("desired_band", &"jog") as StringName
-			if a_dist <= 0.45:
-				desired_band = &"close_control"
-			var face_pt: Vector3 = offball.get("face_target", ball_pos) as Vector3
-			var to_face := Vector3(face_pt.x - global_position.x, 0.0, face_pt.z - global_position.z)
+			desired_band = &"close_control" if a_dist <= 0.45 else _cached_offball_band
+			var to_face := Vector3(_cached_offball_face.x - global_position.x, 0.0, _cached_offball_face.z - global_position.z)
 			face_dir = to_face.normalized() if to_face.length_squared() > 0.01 else to_ball_dir
 
 	_apply_locomotion(desired_dir, desired_band, 1.0, delta)

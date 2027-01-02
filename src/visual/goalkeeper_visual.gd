@@ -121,7 +121,6 @@ const SOLE_GUARD_MAX_LIFT: float = 0.500
 
 const SM_PLAYBACK_PARAM: StringName = &"parameters/StateMachine/playback"
 const TIME_SCALE_PARAM: StringName = &"parameters/TimeScale/scale"
-const ACTION_TRANS_REQ_PARAM: StringName = &"parameters/ActionTransition/transition_request"
 const ACTION_SCALE_PARAM: StringName = &"parameters/ActionTimeScale/scale"
 const ACTION_ONESHOT_REQ_PARAM: StringName = &"parameters/ActionOneShot/request"
 const ACTION_ONESHOT_ACTIVE_PARAM: StringName = &"parameters/ActionOneShot/active"
@@ -139,6 +138,9 @@ var _skeleton: Skeleton3D = null
 var _anim_player: AnimationPlayer = null
 var _anim_tree: AnimationTree = null
 var _sm_playback: AnimationNodeStateMachinePlayback = null
+var _action_anim_node: AnimationNodeAnimation = null
+var _last_sent_time_scale: float = -999.0
+var _offscreen_anim_accum: float = 0.0
 var _parts: Dictionary = {}
 var _cached: bool = false
 var _anim_initialized: bool = false
@@ -183,6 +185,7 @@ var _last_frame_delta: float = 0.0
 
 func _ready() -> void:
 	_ensure_cached()
+	_offscreen_anim_accum = float(abs(get_instance_id()) % 5) * 0.003
 	if use_custom_kit:
 		apply_gk_kit_colors(
 			kit_jersey_color,
@@ -214,11 +217,40 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	if not _anim_initialized:
 		return
-	_last_frame_delta = maxf(0.0, delta)
-	_sync_action_state()
-	_advance_hand_reach(delta)
+	var ball_dist_sq: float = INF
+	if _bound_ball != null and is_instance_valid(_bound_ball) and _bound_ball is Node3D:
+		var bp: Vector3 = (_bound_ball as Node3D).global_position
+		var dx: float = bp.x - global_position.x
+		var dz: float = bp.z - global_position.z
+		ball_dist_sq = dx * dx + dz * dz
+	var is_tier0: bool = _hand_reach_active or _active_action_name != &"" or _action_fire_pending or ball_dist_sq <= 18.0 * 18.0
+	var tier_interval: float = 0.0
+	if not is_tier0:
+		var vp := get_viewport()
+		var cam := vp.get_camera_3d() if vp != null else null
+		if cam == null or cam.is_position_in_frustum(global_position + Vector3(0.0, 0.9, 0.0)):
+			tier_interval = 0.0165
+		elif ball_dist_sq <= 22.0 * 22.0:
+			tier_interval = 0.0165
+		else:
+			tier_interval = 0.10
+	var step_dt: float
+	if tier_interval > 0.0:
+		_offscreen_anim_accum += delta
+		if _offscreen_anim_accum < tier_interval:
+			return
+		step_dt = _offscreen_anim_accum
+		_offscreen_anim_accum = 0.0
+	else:
+		step_dt = delta + _offscreen_anim_accum
+		_offscreen_anim_accum = 0.0
+		_sync_action_state()
+		_advance_hand_reach(step_dt)
+	_last_frame_delta = maxf(0.0, step_dt)
 	var parent_node := get_parent() as Node3D
 	if parent_node == null:
+		if _anim_tree != null:
+			_anim_tree.advance(step_dt)
 		return
 	var horiz_vel := Vector3.ZERO
 	if parent_node.has_method("get_locomotion_velocity"):
@@ -238,7 +270,9 @@ func _process(delta: float) -> void:
 			state_name = StringName(raw_state as String)
 
 	var facing_fwd: Vector3 = _get_facing_direction()
-	update_locomotion(horiz_vel, state_name, facing_fwd, delta)
+	update_locomotion(horiz_vel, state_name, facing_fwd, step_dt)
+	if _anim_tree != null:
+		_anim_tree.advance(step_dt)
 
 
 func _ensure_cached() -> void:
@@ -326,7 +360,7 @@ func _ensure_animation_setup() -> void:
 	_anim_player.add_animation_library(GK_ACTIONS_LIB, actions_lib)
 
 	_anim_tree.tree_root = _build_blend_tree()
-	_anim_tree.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
+	_anim_tree.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	_anim_tree.anim_player = NodePath("")
 	_anim_tree.anim_player = _anim_tree.get_path_to(_anim_player)
 	_anim_tree.active = true
@@ -337,12 +371,13 @@ func _ensure_animation_setup() -> void:
 	if _sm_playback != null:
 		_sm_playback.start(STATE_READY_IDLE)
 	_anim_tree.set(TIME_SCALE_PARAM, 1.0)
-	_anim_tree.set(ACTION_TRANS_REQ_PARAM, String(ACTION_DIVE_LOW))
 	_anim_tree.set(ACTION_SCALE_PARAM, 1.0)
 	_anim_tree.advance(0.0)
 
 	_current_state = STATE_READY_IDLE
 	_last_time_scale = 1.0
+	_last_sent_time_scale = 1.0
+	_offscreen_anim_accum = 0.0
 	_active_action_name = &""
 	_active_action_foot = &""
 	_action_fire_pending = false
@@ -373,11 +408,8 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 
 	var time_scale := AnimationNodeTimeScale.new()
 
-	var action_trans := AnimationNodeTransition.new()
-	action_trans.input_count = ONESHOT_INPUT_ORDER.size()
-	action_trans.xfade_time = 0.0
-	for i in ONESHOT_INPUT_ORDER.size():
-		action_trans.set_input_name(i, String(ONESHOT_INPUT_ORDER[i]))
+	_action_anim_node = AnimationNodeAnimation.new()
+	_action_anim_node.animation = StringName(String(GK_ACTIONS_LIB) + "/" + String(ACTION_DIVE_LOW))
 	var action_scale := AnimationNodeTimeScale.new()
 	var action_oneshot := AnimationNodeOneShot.new()
 	action_oneshot.fadein_time = ACTION_FADE_IN
@@ -388,19 +420,12 @@ func _build_blend_tree() -> AnimationNodeBlendTree:
 	var bt := AnimationNodeBlendTree.new()
 	bt.add_node(&"StateMachine", sm, Vector2(-560, -60))
 	bt.add_node(&"TimeScale", time_scale, Vector2(-340, -60))
-	for i in ONESHOT_INPUT_ORDER.size():
-		var action_name: StringName = ONESHOT_INPUT_ORDER[i]
-		var anim_node := AnimationNodeAnimation.new()
-		anim_node.animation = StringName(String(GK_ACTIONS_LIB) + "/" + String(action_name))
-		bt.add_node(StringName(String(action_name) + "Anim"), anim_node, Vector2(-560, 180 + i * 85))
-	bt.add_node(&"ActionTransition", action_trans, Vector2(-280, 320))
+	bt.add_node(&"ActionAnim", _action_anim_node, Vector2(-280, 320))
 	bt.add_node(&"ActionTimeScale", action_scale, Vector2(-60, 320))
 	bt.add_node(&"ActionOneShot", action_oneshot, Vector2(180, 80))
 
 	bt.connect_node(&"TimeScale", 0, &"StateMachine")
-	for i in ONESHOT_INPUT_ORDER.size():
-		bt.connect_node(&"ActionTransition", i, StringName(String(ONESHOT_INPUT_ORDER[i]) + "Anim"))
-	bt.connect_node(&"ActionTimeScale", 0, &"ActionTransition")
+	bt.connect_node(&"ActionTimeScale", 0, &"ActionAnim")
 	bt.connect_node(&"ActionOneShot", 0, &"TimeScale")
 	bt.connect_node(&"ActionOneShot", 1, &"ActionTimeScale")
 	bt.connect_node(&"output", 0, &"ActionOneShot")
@@ -463,7 +488,7 @@ func _apply_cubic_interpolation(anim: Animation) -> void:
 	for ti in anim.get_track_count():
 		var ttype: Animation.TrackType = anim.track_get_type(ti)
 		if ttype == Animation.TYPE_ROTATION_3D or ttype == Animation.TYPE_POSITION_3D:
-			anim.track_set_interpolation_type(ti, Animation.INTERPOLATION_CUBIC)
+			anim.track_set_interpolation_type(ti, Animation.INTERPOLATION_LINEAR)
 
 
 func _mirror_bone_name(bone_name: String) -> String:
@@ -940,7 +965,8 @@ func _fire_gk_action(base_action: StringName, side: StringName = SIDE_RIGHT, tim
 		_suppress_recover = false
 	elif base_action == ACTION_SMOTHER_LOW:
 		_suppress_recover = false
-	_anim_tree.set(ACTION_TRANS_REQ_PARAM, clip_req)
+	if _action_anim_node != null:
+		_action_anim_node.animation = StringName(String(GK_ACTIONS_LIB) + "/" + clip_req)
 	_anim_tree.set(ACTION_SCALE_PARAM, clampf(time_scale, 0.25, 3.0))
 	_anim_tree.set(ACTION_ONESHOT_REQ_PARAM, AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE)
 	return true
@@ -982,6 +1008,8 @@ func trigger_smother() -> void:
 
 func _sync_action_state() -> void:
 	if not _anim_initialized or _anim_tree == null:
+		return
+	if _active_action_name == &"" and not _action_fire_pending:
 		return
 	var active_val: Variant = _anim_tree.get(ACTION_ONESHOT_ACTIVE_PARAM)
 	if bool(active_val):
@@ -1045,7 +1073,9 @@ func update_locomotion(
 	if _current_state != target_state:
 		_current_state = target_state
 		_sm_playback.travel(target_state)
-	_anim_tree.set(TIME_SCALE_PARAM, _last_time_scale)
+	if absf(_last_time_scale - _last_sent_time_scale) > 0.005:
+		_anim_tree.set(TIME_SCALE_PARAM, _last_time_scale)
+		_last_sent_time_scale = _last_time_scale
 
 
 func _get_facing_direction() -> Vector3:
@@ -1178,6 +1208,8 @@ func reset_visual() -> void:
 	_ensure_cached()
 	_current_state = STATE_READY_IDLE
 	_last_time_scale = 1.0
+	_last_sent_time_scale = 1.0
+	_offscreen_anim_accum = float(abs(get_instance_id()) % 5) * 0.003
 	_active_action_name = &""
 	_active_action_foot = &""
 	_action_fire_pending = false

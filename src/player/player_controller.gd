@@ -9,25 +9,25 @@ signal foul_committed(offender: Node3D, victim: Node3D, foul_pos: Vector3, is_sl
 signal pass_targeted(passer: Node3D, receiver: Node3D, kick_type: StringName)
 signal give_and_go_requested(passer: Node3D, receiver: Node3D)
 
-@export var jog_speed: float = 5.2
-@export var jog_accel: float = 28.0
-@export var jog_decel: float = 24.0
-@export var jog_turn_rate_high: float = 12.2
+@export var jog_speed: float = 5.8
+@export var jog_accel: float = 36.0
+@export var jog_decel: float = 30.0
+@export var jog_turn_rate_high: float = 15.5
 
-@export var sprint_speed: float = 8.0
-@export var sprint_accel: float = 23.0
-@export var sprint_decel: float = 18.0
-@export var sprint_turn_rate_high: float = 9.4
+@export var sprint_speed: float = 8.6
+@export var sprint_accel: float = 30.0
+@export var sprint_decel: float = 24.0
+@export var sprint_turn_rate_high: float = 12.8
 
-@export var close_control_speed: float = 3.3
-@export var close_control_accel: float = 30.0
+@export var close_control_speed: float = 4.0
+@export var close_control_accel: float = 38.0
 @export var close_control_decel: float = 32.0
-@export var close_control_turn_rate_high: float = 16.5
+@export var close_control_turn_rate_high: float = 20.0
 
-@export var turn_brake_factor: float = 0.78
+@export var turn_brake_factor: float = 0.48
 @export var turn_rate_low_speed: float = 20.0
-@export var facing_turn_speed: float = 18.0
-@export var max_facing_turn_rate_rad: float = 14.0
+@export var facing_turn_speed: float = 24.0
+@export var max_facing_turn_rate_rad: float = 18.0
 @export var close_control_facing_min_dist: float = 0.05
 @export var aim_reticle_path: NodePath
 @export var ball_path: NodePath
@@ -390,7 +390,7 @@ func _physics_process(delta: float) -> void:
 		var mb_dist: float = to_mb.length()
 		if mb_dist > 1.05 and mb_dist <= 2.65 and mb_pos.y <= 1.25:
 			var mb_dir: Vector3 = to_mb / mb_dist
-			if desired_dir.length_squared() < 0.01 or desired_dir.dot(mb_dir) > -0.25:
+			if desired_dir.length_squared() < 0.01 or desired_dir.dot(mb_dir) > 0.35:
 				desired_dir = mb_dir
 				if _buffered_kick_type != &"":
 					active_speed = maxf(active_speed, jog_speed + 0.6)

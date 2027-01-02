@@ -160,6 +160,7 @@ var _pending_give_and_go_slot: int = -1
 var _right_stick_switch_cd: float = 0.0
 var _auto_defend_switch_cd: float = 0.0
 var _carrier_switch_cooldown: float = 0.0
+var _ui_throttle_accum: float = 0.0
 var _last_switched_from_slot: int = -1
 var _overhead_cursor: MeshInstance3D = null
 var _pass_target_ring: MeshInstance3D = null
@@ -434,10 +435,13 @@ func _physics_process(delta: float) -> void:
 
 	if _camera != null and _match_context != null and _camera.has_method("set_carrier_target"):
 		_camera.call("set_carrier_target", _match_context.carrier)
-	_update_status_label()
-	_update_clock_label()
-	_update_stamina_hud()
-	_update_telemetry_panel()
+	_ui_throttle_accum += delta
+	if _ui_throttle_accum >= 0.10:
+		_ui_throttle_accum = 0.0
+		_update_status_label()
+		_update_clock_label()
+		_update_stamina_hud()
+		_update_telemetry_panel()
 
 	if is_match_paused():
 		return
@@ -538,15 +542,14 @@ func _physics_process(delta: float) -> void:
 				best_def_goal_side = absf(bd_pos.x - def_gx_s) <= absf(_ball.global_position.x - def_gx_s) + 1.2
 			var should_auto_sw: bool = false
 			if poss_now == MatchContext.TeamPossession.AWAY:
-				var is_aerial_far: bool = _ball.global_position.y > 2.2 and best_def_dist + 2.5 < hp_dist
-				var is_opp_passed_away: bool = hp_dist > 9.5 and best_def_dist + 3.0 < hp_dist
-				var is_beaten_past: bool = (absf(_player.global_position.x - def_gx_s) > absf(_ball.global_position.x - def_gx_s) + 3.5) and hp_dist > 5.0 and best_def_dist < 8.0 and best_def_goal_side
-				should_auto_sw = is_aerial_far or is_opp_passed_away or is_beaten_past
+				var is_aerial_far: bool = _ball.global_position.y > 2.6 and hp_dist > 12.0 and best_def_dist + 4.0 < hp_dist
+				var is_opp_passed_away: bool = hp_dist > 15.0 and best_def_dist + 5.0 < hp_dist
+				should_auto_sw = is_aerial_far or is_opp_passed_away
 			elif not _match_context.is_pass_in_flight():
-				var loose_far: bool = (_ball.linear_velocity.length() > 3.0 or hp_dist > 11.0) and best_def_dist + 4.0 < hp_dist and best_def_dist < 7.0
+				var loose_far: bool = hp_dist > 14.0 and best_def_dist < 5.5
 				should_auto_sw = loose_far
 			if should_auto_sw and best_def_slot >= 0:
-				_auto_defend_switch_cd = 0.75
+				_auto_defend_switch_cd = 1.8
 				_activate_human_on_slot(best_def_slot)
 
 	# Auto-schedule receiver switch when HomeGK distributes a pass to a HOME teammate.
@@ -623,15 +626,10 @@ func _physics_process(delta: float) -> void:
 		var poss_actor_cand: Node3D = null
 		if _match_context.possession == MatchContext.TeamPossession.HOME and is_instance_valid(_match_context.carrier):
 			poss_actor_cand = _match_context.carrier
-		elif _ball.has_method("get_last_touch_actor") and _ball.has_method("get_last_touch_age"):
-			var lt_actor: Node3D = _ball.call("get_last_touch_actor") as Node3D
-			var lt_age: float = float(_ball.call("get_last_touch_age"))
-			if is_instance_valid(lt_actor) and lt_age <= 0.35 and _match_context.get_team_side(lt_actor) == MatchContext.TeamSide.HOME:
-				poss_actor_cand = lt_actor
 		if is_instance_valid(poss_actor_cand) and poss_actor_cand != _player and poss_actor_cand is OpponentController:
 			var c_pos: Vector3 = poss_actor_cand.global_position
 			var c_ball_dist: float = Vector2(c_pos.x - _ball.global_position.x, c_pos.z - _ball.global_position.z).length()
-			if c_ball_dist <= 1.6:
+			if c_ball_dist <= 1.35:
 				var c_slot: int = _home_ai_pool.find(poss_actor_cand as OpponentController)
 				var blocked_bounce_back: bool = (c_slot == _last_switched_from_slot and _carrier_switch_cooldown > 0.0)
 				if c_slot >= 0 and c_slot != _human_slot_index and not blocked_bounce_back:
@@ -2592,14 +2590,14 @@ func _activate_human_on_slot(slot_idx: int) -> bool:
 	_park_actor(target_ai)
 	_unpark_actor(_player, target_pos, target_vel, target_yaw)
 	if _player.has_method("apply_handoff_state"):
-		_player.call("apply_handoff_state", {"stamina": target_stamina, "velocity": target_vel, "yaw": target_yaw}, 0.24)
+		_player.call("apply_handoff_state", {"stamina": target_stamina, "velocity": target_vel, "yaw": target_yaw}, 0.08)
 	_last_switched_from_slot = old_slot
 	_human_slot_index = slot_idx
 	if _match_context == null or not _match_context.is_pass_in_flight():
 		_pending_receiver_switch_slot = -1
 		_pending_receiver_switch_elapsed = 0.0
-	_auto_defend_switch_cd = maxf(_auto_defend_switch_cd, 0.75)
-	_carrier_switch_cooldown = maxf(_carrier_switch_cooldown, 0.35)
+	_auto_defend_switch_cd = maxf(_auto_defend_switch_cd, 1.8)
+	_carrier_switch_cooldown = maxf(_carrier_switch_cooldown, 0.80)
 	if restored_for_give_and_go != null and _home_coordinator != null:
 		_home_coordinator.trigger_run(restored_for_give_and_go, 2.8)
 		_pending_give_and_go_slot = -1

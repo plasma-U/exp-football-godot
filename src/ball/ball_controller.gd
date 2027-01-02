@@ -46,8 +46,8 @@ signal ball_post_hit(impact_speed: float)
 @export var pocket_guide_strength: float = 0.62
 @export var foot_pocket_dribble_enabled: bool = true
 @export var foot_pocket_spring_close: float = 16.0
-@export var foot_pocket_spring_jog: float = 10.5
-@export var foot_pocket_spring_sprint: float = 9.0
+@export var foot_pocket_spring_jog: float = 13.5
+@export var foot_pocket_spring_sprint: float = 12.0
 @export var stop_trap_reach: float = 0.95
 @export var stop_trap_max_ball_speed: float = 5.8
 @export var stop_trap_min_ball_speed: float = 0.35
@@ -65,8 +65,8 @@ signal ball_post_hit(impact_speed: float)
 @export var jog_touch_interval: float = 0.27
 @export var sprint_touch_interval: float = 0.30
 @export var close_touch_push_bonus: float = 0.75
-@export var jog_touch_push_bonus: float = 1.55
-@export var sprint_touch_push_bonus: float = 1.85
+@export var jog_touch_push_bonus: float = 1.15
+@export var sprint_touch_push_bonus: float = 1.35
 @export var cut_redirect_min: float = 0.35
 @export var cut_align_threshold: float = 0.707
 
@@ -87,7 +87,7 @@ signal ball_post_hit(impact_speed: float)
 
 @export var player_capsule_radius: float = 0.35
 @export var player_capsule_height: float = 1.8
-@export var body_bounce: float = 0.20
+@export var body_bounce: float = 0.08
 @export var lob_landing_bounce_scale: float = 0.45
 @export var lob_backspin_horiz_check: float = 0.60
 @export var air_drag_coeff: float = 0.016

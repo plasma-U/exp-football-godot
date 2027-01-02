@@ -7,6 +7,16 @@ var _ctx: MatchContext = null
 var _human_player: Node3D = null
 var _ball: Node3D = null
 var _pitch_half := Vector2(52.5, 34.0)
+var _bg_style: StyleBoxFlat = null
+var _redraw_accum: float = 0.0
+
+
+func _ready() -> void:
+	_bg_style = StyleBoxFlat.new()
+	_bg_style.bg_color = Color(0.05, 0.09, 0.14, 0.72)
+	_bg_style.border_color = Color(0.85, 0.92, 0.98, 0.30)
+	_bg_style.set_border_width_all(1)
+	_bg_style.set_corner_radius_all(6)
 
 
 func bind(match_ctx: MatchContext, human_player: Node3D, ball: Node3D, pitch_half_extents: Vector2 = Vector2(52.5, 34.0)) -> void:
@@ -17,8 +27,12 @@ func bind(match_ctx: MatchContext, human_player: Node3D, ball: Node3D, pitch_hal
 	queue_redraw()
 
 
-func _process(_delta: float) -> void:
-	if visible:
+func _process(delta: float) -> void:
+	if not visible:
+		return
+	_redraw_accum += delta
+	if _redraw_accum >= 0.05:
+		_redraw_accum = 0.0
 		queue_redraw()
 
 
@@ -30,12 +44,8 @@ func _world_to_radar(world_pos: Vector3, rect: Rect2) -> Vector2:
 
 func _draw() -> void:
 	var outer := Rect2(Vector2.ZERO, size)
-	var bg_style := StyleBoxFlat.new()
-	bg_style.bg_color = Color(0.05, 0.09, 0.14, 0.72)
-	bg_style.border_color = Color(0.85, 0.92, 0.98, 0.30)
-	bg_style.set_border_width_all(1)
-	bg_style.set_corner_radius_all(6)
-	draw_style_box(bg_style, outer)
+	if _bg_style != null:
+		draw_style_box(_bg_style, outer)
 
 	var pad: float = 8.0
 	var field := Rect2(pad, pad, maxf(10.0, size.x - pad * 2.0), maxf(10.0, size.y - pad * 2.0))
