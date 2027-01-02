@@ -66,8 +66,8 @@ const BACKHEEL_MIN_ANGLE_RAD: float = 2.2689280  # 130 deg
 const PIVOT_TURN_MIN_SPEED: float = 0.8
 const PIVOT_TURN_MAX_DOT: float = -0.25
 const PIVOT_TURN_COOLDOWN: float = 0.45
-const HARD_STOP_PREV_MIN_SPEED: float = 5.5
-const HARD_STOP_MAX_SPEED: float = 2.2
+const HARD_STOP_PREV_MIN_SPEED: float = 6.0
+const HARD_STOP_MAX_SPEED: float = 1.1
 const HARD_STOP_COOLDOWN: float = 0.65
 const ZERO_CROSS_IDLE_GRACE: float = 0.30
 

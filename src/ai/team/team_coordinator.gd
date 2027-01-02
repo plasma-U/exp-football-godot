@@ -765,25 +765,39 @@ func _assign_defending(roster: Array[CharacterBody3D]) -> void:
 			_anchors[int_id] = _ctx.get_intercept_point(interceptor)
 			assigned[int_id] = true
 
-	# Exactly 1 PRESSER (goal-side weighted ETA to ball).
-	var presser: CharacterBody3D = null
-	var best_press_score: float = INF
-	for p: CharacterBody3D in roster:
-		if assigned.has(p.get_instance_id()):
-			continue
-		var eta: float = _ctx.get_intercept_eta(p)
-		var is_goal_side: bool = (p.global_position.x - ball_pos.x) * def_dir_x >= -0.5
-		var side_penalty: float = 0.0 if is_goal_side else 0.45
-		var score: float = eta + side_penalty
-		if score < best_press_score:
-			best_press_score = score
-			presser = p
+	# Exactly 1 PRESSER (if human is actively defending close to the ball, human IS the presser!).
+	var human_presser: CharacterBody3D = null
+	if team_side == MatchContext.TeamSide.HOME:
+		for p: CharacterBody3D in roster:
+			if p.name == "Player" and not assigned.has(p.get_instance_id()) and _flat_dist(p.global_position, ball_pos) <= 8.5:
+				human_presser = p
+				break
 
-	if presser != null:
-		var pid: int = presser.get_instance_id()
-		_roles[pid] = TacticalRole.PRESSER
-		_anchors[pid] = Vector3(ball_pos.x, 0.0, ball_pos.z)
-		assigned[pid] = true
+	var presser: CharacterBody3D = null
+	if human_presser != null:
+		presser = human_presser
+		var hpid: int = human_presser.get_instance_id()
+		_roles[hpid] = TacticalRole.PRESSER
+		_anchors[hpid] = Vector3(ball_pos.x, 0.0, ball_pos.z)
+		assigned[hpid] = true
+	else:
+		var best_press_score: float = INF
+		for p: CharacterBody3D in roster:
+			if assigned.has(p.get_instance_id()):
+				continue
+			var eta: float = _ctx.get_intercept_eta(p)
+			var is_goal_side: bool = (p.global_position.x - ball_pos.x) * def_dir_x >= -0.5
+			var side_penalty: float = 0.0 if is_goal_side else 0.45
+			var score: float = eta + side_penalty
+			if score < best_press_score:
+				best_press_score = score
+				presser = p
+
+		if presser != null:
+			var pid: int = presser.get_instance_id()
+			_roles[pid] = TacticalRole.PRESSER
+			_anchors[pid] = Vector3(ball_pos.x, 0.0, ball_pos.z)
+			assigned[pid] = true
 
 	# Optional Second-Man Press (Q key while defending off-ball).
 	if is_instance_valid(forced_presser) and roster.has(forced_presser) and not assigned.has(forced_presser.get_instance_id()):

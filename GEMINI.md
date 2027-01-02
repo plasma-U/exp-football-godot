@@ -29,7 +29,7 @@ These rules apply at all times to this Godot 4.x + GDScript project.
 - Any audio included in the repository must be 100% original/procedural or explicitly license-clean.
 
 ## 6. Verified Progression
-- Every batch of changes MUST be verified with automated headless Godot checks (plus live visual/playtest verification via the Inspection API when gameplay, camera, AI, or visual changes are made) before committing.
+- Every batch of changes MUST be verified via real GPU-rendered live gameplay execution with zero Godot script/runtime errors (and clean inspection of live visual framing and playability before committing). Do not rely on misleading headless validation suites alone.
 
 ## 7. Git Workflow
 - Whenever committing changes, always push directly to `origin main` right after committing (`git push origin main`). Do not leave commits sitting only in the local repository.

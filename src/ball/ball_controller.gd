@@ -246,6 +246,20 @@ func get_last_touch_actor() -> Node3D:
 func get_last_touch_age() -> float:
 	return _last_touch_age
 
+func transfer_actor_state(from_actor: Node3D, to_actor: Node3D) -> void:
+	if not is_instance_valid(from_actor) or not is_instance_valid(to_actor):
+		return
+	if _last_touch_actor == from_actor:
+		_last_touch_actor = to_actor
+	var from_id: int = from_actor.get_instance_id()
+	var to_id: int = to_actor.get_instance_id()
+	if _actor_lockout_timers.has(from_id):
+		_actor_lockout_timers[to_id] = _actor_lockout_timers[from_id]
+		_actor_lockout_timers.erase(from_id)
+	if _actor_touch_cooldowns.has(from_id):
+		_actor_touch_cooldowns[to_id] = _actor_touch_cooldowns[from_id]
+		_actor_touch_cooldowns.erase(from_id)
+
 func get_possession_actor(max_dist: float = 1.6) -> Node3D:
 	if is_held_by_gk():
 		return _gk_holder
@@ -920,6 +934,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		_pending_kick_actor = null
 		_last_touch_actor = effective_kicker
 		_last_touch_age = 0.0
+		if is_instance_valid(effective_kicker):
+			set_actor_touch_lockout(effective_kicker, 0.24)
 		actor_kick_executed.emit(effective_kicker, kick_contact_pos, kick_dir_flat, executed_kick_type, ang_vel)
 		if effective_kicker == player or player == null:
 			kick_executed.emit(kick_contact_pos, kick_dir_flat, executed_kick_type, ang_vel)

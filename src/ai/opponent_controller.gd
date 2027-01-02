@@ -1395,6 +1395,7 @@ func _apply_locomotion(desired_dir: Vector3, band: StringName, speed_scale: floa
 
 	velocity = Vector3(horiz_vel.x, 0.0, horiz_vel.z)
 	move_and_slide()
+	_soft_separate_teammates(delta)
 	if stamina_enabled:
 		var post_speed: float = Vector2(velocity.x, velocity.z).length()
 		if band == &"sprint" and post_speed > 5.5:
@@ -1436,6 +1437,22 @@ func _clamp_point_to_pitch(pt: Vector3) -> Vector3:
 	var max_x: float = pitch_half_extents.x - body_radius
 	var max_z: float = pitch_half_extents.y - body_radius
 	return Vector3(clampf(pt.x, -max_x, max_x), 0.0, clampf(pt.z, -max_z, max_z))
+
+
+func _soft_separate_teammates(delta: float) -> void:
+	if not is_instance_valid(_match_context):
+		return
+	var min_sep: float = 0.65
+	var push := Vector3.ZERO
+	for mate: CharacterBody3D in _match_context.get_teammates(self, false):
+		if not is_instance_valid(mate):
+			continue
+		var diff := Vector3(position.x - mate.global_position.x, 0.0, position.z - mate.global_position.z)
+		var d: float = diff.length()
+		if d > 0.001 and d < min_sep:
+			push += (diff / d) * ((min_sep - d) * 3.2)
+	if push.length_squared() > 0.0001:
+		position += push * delta
 
 
 func _clamp_to_pitch() -> void:

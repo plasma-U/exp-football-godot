@@ -499,7 +499,8 @@ func _physics_process(delta: float) -> void:
 func get_speed_band() -> StringName:
 	if Input.is_action_pressed("close_control"):
 		return &"close_control"
-	if Input.is_action_pressed("sprint") or (mobile_4btn_mode and bool(_virtual_pressed.get(&"sprint", false))):
+	var sprint_down: bool = (bool(_virtual_pressed.get(&"sprint", false)) or Input.is_physical_key_pressed(KEY_SHIFT)) if mobile_4btn_mode else Input.is_action_pressed("sprint")
+	if sprint_down:
 		return &"sprint"
 	return &"jog"
 
@@ -670,7 +671,7 @@ func is_close_control_active() -> bool:
 	return Input.is_action_pressed("close_control")
 
 func is_sprint_active() -> bool:
-	var sprint_down: bool = Input.is_action_pressed("sprint") or (mobile_4btn_mode and bool(_virtual_pressed.get(&"sprint", false)))
+	var sprint_down: bool = (bool(_virtual_pressed.get(&"sprint", false)) or Input.is_physical_key_pressed(KEY_SHIFT)) if mobile_4btn_mode else Input.is_action_pressed("sprint")
 	if _super_cancel_active:
 		return sprint_down
 	return not is_close_control_active() and sprint_down

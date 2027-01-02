@@ -615,7 +615,7 @@ script = ExtResource("12_ball_ground_shadow")
 [node name="Player" type="CharacterBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.78, 0, 0)
 collision_layer = 2
-collision_mask = 3
+collision_mask = 1
 script = ExtResource("1_player_controller")
 pitch_half_extents = Vector2(52.5, 34.0)
 spawn_position = Vector3(-0.78, 0, 0)
@@ -645,7 +645,7 @@ mesh = SubResource("TorusMesh_active_indicator")
 [node name="HomeGK" type="CharacterBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -51.0, 0, 0)
 collision_layer = 2
-collision_mask = 3
+collision_mask = 1
 script = ExtResource("9_goalkeeper_controller")
 goal_side = -1
 team_side = -1
@@ -672,7 +672,7 @@ kit_gloves_color = Color(0.45, 0.98, 0.25, 1)
 [node name="AwayGK" type="CharacterBody3D" parent="."]
 transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 51.0, 0, 0)
 collision_layer = 2
-collision_mask = 3
+collision_mask = 1
 script = ExtResource("9_goalkeeper_controller")
 goal_side = 1
 team_side = 1
@@ -696,25 +696,26 @@ kit_socks_color = Color(0.08, 0.68, 0.7, 1)
 kit_gloves_color = Color(0.98, 0.56, 0.16, 1)
 
 [node name="Camera3D" type="Camera3D" parent="." node_paths=PackedStringArray("target", "secondary_target")]
-transform = Transform3D(1, 0, 0, 0, 0.851658, 0.524097, 0, -0.524097, 0.851658, 0, 12.0, 19.5)
+transform = Transform3D(1, 0, 0, 0, 0.851658, 0.524097, 0, -0.524097, 0.851658, 0, 15.0, 24.5)
 current = true
-fov = 44.0
+fov = 42.0
 script = ExtResource("2_broadcast_camera")
 allow_pause_movement = true
 target = NodePath("../Player")
 secondary_target = NodePath("../Ball")
-secondary_weight = 0.4
-follow_offset = Vector3(0, 12, 19.5)
+secondary_weight = 0.58
+follow_offset = Vector3(0, 15.0, 24.5)
 max_focus_x = 45.0
 max_focus_z = 28.0
+smooth_speed = 6.2
 dynamic_zoom_enabled = true
 zoom_start_dist = 8.0
 zoom_max_dist = 28.0
 max_zoom_scale = 1.55
 look_ahead_enabled = true
 dynamic_broadcast_enabled = true
-base_fov = 44.0
-box_fov = 38.0
+base_fov = 42.0
+box_fov = 37.0
 
 [node name="AimLine" type="MeshInstance3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.035, 0)

@@ -164,6 +164,7 @@ var _last_switched_from_slot: int = -1
 var _overhead_cursor: MeshInstance3D = null
 var _pass_target_ring: MeshInstance3D = null
 var _next_switch_ring: MeshInstance3D = null
+var _ball_ground_shadow: MeshInstance3D = null
 var _next_switch_mat: StandardMaterial3D = null
 var _ground_charge_ring: MeshInstance3D = null
 var _ground_charge_mat: StandardMaterial3D = null
@@ -828,6 +829,22 @@ func _setup_tactical_indicators() -> void:
 		_overhead_cursor.material_override = c_mat
 		_overhead_cursor.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		scene_root.call_deferred("add_child", _overhead_cursor)
+	if _ball_ground_shadow == null:
+		_ball_ground_shadow = MeshInstance3D.new()
+		_ball_ground_shadow.name = "BallGroundShadow"
+		var bs_mesh := CylinderMesh.new()
+		bs_mesh.top_radius = 0.30
+		bs_mesh.bottom_radius = 0.30
+		bs_mesh.height = 0.006
+		bs_mesh.radial_segments = 16
+		_ball_ground_shadow.mesh = bs_mesh
+		var bs_mat := StandardMaterial3D.new()
+		bs_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		bs_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		bs_mat.albedo_color = Color(0.02, 0.05, 0.02, 0.58)
+		_ball_ground_shadow.material_override = bs_mat
+		_ball_ground_shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		scene_root.call_deferred("add_child", _ball_ground_shadow)
 	if _pass_target_ring == null:
 		_pass_target_ring = MeshInstance3D.new()
 		_pass_target_ring.name = "PassTargetRing"
@@ -1335,6 +1352,13 @@ func _ensure_ground_shadow(actor: Node3D) -> void:
 
 
 func _update_tactical_indicators() -> void:
+	if is_instance_valid(_ball_ground_shadow) and is_instance_valid(_ball):
+		var bp: Vector3 = _ball.global_position
+		var h_norm: float = clampf((bp.y - 0.20) / 4.0, 0.0, 1.0)
+		var sh_scale: float = lerpf(1.05, 0.55, h_norm)
+		_ball_ground_shadow.visible = true
+		_ball_ground_shadow.global_position = Vector3(bp.x, 0.02, bp.z)
+		_ball_ground_shadow.scale = Vector3(sh_scale, 1.0, sh_scale)
 	if is_instance_valid(_overhead_cursor):
 		var show_cur: bool = (not is_spectator_mode()) and is_instance_valid(_player) and _player.visible
 		_overhead_cursor.visible = show_cur
@@ -1558,7 +1582,7 @@ func _create_ai_player(
 	var ai := OPPONENT_SCRIPT.new() as OpponentController
 	ai.name = node_name
 	ai.collision_layer = 2
-	ai.collision_mask = 3
+	ai.collision_mask = 1
 	ai.team_side = side
 	ai.formation_slot_index = slot_idx
 
@@ -2560,7 +2584,11 @@ func _activate_human_on_slot(slot_idx: int) -> bool:
 				_match_context.carrier = restore_ai
 			if _pending_give_and_go_slot == old_slot:
 				restored_for_give_and_go = restore_ai
+			if _ball != null and _ball.has_method("transfer_actor_state") and _ball.has_method("get_last_touch_actor") and _ball.call("get_last_touch_actor") == _player:
+				_ball.call("transfer_actor_state", _player, restore_ai)
 
+	if _ball != null and _ball.has_method("transfer_actor_state"):
+		_ball.call("transfer_actor_state", target_ai, _player)
 	_park_actor(target_ai)
 	_unpark_actor(_player, target_pos, target_vel, target_yaw)
 	if _player.has_method("apply_handoff_state"):
